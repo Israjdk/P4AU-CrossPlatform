@@ -1927,6 +1927,35 @@ def _nat_endpoint_override(pid):
         return None
 
 
+def _consume_nat_endpoint(peer_ip):
+    """Pick the NNCS probe endpoint for a client reporting ReportNatProperties.
+
+    Normally the NNCS probe source IP equals the secure WebSocket peer IP. A PC on the server machine itself
+    may resolve NNCS to 127.0.0.1 while its secure connection uses the advertised LAN IP; in that case consume
+    the newest loopback probe and rewrite its address to the LAN peer IP so other players receive a reachable
+    StationURL (the game's UDP socket port is the same, only the source address differs).
+    """
+    now_m = time.monotonic()
+    chosen = None
+    with NAT_OUT_LOCK:
+        for i in range(len(NAT_PENDING_ENDPOINTS) - 1, -1, -1):
+            t, ip, port = NAT_PENDING_ENDPOINTS[i]
+            if ip == peer_ip and now_m - t < 5.0:
+                chosen = (i, ip, port)
+                break
+        if chosen is None:
+            for i in range(len(NAT_PENDING_ENDPOINTS) - 1, -1, -1):
+                t, ip, port = NAT_PENDING_ENDPOINTS[i]
+                if ip.startswith("127.") and now_m - t < 5.0:
+                    if peer_ip and not peer_ip.startswith("127."):
+                        ip = peer_ip
+                    chosen = (i, ip, port)
+                    break
+        if chosen is not None:
+            del NAT_PENDING_ENDPOINTS[:chosen[0] + 1]
+    return (chosen[1], chosen[2]) if chosen is not None else None
+
+
 def _nattraversal(self, req):
     s, method, body = self.settings, req["method"], req["body"]
     st = nex_streams.StreamIn(body, s)
@@ -1939,15 +1968,9 @@ def _nattraversal(self, req):
             if override:
                 self.public_ip, self.public_port = override
             else:
-                now_m = time.monotonic()
-                with NAT_OUT_LOCK:
-                    # associate this NEX connection with the most recent NNCS probe source endpoint (same peer IP)
-                    for i in range(len(NAT_PENDING_ENDPOINTS) - 1, -1, -1):
-                        t, ip, port = NAT_PENDING_ENDPOINTS[i]
-                        if ip == self.peer_ip and now_m - t < 5.0:
-                            self.public_ip, self.public_port = ip, port
-                            del NAT_PENDING_ENDPOINTS[:i + 1]
-                            break
+                endpoint = _consume_nat_endpoint(self.peer_ip)
+                if endpoint:
+                    self.public_ip, self.public_port = endpoint
             emit(f"{now()} NAT   report properties natm={natm} natf={natf} rtt={rtt} "
                  f"endpoint={self.public_ip}:{self.public_port}")
         except Exception as e:

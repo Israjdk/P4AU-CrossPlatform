@@ -282,6 +282,17 @@ class RmcTests(unittest.TestCase):
         self.assertEqual(stats.total_win, 1)
         self.assertEqual(stats.rating_value, 1520)
 
+    def test_nat_endpoint_loopback_rewrite(self):
+        old = list(srv.NAT_PENDING_ENDPOINTS)
+        try:
+            srv.NAT_PENDING_ENDPOINTS[:] = [(time.monotonic(), "127.0.0.1", 57072)]
+            self.assertEqual(srv._consume_nat_endpoint("192.168.18.22"), ("192.168.18.22", 57072))
+            self.assertEqual(srv.NAT_PENDING_ENDPOINTS, [])
+            srv.NAT_PENDING_ENDPOINTS[:] = [(time.monotonic(), "192.168.18.2", 32789)]
+            self.assertEqual(srv._consume_nat_endpoint("192.168.18.2"), ("192.168.18.2", 32789))
+        finally:
+            srv.NAT_PENDING_ENDPOINTS[:] = old
+
     def test_unregister_gathering_notifies_owner(self):
         from nintendo.nex import notification, streams
         old_sessions = dict(srv.MATCH_SESSIONS)
