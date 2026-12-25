@@ -50,6 +50,11 @@ class StoreTests(unittest.TestCase):
     def test_accounts_auth_ban(self):
         acct = self.store.create_account("alice", "secret1", "Alicia")
         self.assertGreater(acct["pid"], 0)
+        self.assertGreaterEqual(acct["pid"], 0x4000000000000000)
+        self.assertLess(acct["pid"], 0x8000000000000000)
+        self.assertNotEqual(acct["pid"], 0x1234ABCD5678EF90)
+        other = self.store.create_account("bob", "secret1", "Bob")
+        self.assertNotEqual(other["pid"], acct["pid"])
         self.assertEqual(acct["nickname"], "Alicia")
         self.assertIsNone(self.store.authenticate_account("alice", "wrong"))
         self.assertIsNotNone(self.store.authenticate_account("alice", "secret1"))

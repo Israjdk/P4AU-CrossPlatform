@@ -295,13 +295,18 @@ película de apertura dura ~95 s y la carga de la escena de combate ~50 s (no es
 
 El servidor identifica cada sesión por el PID NEX (`AuthenticationInfo.username`); si llega otro CONNECT seguro con
 el mismo PID, cierra la conexión anterior (correcto para una reconexión, pero PC y teléfono con el mismo PID se
-expulsan en bucle cada pocos segundos). Por eso **ambos launchers generan un PID genérico aleatorio por instalación**
-cuando no hay cuenta: 62 bits aleatorios (`secrets.randbits(62)` en PC, `SecureRandom` en Android) con el prefijo
-`0x4000000000000000` (PID positivo < 2^63; rango de 2^62 valores, colisión práctica ~1/4.6e18). El PC lo guarda en
-`private/p4au/launcher.json` (`local_pid`) y Android en SharedPreferences (`local_pid`); se exporta como `NX_NEX_PID`
-siempre que no haya `nex_pid`/cuenta. Si hay cuenta del servidor, se usa el PID de la cuenta (cada dispositivo debe
-usar una cuenta/PID distinto si quiere jugar a la vez). El servidor registra
-`PRUDP duplicate pid=...: closed previous connection ...` si detecta una colisión.
+expulsan en bucle cada pocos segundos). Por eso **todos los jugadores usan un PID genérico aleatorio de 62 bits**
+(`0x4000000000000000 | 62 bits`; PID positivo < 2^63; colisión práctica ~1/4.6e18), nunca el PID fijo integrado del
+juego (`0x1234ABCD5678EF90`):
+
+- Sin cuenta: el PC lo guarda en `private/p4au/launcher.json` (`local_pid`) y Android en SharedPreferences
+  (`local_pid`); se exporta como `NX_NEX_PID`.
+- Con cuenta registrada: `p4au_store.create_account` genera también un PID genérico aleatorio para la cuenta (no
+  secuencial), y el launcher exporta el PID de la cuenta. Cada cuenta/dispositivo debe tener su propio PID si quiere
+  jugar a la vez.
+- Si se lanza el juego sin launcher y sin `NX_NEX_PID`, `svc_account.cpp` genera/persiste el mismo tipo de PID
+  genérico en `<data root>/local_pid` en vez de usar el PID integrado.
+- El servidor registra `PRUDP duplicate pid=...: closed previous connection ...` si detecta una colisión.
 
 ### Notificaciones NEX (2026-12-25): disolver sala no debe colgar la UI
 

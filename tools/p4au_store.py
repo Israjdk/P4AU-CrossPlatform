@@ -17,7 +17,9 @@ import threading
 import time
 from pathlib import Path
 
-ACCOUNT_PID_BASE = 0x2000000000001000
+# All player identities (registered accounts and launcher local PIDs) use random generic PIDs in
+# [0x4000000000000000, 0x7fffffffffffffff] instead of the old game-integrated/sequential IDs.
+GENERIC_PID_PREFIX = 0x4000000000000000
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,24}$")
 PBKDF2_ITERATIONS = 120_000
 SESSION_TTL = 30 * 24 * 3600
@@ -48,6 +50,11 @@ def verify_password(password: str, encoded: str) -> bool:
 
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def new_generic_pid() -> int:
+    """Random 62-bit PID with the generic prefix (collision probability ~1/4.6e18)."""
+    return int(GENERIC_PID_PREFIX | secrets.randbits(62))
 
 
 def _normalize_username(username: str) -> str:
@@ -253,11 +260,6 @@ class Store:
         return {"objects": int(row["count"]), "bytes": int(row["bytes"])}
 
     # ---- accounts/sessions ----------------------------------------------------------------------------------------
-    def _next_pid(self):
-        row = self._one("SELECT COALESCE(MAX(pid), ?) AS max_pid FROM accounts", (ACCOUNT_PID_BASE - 1,))
-        max_pid = int(row["max_pid"] or (ACCOUNT_PID_BASE - 1))
-        return max(ACCOUNT_PID_BASE, max_pid + 1)
-
     def create_account(self, username: str, password: str, nickname: str | None = None, pid: int | None = None):
         username = _normalize_username(username)
         if not isinstance(password, str) or len(password) < 4:
@@ -267,17 +269,45 @@ class Store:
         nickname = _normalize_nickname(nickname, username)
         now = self._now()
         with self.lock:
+            if self.db.execute("SELECT 1 FROM accounts WHERE username=? COLLATE NOCASE", (username,)).fetchone():
+                raise StoreError("el usuario ya existe")
             if pid is None:
-                pid = self._next_pid()
+                for _ in range(16):
+                    candidate = new_generic_pid()
+                    try:
+                        self.db.execute(
+                            "INSERT INTO accounts(pid, username, nickname, password_hash, created_at) "
+                            "VALUES(?, ?, ?, ?, ?)",
+                            (candidate, username, nickname, hash_password(password), now),
+                        )
+                        self.db.commit()
+                        return self.get_account(candidate)
+                    except sqlite3.IntegrityError:
+                        self.db.rollback()
+                        if self.db.execute("SELECT 1 FROM accounts WHERE username=? COLLATE NOCASE",
+                                           (username,)).fetchone():
+                            raise StoreError("el usuario ya existe")
+                        continue
+                raise StoreError("no se pudo generar un PID único para la cuenta")
+            try:
+                pid_int = int(pid)
+            except (TypeError, ValueError):
+                raise StoreError("pid inválido")
+            if not (0 < pid_int < (1 << 63)):
+                raise StoreError("pid fuera de rango")
             try:
                 self.db.execute(
                     "INSERT INTO accounts(pid, username, nickname, password_hash, created_at) VALUES(?, ?, ?, ?, ?)",
-                    (int(pid), username, nickname, hash_password(password), now),
+                    (pid_int, username, nickname, hash_password(password), now),
                 )
                 self.db.commit()
             except sqlite3.IntegrityError:
-                raise StoreError("el usuario ya existe")
-        return self.get_account(pid)
+                self.db.rollback()
+                if self.db.execute("SELECT 1 FROM accounts WHERE username=? COLLATE NOCASE",
+                                   (username,)).fetchone():
+                    raise StoreError("el usuario ya existe")
+                raise StoreError("el PID ya está en uso")
+        return self.get_account(pid_int)
 
     def get_account(self, pid: int):
         row = self._one("SELECT * FROM accounts WHERE pid=?", (int(pid),))

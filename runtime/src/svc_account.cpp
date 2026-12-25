@@ -1,8 +1,14 @@
 // acc:u0 (accounts) and the storage objects am hands out (launch parameters).
 #include "ipc.h"
+#include "platform.h"
 #include "users.h"
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <random>
+#include <string>
 
 namespace nx {
 
@@ -105,20 +111,50 @@ std::shared_ptr<Service> profile(UserInfo user) {
     return s;
 }
 
+// Fallback generic PID for launching the game without a launcher (no NX_NEX_PID): a random 62-bit PID with the
+// generic prefix, persisted in <data root>/local_pid. Never uses a fixed/integrated game PID.
+uint64_t fallback_generic_pid() {
+    static std::mutex mtx;
+    static uint64_t cached = 0;
+    std::lock_guard lk(mtx);
+    if (cached) return cached;
+    try {
+        auto path = std::filesystem::u8path(plat::data_root()) / "local_pid";
+        std::ifstream in(path);
+        std::string line;
+        if (in && std::getline(in, line)) {
+            char* end = nullptr;
+            unsigned long long parsed = std::strtoull(line.c_str(), &end, 10);
+            if (end && end != line.c_str() && *end == '\0' && parsed != 0) {
+                cached = uint64_t(parsed);
+                return cached;
+            }
+        }
+        std::random_device rd;
+        uint64_t rnd = (uint64_t(rd()) << 32) ^ uint64_t(rd()) ^ uint64_t(plat::monotonic_ns());
+        cached = 0x4000000000000000ull | (rnd & 0x3fffffffffffffffull);
+        std::ofstream out(path, std::ios::trunc);
+        if (out) out << cached << '\n';
+        return cached;
+    } catch (...) {
+        std::random_device rd;
+        uint64_t rnd = (uint64_t(rd()) << 32) ^ uint64_t(rd()) ^ uint64_t(plat::monotonic_ns());
+        cached = 0x4000000000000000ull | (rnd & 0x3fffffffffffffffull);
+        return cached;
+    }
+}
+
 std::shared_ptr<Service> manager_for_application() {
     auto s = std::make_shared<Service>("IManagerForApplication");
     s->cmds[0] = [](IpcCtx& c) { c.push<uint8_t>(0); return 0u; };  // CheckAvailability
-    s->cmds[1] = [](IpcCtx& c) {  // GetAccountId: server account PID (NX_NEX_PID) or distinct per local user
+    s->cmds[1] = [](IpcCtx& c) {  // GetAccountId: account/local generic PID (NX_NEX_PID) or persisted random fallback
         uint64_t id = 0;
         if (const char* e = std::getenv("NX_NEX_PID"); e && e[0]) {
             char* end = nullptr;
             unsigned long long parsed = std::strtoull(e, &end, 10);
             if (end && end != e && *end == '\0' && parsed != 0) id = uint64_t(parsed);
         }
-        if (!id) {
-            UserInfo u = user_boot();
-            id = 0x1234ABCD5678EF90ull + (u.lo ? u.lo - 1 : 0);
-        }
+        if (!id) id = fallback_generic_pid();
         c.push<uint64_t>(id);
         return 0u;
     };

@@ -104,10 +104,11 @@ Antes el PID/NEX account id se derivaba solo de `NX_USER` (primer usuario = `0x1
 usar una cuenta persistente del servidor:
 
 - El launcher (o `tools/p4au_account.py`) llama a `POST /api/account/register` o `/api/account/login`.
-- El servidor crea una cuenta con **PID estable** en SQLite y devuelve un token de sesión.
-- El launcher exporta `NX_NEX_PID` al lanzar el juego; el runtime (`svc_account.cpp`) usa ese valor como
-  NEX account id. Sin cuenta, PC y Android generan un PID genérico aleatorio de 62 bits por instalación
-  (`0x4000000000000000 | 62 bits`, persistido como `local_pid`) para que varios dispositivos no choquen.
+- El servidor crea una cuenta con un **PID genérico aleatorio de 62 bits** (`0x4000000000000000 | 62 bits`,
+  persistido en SQLite) y devuelve un token de sesión; nunca usa el PID fijo integrado del juego.
+- El launcher exporta `NX_NEX_PID` al lanzar el juego (PID de la cuenta si hay sesión, o el `local_pid` genérico
+  aleatorio de la instalación; nunca el PID integrado). El runtime (`svc_account.cpp`) usa ese valor como NEX
+  account id; si se lanza sin launcher, genera/persiste también un PID genérico en `<data root>/local_pid`.
 - `require_accounts: true` hace que la autenticación NEX rechace PIDs que no tengan cuenta registrada (el launcher
   debe haber hecho login/registro antes de pulsar JUGAR).
 - Los tokens de cuenta (`POST /api/account/login` -> `token`) se guardan hasheados y se pueden usar en
