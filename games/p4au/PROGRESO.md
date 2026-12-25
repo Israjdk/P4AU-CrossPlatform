@@ -513,3 +513,15 @@ compilan; en PC arranca a 60 fps (`runs/p5rfix1`). Sin probar en la tablet.
   botones independientes, en una columna a la izquierda del panel de seis botones y alineados con sus dos filas:
   **L3** (OMC, esquina superior) y **R3** (Burst, inferior), con radio 0,052 como L/ZL y etiquetas `L3`/`R3`.
   Comprobado en el móvil a 720p/50%: se dibujan sin solaparse con R/ZR ni con el resto y sin coste de fps.
+- **Estabilidad del modo rendimiento**: en combate a 720p/50% tanto el hilo de render (registro del juego + replay
+  NVN ~8 ms + present ~1,3 ms) como la GPU (~16,5 ms) estaban justo en el límite de 16,7 ms y oscilaba a 52-56 fps.
+  - El launcher activa `NX_REPLAY_THREAD=1`: el replay NVN y el present pasan a su propio hilo y se solapan con el
+    registro nativo. Medido en combate real (ruta script de tiempo, 125 s): **57,8-60,4 fps**, 526/600 intervalos de
+    present entre 14 y 19 ms (antes 511/600 con 45-60 fps y picos de 25-36 ms), sin crashes.
+  - `NX_SCENE_SCALE` escala también la cadena de bloom (objetivos RGBA8 512x256 y 256x128) y las texturas de ventana
+    RGBA8 1920x1080 (con `nvnWindowSetCrop` escalado en `nvn_vk.cpp`), para que el post-proceso y el blit del juego
+    no cuesten más que la escena reducida; `NX_SCENE_SCALE_EFFECTS=0` lo desactiva.
+  - **720p puro sin modo rendimiento**: medido en el mismo combate, ~38-40 fps con GPU ocupada ~24-26 ms/frame; el
+    pase principal 2D/escena (640x384→1280x768) sube de ~5,5 a ~8,2 ms y el resto es post-proceso/bloom/copias.
+    Para 60 fps a resolución nativa habría que recortar efectos o usar escalado dinámico, no basta con optimizar el
+    runtime.

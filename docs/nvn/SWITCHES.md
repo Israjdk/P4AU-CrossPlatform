@@ -45,7 +45,9 @@ README.
 | `NX_UW_NOSCALE=<hash>,..` / `NX_UW_SCALE=<hash>,..` | with `NX_ULTRAWIDE`: vertex shaders never / only these are squeezed | nvn_ultrawide.cpp |
 | `NX_UW_TRACE=<first>:<count>` | with `NX_ULTRAWIDE`: one `uwdraw` line per draw (shaders, count, target, depth/blend, viewport, whether squeezed) | nvn_draw.cpp |
 | `NX_UW_SCAN=<present>` | once: where guest memory holds 16/9, 9/16, 1920x1080, 1280x720 (heap and main's data), with context (`uwscan` lines) | nvn_ultrawide.cpp |
-| `NX_SCENE_SCALE=<0.2..0.99>` | renders P4AU's 1280x768 3D scene colour/depth targets at a fraction of their size (viewport, scissor, copies, blits and clears scaled); UI/window targets keep full size. `0.5` is performance mode in the Android launcher; unset/1.0 is off | nvn_image.cpp, nvn_draw.cpp, nvn_copy.cpp, nvn_clears.cpp |
+| `NX_SCENE_SCALE=<0.2..0.99>` | renders P4AU's 1280x768 3D scene colour/depth targets, its 512x256/256x128 RGBA8 bloom chain and its 1920x1080 RGBA8 window textures at a fraction of their size (viewport, scissor, copies, blits, clears and `nvnWindowSetCrop` scaled). `0.5` is performance mode in the Android launcher; unset/1.0 is off | nvn_image.cpp, nvn_draw.cpp, nvn_copy.cpp, nvn_clears.cpp, nvn_vk.cpp |
+| `NX_SCENE_SCALE_EFFECTS=0` | with `NX_SCENE_SCALE`: keep the bloom chain and window textures at full size (bisecting) | nvn_image.cpp |
+| `NX_REPLAY_THREAD=1` | Android/p4au launcher: NVN replay + present on their own worker thread (enabled by the P4AU launcher; holds 60 fps in performance mode) | nvn_worker.cpp, Launcher.java |
 | `NX_PRESENT_PASS=0\|1` | Android: 1 (default) draws the window texture in the present pass (rotation/overscan/touch overlay); 0 blits. Elsewhere 1 enables the pass | nvn_present.cpp |
 | `NX_TOUCH_SHOW=0\|1`, `NX_TOUCH_HIDE=0\|1`, `NX_TOUCH_SIZE=50..160`, `NX_TOUCH_OPACITY=10..100` | Android on-screen controls: enabled, invisible but touch-active, button size %, brightness. Drawn as per-button quads by the overlay pipeline | touch_layout.cpp, nvn_present.cpp |
 

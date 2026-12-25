@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -751,16 +752,32 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
             p_vkCmdClearColorImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rr);
         }
     }
-    bool drawn = src && present_pass_record(g_cb, *src, crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
+    // NX_SCENE_SCALE scales the window textures too: nvnWindowSetCrop's rectangle is in guest pixels, so map it to
+    // the real image (the crop fractions stay the same).
+    int32_t crop_scaled[4];
+    const int32_t* use_crop = crop;
+    if (crop && crop[2] > 0 && crop[3] > 0 && src) {
+        const Texture* wt = get<Texture>(texture);
+        if (wt && wt->width && wt->height && (src->width != wt->width || src->height != wt->height)) {
+            double sx = double(src->width) / double(wt->width), sy = double(src->height) / double(wt->height);
+            crop_scaled[0] = int32_t(std::lround(double(crop[0]) * sx));
+            crop_scaled[1] = int32_t(std::lround(double(crop[1]) * sy));
+            crop_scaled[2] = std::max(1, int32_t(std::lround(double(crop[2]) * sx)));
+            crop_scaled[3] = std::max(1, int32_t(std::lround(double(crop[3]) * sy)));
+            use_crop = crop_scaled;
+        }
+    }
+    bool drawn = src && present_pass_record(g_cb, *src, use_crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
     if (src && !drawn) transition(g_cb, *src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     if (!drawn) transition(g_cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     if (src && !drawn) {
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.srcOffsets[1] = {int32_t(src->width), int32_t(src->height), 1};
-        if (crop && crop[2] > 0 && crop[3] > 0 && crop[0] + crop[2] <= int32_t(src->width) &&
-            crop[1] + crop[3] <= int32_t(src->height))  // nvnWindowSetCrop
-            blit.srcOffsets[0] = {crop[0], crop[1], 0}, blit.srcOffsets[1] = {crop[0] + crop[2], crop[1] + crop[3], 1};
+        if (use_crop && use_crop[2] > 0 && use_crop[3] > 0 && use_crop[0] + use_crop[2] <= int32_t(src->width) &&
+            use_crop[1] + use_crop[3] <= int32_t(src->height))  // nvnWindowSetCrop
+            blit.srcOffsets[0] = {use_crop[0], use_crop[1], 0},
+            blit.srcOffsets[1] = {use_crop[0] + use_crop[2], use_crop[1] + use_crop[3], 1};
         if (origin_lower_left()) std::swap(blit.srcOffsets[0].y, blit.srcOffsets[1].y);  // bottom row first
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstOffsets[1] = {int32_t(g_sc_extent.width), int32_t(g_sc_extent.height), 1};

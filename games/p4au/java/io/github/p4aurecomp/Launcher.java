@@ -1278,6 +1278,10 @@ public class Launcher extends Activity {
         else if ("medium".equals(preset)) config.put("NX_LOD_BIAS", "0.5");
         // P4AU's logic counts frames (a fighting game): always its own 60 fps, never capped lower.
         config.put("NX_FPS_CAP", "60");
+        // Replay + present on their own thread: on the phone the game's render thread and the GPU both sit near
+        // 16.5 ms/frame in performance mode; keeping NVN replay off the render thread lets them overlap and holds
+        // 60 fps instead of swinging 52-56 (docs/nvn/SWITCHES.md, nvn_worker.cpp).
+        config.put("NX_REPLAY_THREAD", "1");
         writeConfig(new File(dataDir(), "config.txt"), config);
     }
 }

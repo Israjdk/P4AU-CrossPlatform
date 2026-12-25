@@ -89,10 +89,27 @@ float scene_render_scale() {
 float texture_render_scale(const Texture& t) {
     const float scale = scene_render_scale();
     if (scale >= 1.0f) return 1.0f;
-    // Only P4AU's 1280x768 (5:3) scene colour/depth targets: other render targets (menu layers, bloom chain, window
-    // textures) keep their size so the menus and post chain keep rendering.
-    if (t.target != 1 || (t.flags & 1) || !(t.flags & 8) || t.width != 1280 || t.height != 768) return 1.0f;
-    return scale;
+    if (t.target != 1) return 1.0f;
+    // P4AU's 1920x1080 RGBA8 window textures: the game blits its already-scaled scene into them each frame, and the
+    // present pass then crops/upscales them to the swapchain. Leaving them at 1080p made the blit (and the present
+    // sampling) cost ~1.5 ms at full size for data the 640x384 scene cannot fill; nvn_vk.cpp scales nvnWindowSetCrop
+    // with the image. NX_SCENE_SCALE_EFFECTS=0 keeps them full size (bisecting).
+    static const bool scale_fx = [] {
+        const char* e = std::getenv("NX_SCENE_SCALE_EFFECTS");
+        return !(e && e[0] == '0');
+    }();
+    if (scale_fx && t.width == 1920 && t.height == 1080 && t.format == 0x25) return scale;
+    if (t.flags & 1) return 1.0f;
+    // P4AU's 1280x768 (5:3) scene colour/depth targets.
+    if ((t.flags & 8) && t.width == 1280 && t.height == 768) return scale;
+    // P4AU's bloom chain: its 512x256 source/blur and 256x128 blur ping-pong targets are RGBA8 render targets. In
+    // performance mode the scene is half size, so leaving this chain at 512x256/256x128 made the soft glow cost more
+    // than the scene it sits on. Scale them with the scene too: the bloom is a blur, so its lower resolution is
+    // invisible, and the 9-tap blur shader does a quarter of the texel work.
+    if (scale_fx && (t.flags & 8) && t.format == 0x25 &&
+        ((t.width == 512 && t.height == 256) || (t.width == 256 && t.height == 128)))
+        return scale;
+    return 1.0f;
 }
 
 GpuImage* image_of(uint64_t guest) {
