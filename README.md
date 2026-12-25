@@ -84,8 +84,12 @@ edges and bugs. The implementation is open source under MIT.
 ## The launcher (Linux/PC)
 
 The graphical launcher is `games/p4au/launcher/launcher.py`, a Python script that opens directly with `python3` —
-there is no launcher to compile first. It uses the desktop's native dialogs and file selector (`zenity`, `kdialog` or
-`yad`; terminal fallback) and stores its settings in `private/p4au/launcher.json`.
+there is no launcher to compile first. It shows a modern dark dashboard (`dashboard.html` served on localhost inside a
+Yad WebKit window, or the default browser when Yad is unavailable) with sections for Play, Online, Account, Install
+and Build; file pickers/progress use native desktop dialogs (`zenity`/`kdialog`/`yad`, terminal fallback). Settings
+live in `private/p4au/launcher.json`. Without a server account, each PC installation generates a random 62-bit generic
+PID (`0x4000000000000000 | 62 random bits`, stored as `local_pid`, exported as `NX_NEX_PID`) so different PCs/phones
+do not collide; an account PID overrides it when logged in. `--terminal` keeps the old terminal/dialog menu.
 
 Start it with:
 
@@ -396,8 +400,13 @@ El código es abierto bajo licencia MIT.
 ### El launcher (Linux/PC)
 
 El launcher gráfico es `games/p4au/launcher/launcher.py`, un script Python que se abre directamente con `python3`:
-**no hay que compilar el launcher**. Usa los diálogos y el selector de archivos nativo del escritorio (`zenity`,
-`kdialog` o `yad`; alternativa en terminal) y guarda su configuración en `private/p4au/launcher.json`.
+**no hay que compilar el launcher**. Muestra un panel oscuro moderno (`dashboard.html` servido en localhost dentro de
+una ventana Yad WebKit, o el navegador por defecto si no hay Yad) con secciones Jugar, Online, Cuenta, Instalar y
+Compilar; los selectores de archivos y el progreso usan diálogos nativos (`zenity`/`kdialog`/`yad`; alternativa en
+terminal). Guarda su configuración en `private/p4au/launcher.json`. Sin cuenta del servidor, cada instalación del PC
+genera un PID genérico aleatorio de 62 bits (`0x4000000000000000 | 62 bits`, guardado como `local_pid` y exportado
+como `NX_NEX_PID`) para que varios PC/teléfonos no choquen; si hay cuenta iniciada manda el PID de la cuenta.
+`--terminal` conserva el menú antiguo.
 
 Se arranca con:
 

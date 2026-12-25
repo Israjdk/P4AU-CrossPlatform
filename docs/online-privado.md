@@ -295,12 +295,13 @@ película de apertura dura ~95 s y la carga de la escena de combate ~50 s (no es
 
 El servidor identifica cada sesión por el PID NEX (`AuthenticationInfo.username`); si llega otro CONNECT seguro con
 el mismo PID, cierra la conexión anterior (correcto para una reconexión, pero PC y teléfono con el mismo PID se
-expulsan en bucle cada pocos segundos). El PC sin cuenta usa el PID del primer usuario local
-(`1311862289879068560`), así que el launcher Android ahora, si `nex_pid` está vacío, deriva un PID estable por
-instalación desde `ANDROID_ID` (`1311862289879100000 + hash % 1000000`; en este teléfono
-`1311862289879635500`) y lo exporta como `NX_NEX_PID`. El servidor registra
-`PRUDP duplicate pid=...: closed previous connection ...` cuando detecta la colisión. Para usar cuentas del
-servidor en ambos dispositivos, cada uno debe iniciar sesión con una cuenta/PID distinta.
+expulsan en bucle cada pocos segundos). Por eso **ambos launchers generan un PID genérico aleatorio por instalación**
+cuando no hay cuenta: 62 bits aleatorios (`secrets.randbits(62)` en PC, `SecureRandom` en Android) con el prefijo
+`0x4000000000000000` (PID positivo < 2^63; rango de 2^62 valores, colisión práctica ~1/4.6e18). El PC lo guarda en
+`private/p4au/launcher.json` (`local_pid`) y Android en SharedPreferences (`local_pid`); se exporta como `NX_NEX_PID`
+siempre que no haya `nex_pid`/cuenta. Si hay cuenta del servidor, se usa el PID de la cuenta (cada dispositivo debe
+usar una cuenta/PID distinto si quiere jugar a la vez). El servidor registra
+`PRUDP duplicate pid=...: closed previous connection ...` si detecta una colisión.
 
 ### Notificaciones NEX (2026-12-25): disolver sala no debe colgar la UI
 

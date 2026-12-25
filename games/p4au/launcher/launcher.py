@@ -15,6 +15,7 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import secrets
 import shlex
 import shutil
 import socket
@@ -41,10 +42,28 @@ DEFAULT_CONFIG = {
     "nncs2": "127.0.0.2:10025",
     "user_index": 0,
     "account": {},
+    "local_pid": "",
     "last_motd": "",
     "last_rom": "",
     "last_keys": "",
 }
+
+GENERIC_PID_PREFIX = 0x4000000000000000  # 2^62; PID stays positive (< 2^63) and far from account/legacy ranges
+
+
+def new_local_pid():
+    """62 random bits + fixed prefix: collision probability ~1 in 4.6e18 between players."""
+    return str(GENERIC_PID_PREFIX | secrets.randbits(62))
+
+
+def ensure_local_pid(cfg, force=False):
+    current = str(cfg.get("local_pid") or "").strip()
+    if not force and current.isdigit() and int(current) > 0:
+        cfg["local_pid"] = current
+        return current
+    pid = new_local_pid()
+    cfg["local_pid"] = pid
+    return pid
 
 
 def data_root():
@@ -65,6 +84,10 @@ def load_config():
         pass
     if not isinstance(cfg.get("account"), dict):
         cfg["account"] = {}
+    old_pid = cfg.get("local_pid")
+    ensure_local_pid(cfg)
+    if cfg.get("local_pid") != old_pid:
+        save_config(cfg)
     return cfg
 
 
@@ -645,14 +668,19 @@ def play_game(ui, cfg):
     env["NX_NET_DNS"] = (f"nncs1-%.n.n.srv.nintendo.net={nncs1},"
                          f"nncs2-%.n.n.srv.nintendo.net={nncs2},*={server}")
     acct = cfg.get("account") or {}
+    old_pid = cfg.get("local_pid")
+    local_pid = ensure_local_pid(cfg)
+    if cfg.get("local_pid") != old_pid:
+        save_config(cfg)
     if acct.get("pid"):
         env["NX_NEX_PID"] = str(acct["pid"])
         if acct.get("token"):
             env["NX_NEX_TOKEN"] = str(acct["token"])
     else:
-        env.pop("NX_NEX_PID", None)
+        env["NX_NEX_PID"] = local_pid
         env.pop("NX_NEX_TOKEN", None)
-    log_line(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} launch game user={nick} server={server} ===")
+    log_line(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} launch game user={nick} server={server} "
+             f"pid={env.get('NX_NEX_PID', '')} ===")
     try:
         os.execvpe(str(GAME_EXE), [str(GAME_EXE)], env)
     except OSError as e:
@@ -780,9 +808,8 @@ def account_menu(ui, cfg):
             account_logout(ui, cfg)
 
 
-def probe_connection(ui, cfg):
+def probe_connection_data(cfg):
     server = cfg.get("server", "127.0.0.1:8080")
-    host, port = split_host_port(server)
     status, obj = http_json(server, "GET", "/api/community", timeout=4)
     nex_ok = status == 200 and obj.get("ok")
     if nex_ok:
@@ -792,10 +819,8 @@ def probe_connection(ui, cfg):
     h2, _ = split_host_port(cfg.get("nncs2", "127.0.0.2:10025"))
     n1_ok = udp_probe(h1, 10025)
     n2_ok = udp_probe(h2, 10025)
-    distinct = bool(h1) and h1 != h2
-    lines = [
-        f"Servidor NEX ({server}): {'OK' if nex_ok else 'FALLA'}",
-    ]
+    distinct = bool(h1) and bool(h2) and h1 != h2
+    lines = [f"Servidor NEX ({server}): {'OK' if nex_ok else 'FALLA'}"]
     if nex_ok:
         lines.append(f"  Nombre: {obj.get('name', obj.get('server_name', '?'))}")
         lines.append(f"  MOTD: {obj.get('motd', '')}")
@@ -807,18 +832,160 @@ def probe_connection(ui, cfg):
         f"NNCS 2 ({h2}:10025 UDP): {'OK' if n2_ok else 'FALLA'}",
     ]
     if not distinct:
-        lines.append("AVISO: NNCS 1 y NNCS 2 deben ser dos IPs distintas para el NAT check.")
-    ok = nex_ok and n1_ok and n2_ok and distinct
-    if ok:
+        lines.append("NOTA: NNCS 1 y NNCS 2 comparten IP (válido con udp_bind_address en el servidor).")
+    ok = nex_ok and n1_ok and n2_ok
+    return {"ok": ok, "lines": lines, "server_ok": nex_ok, "nncs1_ok": n1_ok, "nncs2_ok": n2_ok,
+            "distinct": distinct, "status": status}
+
+
+def probe_connection(ui, cfg):
+    data = probe_connection_data(cfg)
+    lines = data["lines"]
+    if data["ok"]:
         ui.info("Prueba de conexión", "\n".join(lines) + "\n\nTodo listo para jugar online.")
     else:
         ui.warn("Prueba de conexión", "\n".join(lines) +
                 "\n\nSi el servidor no responde, comprueba la dirección y que el servidor dedicado esté iniciado.")
-    return ok
+    return data["ok"]
 
 
 def open_panel():
     webbrowser.open("http://127.0.0.1:8081/")
+
+
+def dashboard_state(cfg):
+    old_pid = cfg.get("local_pid")
+    local_pid = ensure_local_pid(cfg)
+    if cfg.get("local_pid") != old_pid:
+        save_config(cfg)
+    users = read_users()
+    idx, nick = selected_user(users, cfg)
+    acct = cfg.get("account") or {}
+    has_account = bool(acct.get("pid"))
+    return {
+        "installed": GAME_EXE.is_file(),
+        "game_exe": str(GAME_EXE),
+        "prepared": (DATA_ROOT / "gen" / "main").exists(),
+        "server": cfg.get("server", "127.0.0.1:8080"),
+        "nncs1": cfg.get("nncs1", "127.0.0.1:10025"),
+        "nncs2": cfg.get("nncs2", "127.0.0.2:10025"),
+        "users": users,
+        "user_index": idx,
+        "user_name": nick,
+        "local_pid": local_pid,
+        "account": {
+            "active": has_account,
+            "pid": str(acct.get("pid", "")) if has_account else "",
+            "username": str(acct.get("username", "")) if has_account else "",
+            "nickname": str(acct.get("nickname", "")) if has_account else "",
+        },
+        "motd": str(cfg.get("last_motd") or ""),
+        "last_rom": str(cfg.get("last_rom") or ""),
+        "last_keys": str(cfg.get("last_keys") or ""),
+        "log_path": str(LOG_PATH),
+    }
+
+
+def dashboard_save_settings(cfg, data):
+    server = str(data.get("server", "")).strip()
+    nncs1 = str(data.get("nncs1", "")).strip()
+    nncs2 = str(data.get("nncs2", "")).strip()
+    if not server or not nncs1 or not nncs2:
+        raise ValueError("Los tres campos (servidor NEX, NNCS 1 y NNCS 2) son obligatorios.")
+    cfg["server"], cfg["nncs1"], cfg["nncs2"] = server, nncs1, nncs2
+    save_config(cfg)
+    return dashboard_state(cfg)
+
+
+def dashboard_select_user(cfg, index):
+    users = read_users()
+    if not users:
+        raise ValueError("No hay usuarios en users.txt.")
+    idx = int(index) % len(users)
+    cfg["user_index"] = idx
+    save_config(cfg)
+    return dashboard_state(cfg)
+
+
+def dashboard_regenerate_pid(cfg):
+    ensure_local_pid(cfg, force=True)
+    save_config(cfg)
+    return dashboard_state(cfg)
+
+
+def dashboard_account(cfg, op, data):
+    if op not in ("login", "register", "logout"):
+        return {"ok": False, "error": "Operación no válida."}
+    server = cfg.get("server", "127.0.0.1:8080")
+    if op == "logout":
+        acct = cfg.get("account") or {}
+        if acct.get("token"):
+            http_json(server, "POST", "/api/account/logout", {}, token=acct["token"])
+        cfg["account"] = {}
+        save_config(cfg)
+        return {"ok": True, "message": "Sesión cerrada."}
+    username = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
+    if not username or not password:
+        return {"ok": False, "error": "Usuario y contraseña son obligatorios."}
+    payload = {"username": username, "password": password}
+    nickname = str(data.get("nickname", "")).strip()
+    if op == "register":
+        payload["nickname"] = nickname or username
+    status, obj = http_json(server, "POST", "/api/account/register" if op == "register" else "/api/account/login",
+                            payload)
+    if status == 200 and obj.get("ok"):
+        cfg["account"] = {
+            "pid": str(obj.get("pid", "")),
+            "token": str(obj.get("token", "")),
+            "nickname": str(obj.get("nickname") or nickname or username),
+            "username": str(obj.get("username") or username),
+        }
+        save_config(cfg)
+        return {"ok": True, "message": "Cuenta creada e iniciada." if op == "register" else "Sesión iniciada."}
+    return {"ok": False, "error": str(obj.get("error", f"HTTP {status}"))}
+
+
+def dashboard_log_tail():
+    try:
+        if LOG_PATH.is_file():
+            return LOG_PATH.read_text(encoding="utf-8", errors="replace")[-16000:]
+    except OSError:
+        pass
+    return "Todavía no hay registro."
+
+
+def run_web_menu(ui, cfg):
+    """Modern dashboard window (Yad WebKit / browser); returns False if no web view is available."""
+    if not has_display() or (not _which("yad") and not _which("xdg-open")):
+        return False
+    try:
+        from webui import run_dashboard
+    except Exception:
+        return False
+    callbacks = {
+        "state": lambda: dashboard_state(cfg),
+        "save_settings": lambda data: dashboard_save_settings(cfg, data),
+        "select_user": lambda index: dashboard_select_user(cfg, index),
+        "regenerate_pid": lambda: dashboard_regenerate_pid(cfg),
+        "probe": lambda: probe_connection_data(cfg),
+        "account": lambda op, data: dashboard_account(cfg, op, data),
+        "log_tail": dashboard_log_tail,
+        "open_panel": open_panel,
+    }
+    while True:
+        action = run_dashboard(callbacks)
+        if action in (None, "quit"):
+            return True
+        if action == "play":
+            play_game(ui, cfg)
+            return True
+        if action == "install":
+            install_game(ui, cfg)
+        elif action == "build":
+            compile_game(ui, cfg)
+        elif action == "deps":
+            install_system_dependencies(ui)
 
 
 def main_menu(ui, cfg):
@@ -832,6 +999,7 @@ def main_menu(ui, cfg):
         text = (f"Servidor NEX: {cfg.get('server')}\n"
                 f"NNCS: {cfg.get('nncs1')}  /  {cfg.get('nncs2')}\n"
                 f"Usuario: {nick}   ·   Cuenta: {acct_text}\n"
+                f"PID local: {cfg.get('local_pid')}\n"
                 f"Juego: {state}")
         motd = str(cfg.get("last_motd") or "").strip()
         if motd:
@@ -876,12 +1044,17 @@ def main():
     data_root()
     ui = UI()
     cfg = load_config()
+    if "--print-local-pid" in sys.argv:
+        print(ensure_local_pid(cfg))
+        return 0
     if "--check" in sys.argv:
         sys_ok, sys_out, priv_ok, priv_out = dependency_status(ui)
         print("system:", "ok" if sys_ok else sys_out)
         print("private:", "ok" if priv_ok else priv_out)
         return 0 if (sys_ok and priv_ok) else 1
     try:
+        if "--terminal" not in sys.argv and run_web_menu(ui, cfg):
+            return 0
         main_menu(ui, cfg)
     except KeyboardInterrupt:
         return 130

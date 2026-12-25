@@ -84,8 +84,12 @@ if [ -n "${ACC_USER:-}" ]; then
         export NX_NEX_TOKEN="$(printf '%s' "$ACC_OUT" | awk '{print $2}')"
         echo "  Cuenta iniciada: PID $NX_NEX_PID"
     else
-        echo "  Aviso: no se pudo iniciar la cuenta; se usara el PID local."
+        echo "  Aviso: no se pudo iniciar la cuenta; se usara el PID generico local."
     fi
+fi
+if [ -z "${NX_NEX_PID:-}" ]; then
+    export NX_NEX_PID="$(python3 "$ROOT/games/p4au/launcher/launcher.py" --print-local-pid 2>/dev/null || true)"
+    [ -n "${NX_NEX_PID:-}" ] && echo "  PID generico local: $NX_NEX_PID"
 fi
 
 echo ""

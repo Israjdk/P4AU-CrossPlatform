@@ -21,15 +21,16 @@ private/venv/bin/python tools/p4au_dedicated_server.py
 - Log del protocolo: `private/p4au/dedicated_server.log`.
 
 El **launcher gráfico** (`games/p4au/launcher/launcher.py`, lanzado con `games/p4au/tools/launcher_gui.sh`) es un
-script Python que se abre sin compilar y usa los diálogos/selector de archivos nativo del escritorio. Configura el
-servidor privado (Servidor NEX / NNCS 1 / NNCS 2, por defecto `127.0.0.1:8080`, `127.0.0.1:10025`, `127.0.0.2:10025`)
-y una **cuenta del servidor** opcional (iniciar sesión / crear cuenta / cerrar sesión). Al pulsar Jugar exporta
-`NX_NET_DNS` y, si hay cuenta iniciada, `NX_NEX_PID` (el runtime lo usa como NEX account id/PID). No hay un modo
-offline separado: si el servidor no está disponible, Arcade e Historia se juegan igualmente dentro del juego. La
-opción **Probar conexión** comprueba HTTP del servidor NEX (nombre/MOTD) y hace un probe UDP real a cada NNCS en el
-puerto 10025; **Abrir panel web** abre `http://127.0.0.1:8081/`. La instalación del juego pide solo la ROM y
-`prod.keys` con el selector del sistema, instala dependencias de compilación con `sudo` si faltan y compila con
-progreso/registro.
+script Python que se abre sin compilar y muestra un panel oscuro moderno (`dashboard.html` en una ventana Yad WebKit
+o navegador por defecto) con las secciones Jugar, Online, Cuenta, Instalar y Compilar; los selectores de archivos y
+el progreso usan diálogos nativos del escritorio. Configura el servidor privado (Servidor NEX / NNCS 1 / NNCS 2, por
+defecto `127.0.0.1:8080`, `127.0.0.1:10025`, `127.0.0.2:10025`) y una **cuenta del servidor** opcional (iniciar
+sesión / crear cuenta / cerrar sesión). Al pulsar Jugar exporta `NX_NET_DNS` y siempre `NX_NEX_PID`: el PID de la
+cuenta si hay sesión, o un PID genérico aleatorio de 62 bits generado una vez por instalación (`local_pid`) para que
+PC y teléfono no se expulsen entre sí. **Probar conexión** comprueba HTTP `/api/community` y hace probes UDP reales a
+ambos NNCS en el puerto 10025; **Abrir panel web** abre `http://127.0.0.1:8081/`. La instalación del juego pide solo
+la ROM y `prod.keys` con el selector del sistema, instala dependencias de compilación con `sudo` si faltan y compila
+con progreso/registro. `--terminal` abre el menú/diálogo clásico.
 
 El launcher de terminal equivalente es `games/p4au/tools/launcher.sh`; admite la misma cuenta opcional y usa
 `tools/p4au_account.py` para el login/registro.
@@ -105,7 +106,8 @@ usar una cuenta persistente del servidor:
 - El launcher (o `tools/p4au_account.py`) llama a `POST /api/account/register` o `/api/account/login`.
 - El servidor crea una cuenta con **PID estable** en SQLite y devuelve un token de sesión.
 - El launcher exporta `NX_NEX_PID` al lanzar el juego; el runtime (`svc_account.cpp`) usa ese valor como
-  NEX account id. Sin cuenta se mantiene el PID local por `NX_USER` como compatibilidad.
+  NEX account id. Sin cuenta, PC y Android generan un PID genérico aleatorio de 62 bits por instalación
+  (`0x4000000000000000 | 62 bits`, persistido como `local_pid`) para que varios dispositivos no choquen.
 - `require_accounts: true` hace que la autenticación NEX rechace PIDs que no tengan cuenta registrada (el launcher
   debe haber hecho login/registro antes de pulsar JUGAR).
 - Los tokens de cuenta (`POST /api/account/login` -> `token`) se guardan hasheados y se pueden usar en

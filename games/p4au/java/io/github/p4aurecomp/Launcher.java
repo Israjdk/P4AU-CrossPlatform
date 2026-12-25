@@ -175,13 +175,33 @@ public class Launcher extends Activity {
         }
     }
 
+    // Stable per-installation generic NEX PID (62 random bits + 0x4000...): generated once with SecureRandom and
+    // stored in prefs. The server replaces a connection with the same PID, so every device needs its own PID.
+    String localPid() {
+        String pid = prefs().getString("local_pid", "").trim();
+        if (!pid.isEmpty()) return pid;
+        long value = 0x4000000000000000L;
+        try {
+            byte[] b = new byte[8];
+            new java.security.SecureRandom().nextBytes(b);
+            long v = 0;
+            for (int i = 0; i < 8; i++) v = (v << 8) | (b[i] & 0xffL);
+            value |= (v & 0x3fffffffffffffffL);
+        } catch (Exception e) {
+            value |= ((long) (Math.random() * (1L << 62))) & 0x3fffffffffffffffL;
+        }
+        pid = String.valueOf(value);
+        prefs().edit().putString("local_pid", pid).apply();
+        return pid;
+    }
+
     // Private/dedicated NEX server for the game's own online (RED menu): NX_NET_DNS points the game's nsd lookups at
     // the server and its two NNCS NAT-check addresses. Empty: left unset, so offline modes are unaffected.
     void setOnlineEnv() {
         String server = prefs().getString("nex_server", "").trim();
         String nncs1 = prefs().getString("nex_nncs1", "").trim();
         String nncs2 = prefs().getString("nex_nncs2", "").trim();
-        String pid = prefs().getString("nex_pid", "").trim();
+        String accountPid = prefs().getString("nex_pid", "").trim();
         try {
             if (!server.isEmpty()) {
                 // NNCS probes go to the fixed UDP NAT-check port 10025, not to the NEX TCP port (8443/8080).
@@ -192,22 +212,7 @@ public class Launcher extends Activity {
                 if (nncs2.isEmpty()) nncs2 = nncs1;
                 Os.setenv("NX_NET_DNS", "nncs1-%.n.n.srv.nintendo.net=" + nncs1
                         + ",nncs2-%.n.n.srv.nintendo.net=" + nncs2 + ",*=" + server, true);
-                // Every device needs a distinct NEX PID: the server replaces an existing connection with the same
-                // PID (the PC's first local user uses 1311862289879068560). With no account PID configured, derive
-                // a stable per-installation id from ANDROID_ID so phone + PC can stay online at the same time.
-                String localPid = pid;
-                if (localPid.isEmpty()) {
-                    String aid = "";
-                    try {
-                        aid = String.valueOf(Settings.Secure.getString(getContentResolver(),
-                                Settings.Secure.ANDROID_ID));
-                    } catch (Exception ignored) {
-                    }
-                    long h = 0;
-                    for (int i = 0; i < aid.length(); i++) h = (h * 31 + aid.charAt(i)) & 0x7fffffffL;
-                    localPid = String.valueOf(1311862289879100000L + (h % 1000000L));
-                }
-                Os.setenv("NX_NEX_PID", localPid, true);
+                Os.setenv("NX_NEX_PID", accountPid.isEmpty() ? localPid() : accountPid, true);
             } else {
                 Os.unsetenv("NX_NET_DNS");
                 Os.unsetenv("NX_NEX_PID");
@@ -237,16 +242,17 @@ public class Launcher extends Activity {
         box.addView(labelView(t("NNCS 2 (ip:puerto)", "NNCS 2 (ip:port)"), 14, MUTED));
         box.addView(n2);
         final EditText pid = new EditText(this);
-        pid.setHint(t("opcional (automático si lo dejas vacío)", "optional (auto if empty)"));
+        pid.setHint(t("opcional (cuenta; si no, PID genérico)", "optional (account; else generic PID)"));
         pid.setText(prefs().getString("nex_pid", ""));
         box.addView(labelView(t("PID de cuenta (opcional)", "Account PID (optional)"), 14, MUTED));
         box.addView(pid);
         new AlertDialog.Builder(this)
                 .setTitle(t("Online privado (servidor NEX)", "Private online (NEX server)"))
-                .setMessage(t("Déjalo vacío para jugar solo offline. El PID vacío usa uno único por dispositivo "
-                                + "(necesario para que PC y teléfono no se expulsen entre sí).",
-                        "Leave empty to play offline only. An empty PID uses a unique per-device id (needed so PC and "
-                                + "phone do not kick each other)."))
+                .setMessage(t("Déjalo vacío para jugar solo offline. Sin PID de cuenta se genera automáticamente un "
+                                + "PID genérico aleatorio único para este dispositivo; así PC y teléfono no se "
+                                + "expulsan entre sí.",
+                        "Leave empty to play offline only. With no account PID, a unique random generic PID is "
+                                + "generated automatically for this device so PC and phone do not kick each other."))
                 .setView(box)
                 .setPositiveButton(t("Guardar", "Save"), new DialogInterface.OnClickListener() {
                     @Override
