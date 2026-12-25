@@ -523,9 +523,11 @@ class PrudpSession:
                                     self.connection_id = NEXT_CONNECTION_ID
                                     NEXT_CONNECTION_ID += 1
                             self.secure_connected_at = time.time()
+                            replaced = None
                             with LOCK:
                                 current = CONNECTIONS.get(cpid)
                                 if current is not None and current is not self:
+                                    replaced = (current.peer_ip, current.peer_port)
                                     try:
                                         current.close_connection()
                                     except Exception:
@@ -533,6 +535,9 @@ class PrudpSession:
                                 CONNECTIONS[cpid] = self
                             emit(f"{now()} PRUDP   secure CONNECT pid={cpid} cid={cid} check={check_value:#x} "
                                  f"(ticket {l1}B accepted)")
+                            if replaced is not None:
+                                emit(f"{now()} PRUDP   duplicate pid={cpid}: closed previous connection "
+                                     f"{replaced[0]}:{replaced[1]} (use distinct PIDs/accounts on each device)")
                             break
                         except Exception:
                             continue

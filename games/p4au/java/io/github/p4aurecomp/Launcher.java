@@ -192,11 +192,26 @@ public class Launcher extends Activity {
                 if (nncs2.isEmpty()) nncs2 = nncs1;
                 Os.setenv("NX_NET_DNS", "nncs1-%.n.n.srv.nintendo.net=" + nncs1
                         + ",nncs2-%.n.n.srv.nintendo.net=" + nncs2 + ",*=" + server, true);
+                // Every device needs a distinct NEX PID: the server replaces an existing connection with the same
+                // PID (the PC's first local user uses 1311862289879068560). With no account PID configured, derive
+                // a stable per-installation id from ANDROID_ID so phone + PC can stay online at the same time.
+                String localPid = pid;
+                if (localPid.isEmpty()) {
+                    String aid = "";
+                    try {
+                        aid = String.valueOf(Settings.Secure.getString(getContentResolver(),
+                                Settings.Secure.ANDROID_ID));
+                    } catch (Exception ignored) {
+                    }
+                    long h = 0;
+                    for (int i = 0; i < aid.length(); i++) h = (h * 31 + aid.charAt(i)) & 0x7fffffffL;
+                    localPid = String.valueOf(1311862289879100000L + (h % 1000000L));
+                }
+                Os.setenv("NX_NEX_PID", localPid, true);
             } else {
                 Os.unsetenv("NX_NET_DNS");
+                Os.unsetenv("NX_NEX_PID");
             }
-            if (!pid.isEmpty()) Os.setenv("NX_NEX_PID", pid, true);
-            else Os.unsetenv("NX_NEX_PID");
         } catch (Exception ignored) {
         }
     }
@@ -207,7 +222,7 @@ public class Launcher extends Activity {
         int pad = dp(20);
         box.setPadding(pad, pad, pad, pad);
         final EditText server = new EditText(this);
-        server.setHint("192.168.1.50:8443");
+        server.setHint("192.168.1.50:8080");
         server.setText(prefs().getString("nex_server", ""));
         box.addView(labelView(t("Servidor NEX (ip:puerto)", "NEX server (ip:port)"), 14, MUTED));
         box.addView(server);
@@ -222,16 +237,16 @@ public class Launcher extends Activity {
         box.addView(labelView(t("NNCS 2 (ip:puerto)", "NNCS 2 (ip:port)"), 14, MUTED));
         box.addView(n2);
         final EditText pid = new EditText(this);
-        pid.setHint(t("opcional (cuenta del servidor)", "optional (server account)"));
+        pid.setHint(t("opcional (automático si lo dejas vacío)", "optional (auto if empty)"));
         pid.setText(prefs().getString("nex_pid", ""));
         box.addView(labelView(t("PID de cuenta (opcional)", "Account PID (optional)"), 14, MUTED));
         box.addView(pid);
         new AlertDialog.Builder(this)
                 .setTitle(t("Online privado (servidor NEX)", "Private online (NEX server)"))
-                .setMessage(t("Déjalo vacío para jugar solo offline. NNCS 1 y NNCS 2 deben ser dos direcciones "
-                                + "distintas para el NAT check.",
-                        "Leave empty to play offline only. NNCS 1 and NNCS 2 must be two distinct addresses for the "
-                                + "NAT check."))
+                .setMessage(t("Déjalo vacío para jugar solo offline. El PID vacío usa uno único por dispositivo "
+                                + "(necesario para que PC y teléfono no se expulsen entre sí).",
+                        "Leave empty to play offline only. An empty PID uses a unique per-device id (needed so PC and "
+                                + "phone do not kick each other)."))
                 .setView(box)
                 .setPositiveButton(t("Guardar", "Save"), new DialogInterface.OnClickListener() {
                     @Override

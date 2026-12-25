@@ -291,6 +291,17 @@ Limitación de pruebas: el servidor usa direcciones locales fijas (127.0.0.1 / 1
 clientes en la misma máquina; para LAN/Internet harían falta direcciones/enlace configurables. En llvmpipe la
 película de apertura dura ~95 s y la carga de la escena de combate ~50 s (no es un cuelgue del servidor).
 
+### PID único por dispositivo (2026-12-25): evitar expulsiones mutuas PC/teléfono
+
+El servidor identifica cada sesión por el PID NEX (`AuthenticationInfo.username`); si llega otro CONNECT seguro con
+el mismo PID, cierra la conexión anterior (correcto para una reconexión, pero PC y teléfono con el mismo PID se
+expulsan en bucle cada pocos segundos). El PC sin cuenta usa el PID del primer usuario local
+(`1311862289879068560`), así que el launcher Android ahora, si `nex_pid` está vacío, deriva un PID estable por
+instalación desde `ANDROID_ID` (`1311862289879100000 + hash % 1000000`; en este teléfono
+`1311862289879635500`) y lo exporta como `NX_NEX_PID`. El servidor registra
+`PRUDP duplicate pid=...: closed previous connection ...` cuando detecta la colisión. Para usar cuentas del
+servidor en ambos dispositivos, cada uno debe iniciar sesión con una cuenta/PID distinta.
+
 ### Notificaciones NEX (2026-12-25): disolver sala no debe colgar la UI
 
 Las notificaciones usan los tipos estándar de NEX (`NotificationEvent.type = categoría*1000 + subtipo`):
