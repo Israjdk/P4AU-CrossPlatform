@@ -509,3 +509,7 @@ compilan; en PC arranca a 60 fps (`runs/p5rfix1`). Sin probar en la tablet.
   `probe_station_public` para pruebas por túnel ADB (`adb reverse` TCP NEX y túnel UDP↔TCP); probado PC y móvil
   autenticando, creando/unéndose a la misma sala y intercambiando probes NAT a través del túnel. El adaptador USB
   del disco externo falló durante la sesión; el proyecto se movió al SSD principal.
+- **Botones L3/R3 en pantalla (P4AU)**: añadidos a `touch_layout.cpp` (kP4AU) y al editor `ControlsEditor.java` como
+  botones independientes, en una columna a la izquierda del panel de seis botones y alineados con sus dos filas:
+  **L3** (OMC, esquina superior) y **R3** (Burst, inferior), con radio 0,052 como L/ZL y etiquetas `L3`/`R3`.
+  Comprobado en el móvil a 720p/50%: se dibujan sin solaparse con R/ZR ni con el resto y sin coste de fps.

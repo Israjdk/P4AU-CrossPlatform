@@ -14,9 +14,11 @@
 //
 // Persona 4 Arena Ultimax, landscape: a fighting game, so the face buttons are an arcade six-button panel at the
 // bottom right: Y X (the game's A and B attacks) over B A (C and D, the Persona ones), with R and ZR (the game's
-// shortcuts) at the left of each row, slanted like an arcade stick's. L / ZL in the top-left corner, - and + at the
-// top centre, the d-pad on the left above the stick (menus). The left half is the stick (8 directions for the moves);
-// no camera. The launcher's editor (games/p4au/java: ControlsEditor.java) has a copy of this table.
+// shortcuts) at the left of each row, slanted like an arcade stick's. L3 (One More Cancel) and R3 (Burst) sit in a
+// column just left of that panel, aligned with its two rows, so the right thumb reaches them during a combo.
+// L / ZL in the top-left corner, - and + at the top centre, the d-pad on the left above the stick (menus). The left
+// half is the stick (8 directions for the moves); no camera. The launcher's editor (games/p4au/java:
+// ControlsEditor.java) has a copy of this table.
 //
 // Games without a layout here keep their own touch handling (Hades: zones around the thumb).
 //
@@ -90,6 +92,8 @@ const Named kP4AU[] = {
     {"DOWN", {0.135f, 0.49f, 0.048f, kDown, touch_label(kGlyphDown)}},
     {"LEFT", {0.085f, 0.40f, 0.048f, kLeft, touch_label(kGlyphLeft)}},
     {"RIGHT", {0.185f, 0.40f, 0.048f, kRight, touch_label(kGlyphRight)}},
+    {"L3", {0.645f, 0.58f, 0.052f, kStickL, touch_label(kGlyphL, kGlyph3)}},
+    {"R3", {0.670f, 0.80f, 0.052f, kStickR, touch_label(kGlyphR, kGlyph3)}},
 };
 
 struct Layout {

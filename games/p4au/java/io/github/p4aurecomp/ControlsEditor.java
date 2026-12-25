@@ -22,8 +22,8 @@ import java.util.Map;
 
 /**
  * Drag the on-screen controls where you want them; the game draws them there (NX_TOUCH_LAYOUT in config.txt, read by
- * runtime/src/touch_layout.cpp). The d-pad and the six-button panel (R Y X / ZR B A) move as a whole; L, ZL, - and +
- * one by one;
+ * runtime/src/touch_layout.cpp). The d-pad and the six-button panel (R Y X / ZR B A) move as a whole; L, ZL, L3, R3,
+ * - and + one by one (L3 = One More Cancel, R3 = Burst);
  * the stick's ring too (STICK: the stick takes the touches of the half of the screen it is on). Controls that touch
  * each other are drawn red. Full screen like the game (same theme and system bars hidden the same way), so the
  * fractions of the screen mean the same.
@@ -33,15 +33,16 @@ public class ControlsEditor extends Activity {
     // (0..1 across the landscape screen), radius (a fraction of its height), group (moved together: the six-button
     // panel R Y X / ZR B A is one).
     static final String[] NAMES = {"A", "B", "X", "Y", "R", "ZR", "L", "ZL", "MINUS", "PLUS", "UP", "DOWN", "LEFT",
-            "RIGHT", "STICK"};
-    static final String[] LABELS = {"A", "B", "X", "Y", "R", "ZR", "L", "ZL", "−", "+", "▲", "▼", "◀", "▶", ""};
+            "RIGHT", "STICK", "L3", "R3"};
+    static final String[] LABELS = {"A", "B", "X", "Y", "R", "ZR", "L", "ZL", "−", "+", "▲", "▼", "◀", "▶", "", "L3", "R3"};
     static final float[][] DEFAULTS = {
             {0.950f, 0.80f, 0.070f}, {0.855f, 0.80f, 0.070f}, {0.925f, 0.58f, 0.070f}, {0.830f, 0.58f, 0.070f},
             {0.735f, 0.58f, 0.060f}, {0.760f, 0.80f, 0.060f}, {0.055f, 0.08f, 0.052f}, {0.055f, 0.24f, 0.052f},
             {0.440f, 0.07f, 0.045f}, {0.560f, 0.07f, 0.045f},
             {0.135f, 0.31f, 0.048f}, {0.135f, 0.49f, 0.048f}, {0.085f, 0.40f, 0.048f}, {0.185f, 0.40f, 0.048f},
-            {0.150f, 0.76f, 0.120f}};
-    static final int[] GROUP = {0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 7, 7, 7, 8};
+            {0.150f, 0.76f, 0.120f},
+            {0.645f, 0.58f, 0.052f}, {0.670f, 0.80f, 0.052f}};
+    static final int[] GROUP = {0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 7, 7, 7, 8, 9, 10};
     static final int STICK = 14;
 
     final boolean es = Locale.getDefault().getLanguage().equals("es");
@@ -73,8 +74,8 @@ public class ControlsEditor extends Activity {
         middle.setOrientation(LinearLayout.VERTICAL);
         middle.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView help = new TextView(this);
-        help.setText(t("Arrastra los controles a donde quieras.\nLa cruceta y A B X Y se mueven juntos. En rojo: se tocan.",
-                "Drag the controls where you want them.\nThe d-pad and A B X Y move together. Red: they touch."));
+        help.setText(t("Arrastra los controles a donde quieras.\nLa cruceta y el panel R Y X / ZR B A se mueven juntos; L3 (OMC) y R3 (Burst) por separado. En rojo: se tocan.",
+                "Drag the controls where you want them.\nThe d-pad and the R Y X / ZR B A panel move together; L3 (OMC) and R3 (Burst) separately. Red: they touch."));
         help.setTextColor(Color.rgb(230, 230, 230));
         help.setTextSize(15);
         help.setGravity(Gravity.CENTER);
