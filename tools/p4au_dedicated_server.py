@@ -44,6 +44,7 @@ DEFAULT_CONFIG = {
     "nex_port": 8443,
     "nncs_ips": ["127.0.0.1", "127.0.0.2"],
     "udp_dummy_ip": "127.0.0.1",
+    "udp_bind_address": "",
     "datastore_dir": "private/p4au/online_datastore",
     "database_file": "private/p4au/dedicated.db",
     "log_file": "private/p4au/dedicated_server.log",
@@ -111,6 +112,7 @@ def apply_runtime_config():
         "motd": cfg["motd"],
         "nncs_ips": list(cfg["nncs_ips"]),
         "udp_dummy_ip": cfg["udp_dummy_ip"],
+        "udp_bind_address": cfg.get("udp_bind_address", ""),
         "max_players": cfg["max_players"],
         "max_rooms": cfg["max_rooms"],
         "allow_new_rooms": bool(cfg["allow_new_rooms"]),
@@ -388,7 +390,7 @@ def overview_data():
         },
         "editable_keys": list(MUTABLE_KEYS),
         "restart_required_keys": [
-            "public_address", "nex_port", "nncs_ips", "udp_dummy_ip",
+            "public_address", "nex_port", "nncs_ips", "udp_dummy_ip", "udp_bind_address",
             "datastore_dir", "database_file", "log_file", "admin_bind", "admin_port",
         ],
     }
@@ -903,7 +905,7 @@ def check_config(cfg):
     nncs = cfg.get("nncs_ips") or []
     if len(nncs) < 2:
         errors.append("nncs_ips necesita dos direcciones")
-    elif nncs[0] == nncs[1]:
+    elif nncs[0] == nncs[1] and not str(cfg.get("udp_bind_address") or "").strip():
         errors.append("nncs_ips debe tener dos IPs distintas (requisito del NAT check)")
     if not cfg.get("admin_password_hash") and not cfg.get("admin_password"):
         errors.append("aviso: panel sin contraseña; no lo expongas fuera de localhost")

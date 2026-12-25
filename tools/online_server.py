@@ -70,6 +70,9 @@ SERVER_CONFIG = {
     "nex_port": 8443,
     "nncs_ips": ["127.0.0.1", "127.0.0.2"],
     "udp_dummy_ip": "127.0.0.1",
+    # Bind all UDP listeners (NNCS NAT check + dummy probes) on this address instead of each nncs IP. "0.0.0.0" makes
+    # a LAN server reachable from other devices (a PC usually has one LAN IP, not 127.0.0.1 and 127.0.0.2).
+    "udp_bind_address": "",
     "datastore_dir": "private/p4au/online_datastore",
     "database_file": "private/p4au/dedicated.db",
     "max_players": 100,
@@ -2065,9 +2068,10 @@ def _nat_response(msg, addr, local_ip="127.0.0.1"):
 NAT_GLOBAL_LAST = [0.0]
 
 
-def udp_server(port, bind_ip=None):
+def udp_server(port, bind_ip=None, advertise_ip=None):
     """NAT-check server (nncs1/2): udp port 10025/10125 speak the NNCS protocol; 33334/33335 are sinkholes."""
     bind_ip = bind_ip or SERVER_ADDRESS
+    advertise_ip = advertise_ip or (SERVER_ADDRESS if bind_ip in ("0.0.0.0", "") else bind_ip)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -2079,7 +2083,7 @@ def udp_server(port, bind_ip=None):
     if port in (10025, 10125):
         alt = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         alt.bind((bind_ip, 0))  # replies for types 2/3/102 come from a different port
-    emit(f"* listening UDP {bind_ip}:{port} (NAT-check/probes)")
+    emit(f"* listening UDP {bind_ip}:{port} (NAT-check/probes, advertises {advertise_ip})")
     while True:
         try:
             data, addr = s.recvfrom(65535)
@@ -2099,7 +2103,7 @@ def udp_server(port, bind_ip=None):
                 except OSError as e:
                     emit(f"{now()} UDP{bind_ip}:{port}-> {addr} echo failed: {e}")
             continue
-        resp = _nat_response(data, addr, bind_ip)
+        resp = _nat_response(data, addr, advertise_ip)
         if resp is None:
             continue
         now_m = time.monotonic()
@@ -2582,14 +2586,20 @@ def start_server(tcp_ports=None, log_path=None):
     nncs_ips = list(SERVER_CONFIG.get("nncs_ips") or ["127.0.0.1", "127.0.0.2"])
     if len(nncs_ips) < 2:
         nncs_ips = (nncs_ips + ["127.0.0.2"])[:2]
-    if nncs_ips[0] == nncs_ips[1]:
+    if nncs_ips[0] == nncs_ips[1] and not str(SERVER_CONFIG.get("udp_bind_address") or "").strip():
         emit("! nncs_ips must contain two distinct addresses for the NAT check")
     dummy_ip = str(SERVER_CONFIG.get("udp_dummy_ip") or SERVER_ADDRESS)
+    udp_bind = str(SERVER_CONFIG.get("udp_bind_address") or "").strip()
     for up in sorted({SERVER_PORT, 10025, 10125, 33334, 33335}):
         ips = nncs_ips[:2] if up in (10025, 10125) else [dummy_ip]
-        for ip in ips:
+        if udp_bind:
+            adv = SERVER_ADDRESS if SERVER_ADDRESS not in ("", "0.0.0.0") else nncs_ips[0]
+            pairs = [(udp_bind, adv)]
+        else:
+            pairs = [(ip, ip) for ip in dict.fromkeys(ips)]
+        for ip, adv in pairs:
             try:
-                threading.Thread(target=udp_server, args=(up, ip), daemon=True).start()
+                threading.Thread(target=udp_server, args=(up, ip, adv), daemon=True).start()
             except Exception as e:
                 emit(f"* UDP {ip}:{up} thread failed: {e}")
     emit("* server ready. Point the game here with NX_NET_DNS.")

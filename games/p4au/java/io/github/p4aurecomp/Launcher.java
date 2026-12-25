@@ -184,7 +184,11 @@ public class Launcher extends Activity {
         String pid = prefs().getString("nex_pid", "").trim();
         try {
             if (!server.isEmpty()) {
-                if (nncs1.isEmpty()) nncs1 = server;
+                // NNCS probes go to the fixed UDP NAT-check port 10025, not to the NEX TCP port (8443/8080).
+                String host = server;
+                int colon = host.lastIndexOf(':');
+                if (colon > 0) host = host.substring(0, colon);
+                if (nncs1.isEmpty()) nncs1 = host + ":10025";
                 if (nncs2.isEmpty()) nncs2 = nncs1;
                 Os.setenv("NX_NET_DNS", "nncs1-%.n.n.srv.nintendo.net=" + nncs1
                         + ",nncs2-%.n.n.srv.nintendo.net=" + nncs2 + ",*=" + server, true);
@@ -208,12 +212,12 @@ public class Launcher extends Activity {
         box.addView(labelView(t("Servidor NEX (ip:puerto)", "NEX server (ip:port)"), 14, MUTED));
         box.addView(server);
         final EditText n1 = new EditText(this);
-        n1.setHint("192.168.1.50:8443");
+        n1.setHint("192.168.1.50:10025");
         n1.setText(prefs().getString("nex_nncs1", ""));
         box.addView(labelView(t("NNCS 1 (ip:puerto)", "NNCS 1 (ip:port)"), 14, MUTED));
         box.addView(n1);
         final EditText n2 = new EditText(this);
-        n2.setHint("192.168.1.51:8443");
+        n2.setHint("192.168.1.51:10025");
         n2.setText(prefs().getString("nex_nncs2", ""));
         box.addView(labelView(t("NNCS 2 (ip:puerto)", "NNCS 2 (ip:port)"), 14, MUTED));
         box.addView(n2);
