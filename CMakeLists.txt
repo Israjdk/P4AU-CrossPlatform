@@ -40,7 +40,7 @@ option(NX_DIAGNOSTICS "Unified low-overhead diagnostics (video, buffers, render 
 # Performance experiments for the x86-64 Linux/PC build, both off by default (the -O2 build is the tested one).
 # NX_OPT3 trades a little binary size for more inlining/vectorization in the recompiled game code; NX_LTO lets the
 # linker optimize across the runtime and the game modules. Measure before keeping either on: -ffp-contract=off is
-# never touched, so the Switch's floating-point rounding (and netplay determinism) is unchanged either way.
+# never touched, so the Switch's floating-point rounding is unchanged either way.
 option(NX_OPT3 "Build the game modules and runtime with -O3 instead of -O2 (x86-64 Linux; measure first)" OFF)
 option(NX_LTO "Enable link-time optimization (ThinLTO on clang) for the game modules and runtime (measure first)" OFF)
 
@@ -67,16 +67,6 @@ if(NX_LTO)
     endif()
 endif()
 
-# Private netplay relay (tools/netplay_relay): a dedicated UDP server that pairs a host and a client for a room and
-# forwards their packets, adding latency/jitter, so netplay (and later rollback prediction) can be exercised through
-# a server you control. Standalone — no runtime deps — and POSIX only. Defined here (before the early return for a
-# checkout with no game code) so CI builds and tests it without the game.
-if(NOT WIN32 AND NOT ANDROID)
-    add_executable(netplay_relay tools/netplay_relay/relay.cpp)
-    target_include_directories(netplay_relay PRIVATE runtime/src/netplay)
-    target_compile_options(netplay_relay PRIVATE -Wall -Wextra)
-endif()
-
 if(NX_TESTS AND NOT ANDROID)
     enable_testing()
     add_executable(gpu_pick_test tests/gpu_pick_test.cpp runtime/src/nvn/nvn_gpu_pick.cpp)
@@ -92,35 +82,6 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(keymap_test tests/keymap_test.cpp runtime/src/keymap.cpp)
     target_include_directories(keymap_test PRIVATE runtime/src)
     add_test(NAME keymap COMMAND keymap_test)
-    add_executable(netplay_proto_test tests/netplay_proto_test.cpp)  # header-only: the wire protocol, no sockets
-    target_include_directories(netplay_proto_test PRIVATE runtime/src)
-    add_test(NAME netplay_proto COMMAND netplay_proto_test)
-    # The rollback framework (Phase 1): header-only, driven against a simulated state with injected latency.
-    add_executable(rollback_test tests/rollback_test.cpp)
-    target_include_directories(rollback_test PRIVATE runtime/src)
-    add_test(NAME rollback COMMAND rollback_test)
-    if(NOT WIN32)  # the integration test forks a host and a client process: POSIX only
-        add_executable(netplay_test tests/netplay_test.cpp runtime/src/netplay/netplay.cpp)
-        target_compile_definitions(netplay_test PRIVATE NX_NETPLAY_STANDALONE)
-        target_include_directories(netplay_test PRIVATE runtime/src)
-        add_test(NAME netplay COMMAND netplay_test)
-        set_tests_properties(netplay PROPERTIES TIMEOUT 60)
-        # The same host+client integration test, but through the relay with a little latency/jitter.
-        add_test(NAME netplay_relay COMMAND netplay_test relay $<TARGET_FILE:netplay_relay> 10 5)
-        set_tests_properties(netplay_relay PROPERTIES TIMEOUT 90)
-        # The desync test: diverging state hashes freeze both peers; the abort ends the session for good.
-        add_test(NAME netplay_desync COMMAND netplay_test desync)
-        set_tests_properties(netplay_desync PROPERTIES TIMEOUT 60)
-        # A soak through the relay with real latency: input delay 1, 600 frames, and every recent peer input
-        # must arrive exactly (a hole the prediction papered over fails it).
-        add_test(NAME netplay_soak COMMAND netplay_test soak $<TARGET_FILE:netplay_relay> 30 10 600)
-        set_tests_properties(netplay_soak PROPERTIES TIMEOUT 240)
-        # The relay's room listing (what the in-game lobby's "ACTUALIZAR" uses).
-        add_executable(relay_list_test tests/relay_list_test.cpp)
-        target_include_directories(relay_list_test PRIVATE runtime/src/netplay)
-        add_test(NAME relay_list COMMAND relay_list_test $<TARGET_FILE:netplay_relay>)
-        set_tests_properties(relay_list PROPERTIES TIMEOUT 30)
-    endif()
     add_executable(shader_cache_test tests/shader_cache_test.cpp runtime/src/nvn/nvn_shaders.cpp
                    runtime/src/nvn/nvn_spirv_reflect.cpp)
     target_compile_definitions(shader_cache_test PRIVATE NX_SHADERS_STANDALONE)
@@ -189,16 +150,13 @@ set(NX_RUNTIME_SOURCES
     runtime/src/svc_time.cpp
     runtime/src/svc_process.cpp
     runtime/src/svc_bsd.cpp
+    runtime/src/svc_ssl.cpp
     runtime/src/hle_fs.cpp
     runtime/src/svc_account.cpp
     runtime/src/users.cpp
     runtime/src/hle_ro.cpp
     runtime/src/hle_vi.cpp
     runtime/src/hle_hid.cpp
-    runtime/src/netplay/determinism.cpp
-    runtime/src/netplay/netplay.cpp
-    runtime/src/netplay/lobby.cpp
-    runtime/src/netplay/snapshot.cpp
     runtime/src/hle_net.cpp
     runtime/src/hle_audio.cpp
     runtime/src/hle_pl.cpp
@@ -348,17 +306,6 @@ elseif(UNIX)
     # The executable (PIE) loads near 0x55_5555_0000_0000, far above the guest ranges (0x40_0000_0000 and up). The
     # game runs on its own thread with a 64 MiB stack (platform_linux.cpp).
 
-    # The graphical launcher (p4au_launcher): a standalone SDL3 front-end so the game can be configured and started
-    # without the terminal — play mode (offline / LAN / relay), user, keyboard (it reuses the keymap module and the
-    # debug font), and a one-button compile that runs build_pc.sh and shows its output. None of the game's runtime is
-    # linked in; it only needs keymap.cpp. Built for the desktop build.
-    if(NX_GAME STREQUAL "p4au")
-        add_executable(p4au_launcher games/p4au/launcher/launcher.cpp runtime/src/keymap.cpp)
-        target_include_directories(p4au_launcher PRIVATE runtime/src)
-        target_link_libraries(p4au_launcher PRIVATE SDL3::SDL3 Threads::Threads)
-        target_compile_definitions(p4au_launcher PRIVATE NX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-        target_compile_options(p4au_launcher PRIVATE -fvisibility=hidden)
-    endif()
 else()
     add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win.cpp runtime/src/memguard_win.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_IMPORTER_DIR}" "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/Include")
@@ -371,15 +318,6 @@ else()
         target_link_options(${NX_GAME} PRIVATE /STACK:67108864 /HIGHENTROPYVA:NO /MAP)
     endif()
 endif()
-
-# The runtime's git revision in nx_revision.h (NX_REVISION), rewritten on every build only when it changed: netplay's
-# build id, so a peer on another build of the port is turned away at the handshake instead of desyncing later.
-add_custom_target(nx_revision
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/nx_revision.h
-            -P ${CMAKE_SOURCE_DIR}/runtime/revision.cmake
-    BYPRODUCTS ${CMAKE_BINARY_DIR}/nx_revision.h)
-add_dependencies(${NX_GAME} nx_revision)
-target_include_directories(${NX_GAME} PRIVATE ${CMAKE_BINARY_DIR})
 
 # libopus (BSD) for hwopus (runtime/src/hle_opus.cpp), when its source is in private/third_party (P4AU's voices and
 # music). Without it the decoder gives silence.

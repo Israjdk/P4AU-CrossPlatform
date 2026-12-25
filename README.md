@@ -12,26 +12,27 @@ reimplements the Switch services, audio, input and the NVN graphics API over **V
 > here. Please do not ask for game files or keys.
 
 > [!NOTE]
-> **Multiplayer / online:** includes local play, **LAN netplay** and an **experimental online mode through a private
-> relay** with rooms and an in-game lobby. It is still in testing phase and does not use centralized matchmaking
-> servers. See [Multiplayer: LAN and online with relay](#multiplayer-lan-and-online-with-relay).
+> **Multiplayer / online:** includes local play and the game's **own online (RED menu / nn::nex)** through a private
+> server with a web dashboard (`tools/p4au_dedicated_server.py`). The launcher configures `NX_NET_DNS` automatically;
+> create/join rooms, NAT traversal and the P2P fight run through the game's own online. See
+> [Online: the game's own RED menu with a private server](#online-the-games-own-red-menu-with-a-private-server).
 
 Persona 4 Arena Ultimax is © ATLUS / © SEGA, developed by Arc System Works. This is an unofficial fan project, not
 affiliated with or endorsed by ATLUS, SEGA, Arc System Works or Nintendo.
 
 ## Screenshots
 
-| Launcher — JUGAR (offline) | Launcher — JUGAR (online relay) |
-| --- | --- |
-| ![Launcher JUGAR offline](docs/media/p4au/launcher_tab0.png) | ![Launcher JUGAR online relay](docs/media/p4au/launcher_tab0_relay.png) |
+| Launcher — menú principal (Python, sin compilar) |
+| --- |
+| ![Launcher P4AU](docs/media/p4au/launcher_menu.png) |
 
-| Launcher — TECLADO | Launcher — COMPILAR |
+| Online — selección de personaje | Online — intro de combate P2P |
 | --- | --- |
-| ![Launcher TECLADO](docs/media/p4au/launcher_tab1.png) | ![Launcher COMPILAR](docs/media/p4au/launcher_tab2.png) |
+| ![Selección online](docs/media/p4au/p4au_online_select.png) | ![Combate online](docs/media/p4au/p4au_online_stage.png) |
 
-| Launcher — INSTALAR | Selector de archivos |
+| Servidor dedicado — panel web | Estado público del servidor (`/status`) |
 | --- | --- |
-| ![Launcher INSTALAR](docs/media/p4au/launcher_tab3.png) | ![Selector de archivos](docs/media/p4au/launcher_filebrowser.png) |
+| ![Panel dedicado](docs/media/p4au/dedicated_panel.png) | ![Estado público](docs/media/p4au/public_status.png) |
 
 | P4AU — pantalla de título | P4AU — menú principal 3D |
 | --- | --- |
@@ -41,16 +42,20 @@ affiliated with or endorsed by ATLUS, SEGA, Arc System Works or Nintendo.
 | --- | --- |
 | ![Selección de capítulo](docs/media/p4au/p4au_story_select.png) | ![Apertura](docs/media/p4au/p4au_opening_aigis.png) |
 
-Launcher captures are rendered with `NX_LAUNCHER_DUMP`; game captures are real frames dumped by the Linux build
-(`NX_HEADLESS=1`, `NX_DUMP_FRAMES`). There is also an HTML gallery in
+The launcher screenshot is from the Python desktop launcher; the online screenshots are real frames from the local
+two-client online test; panel/status screenshots are the dedicated server UI; game captures are real frames dumped
+by the Linux build (`NX_HEADLESS=1`, `NX_DUMP_FRAMES`). There is also an HTML gallery in
 [`docs/media/p4au/index.html`](docs/media/p4au/index.html).
 
 ## Status
 
-- **Linux/PC:** runs at 60 fps and includes a graphical SDL3 launcher, installation/building from the GUI, keyboard
-  remapping for two players, LAN netplay and the relay/lobby online mode.
-- **Netplay / online relay / rollback:** experimental and still in testing phase. Reports are welcome in
-  [Issues](../../issues); include your Linux distribution/GPU, what happened, and the log `private/p4au/nx.log`.
+- **Linux/PC:** runs at 60 fps and includes a graphical launcher that opens without compiling, guided ROM +
+  `prod.keys` installation with the system file picker and dependency setup via `sudo`, recompilation from the GUI,
+  and the game's own online (RED menu) through a private NEX server with web dashboard.
+- **Online / private server:** implemented and tested with two local clients through room creation/joining, NAT
+  traversal, character/type/color select and battle start; it is still in testing phase for WAN/community hosting.
+  Reports are welcome in [Issues](../../issues); include your Linux distribution/GPU, what happened, and the log
+  `private/p4au/nx.log`.
 
 ## How it works
 
@@ -68,129 +73,180 @@ The Linux/PC build is a **static recompilation** of your own Switch dump:
 
 ### AI and testing phase
 
-The P4AU-specific work — especially the **LAN/online netplay**, the **private relay**, the **in-game lobby**, the
-**rollback framework/snapshot tooling** and the **Linux launcher** — was built starting from the local game using
-**free AI models**, directed and tested by a human. The port and especially the netplay/online features are **still
-in testing phase**; expect rough edges and bugs. The implementation is open source under MIT.
+The P4AU-specific work — especially the **private NEX server**, the **web dashboard**, the **Linux launcher** and
+the **game's online integration** — was built starting from the local game using **free AI models**, directed and
+tested by a human. The port and especially the online/server features are **still in testing phase**; expect rough
+edges and bugs. The implementation is open source under MIT.
 
 ## The launcher (Linux/PC)
 
-`p4au_launcher` is a small graphical front-end written with SDL3. It is a separate executable that draws its own UI
-with the same 8×8 font style as the F1 debug menu and the in-game lobby, so players do not need the terminal.
+The graphical launcher is `games/p4au/launcher/launcher.py`, a Python script that opens directly with `python3` —
+there is no launcher to compile first. It uses the desktop's native dialogs and file selector (`zenity`, `kdialog` or
+`yad`; terminal fallback) and stores its settings in `private/p4au/launcher.json`.
 
 Start it with:
 
 ```bash
 bash games/p4au/tools/launcher_gui.sh
+
+# optional: add it to the desktop application menu
+bash games/p4au/tools/install_launcher_desktop.sh
 ```
 
-Tabs:
+Main actions:
 
-- **JUGAR:** choose **SIN RED** (offline) or **ONLINE (relay)**, pick a user from `users.txt` (each player in a
-  network game must use a different user so save files do not conflict), and for online enter only the relay address
-  (`ip:puerto`). The **room** and the **HOST/CLIENT role** are chosen later inside the game's lobby.
-- **TECLADO:** rebind the keyboard for **Jugador 1** (`keymap.txt`) and **Jugador 2** (`keymap2.txt`), with capture,
-  defaults and reload. Changes are saved immediately.
-- **COMPILAR:** runs `build_pc.sh` in a background thread and streams the output.
-- **INSTALAR:** choose your own **ROM** (`.nsp`/`.xci`), **prod.keys** and optional **title.keys** with a built-in
-  SDL3 file browser, then **PREPARAR E INSTALAR** runs `prepare_pc.sh` (import + recompile + shaders) and
-  `build_pc.sh`. An optional checkbox skips the ~15 GB re-import and only recompiles/translates/builds.
+- **Jugar:** launches the game (if it is not installed yet, offers the install wizard). It configures the private
+  server fields (`NEX server`, `NNCS 1`, `NNCS 2`, defaults `127.0.0.1:8443`, `127.0.0.1:8443`, `127.0.0.2:8443`)
+  and builds `NX_NET_DNS`; the optional server account sets `NX_NEX_PID`. There is no separate offline mode: if the
+  server is unreachable, Arcade and Story are still playable in-game.
+- **Instalar juego (ROM + prod.keys):** asks only for your **ROM** (`.nsp`/`.xci`) and **prod.keys** using the
+  system file picker (`title.keys` uses `prod.keys` too). It checks system build dependencies and, if something is
+  missing, asks for your administrator password (`sudo`) to install the packages needed to compile on Linux, then
+  downloads user-space tools, imports/prepares the game and compiles it with progress and a log
+  (`private/p4au/launcher_install.log`).
+- **Compilar de nuevo** and **Instalar dependencias de compilación (sudo):** explicit rebuild and dependency setup.
+- **Configurar servidor**, **Elegir usuario**, **Cuenta del servidor**, **Probar conexión** (NEX HTTP + NNCS UDP
+  probes + MOTD) and **Abrir panel web**.
 
-When you press JUGAR, the launcher sets the same environment variables as the terminal launcher (`NX_DATA_ROOT`,
-`NX_USER`, `NX_MEM_LIMIT_GB=10`, `NX_GPU=discrete`, `NX_FPS_CAP=60`, `NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`), adds
-`NX_NET_LOBBY=1` + `NX_NET_RELAY=<address>` in online mode, and replaces itself with the game process (`execv`).
+When you press Jugar, the launcher sets `NX_DATA_ROOT`, `NX_USER`, `NX_MEM_LIMIT_GB=10`, `NX_GPU=discrete`,
+`NX_FPS_CAP=60`, `NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`, `NX_NET_DNS` and optionally `NX_NEX_PID`/`NX_NEX_TOKEN`,
+then replaces itself with the game process (`execv`). The account password is never saved; only the session token
+is kept in `launcher.json`.
 
-The older terminal launcher (`games/p4au/tools/launcher.sh`) is also available and still supports the direct LAN
-modes. The relay server is started separately with `games/p4au/tools/run_relay.sh`.
+The terminal launcher (`games/p4au/tools/launcher.sh`) asks for the same user/private-server/account settings and
+launches the game the same way. The server and its dashboard are started separately with
+`tools/p4au_dedicated_server.py` (see [docs/servidor-dedicado.md](docs/servidor-dedicado.md)).
 
-## Multiplayer: LAN and online with relay
+## Online: the game's own RED menu with a private server
 
-The netplay is built from the local game and keeps both peers' simulations deterministic: each session shares a seed
-from the host's `Accept`, a fixed virtual 1/60 s clock in `runtime/src/netplay/determinism.cpp`, synchronized RNG
-(`GenerateRandomBytes` seeded per session), synchronized file-load gates, and frame-by-frame input exchange. State
-hashes detect desync. It is designed mainly for **Versus (two human players, 1 vs 1)**; Story and Arcade modes have
-not been audited for network play.
+There is a single online mode: the game's own **RED menu (nn::nex)** pointed at a private server. The private server
+is `tools/online_server.py`, wrapped by the dedicated server + web dashboard `tools/p4au_dedicated_server.py` (config
+in `private/p4au/dedicated_server.json`, panel at `http://127.0.0.1:8081/`, public status page at `/status`). It
+implements WebSocket/PRUDPLite/RMC, Kerberos ticket auth, Secure Connection, MatchmakeExtension/MatchMaking, Ranking2,
+MatchmakeReferee, DataStore + HTTP, NNCS NAT checks and NAT Traversal; two clients can create/join a room, ready up,
+pick character/type/color and enter the battle over direct P2P UDP. Persistent accounts, sessions, bans, DataStore,
+rankings, referee stats and admin audit live in SQLite (`tools/p4au_store.py`); the dashboard also has
+accounts/rankings/audit tabs, a public status page (`/status`), Prometheus metrics (`/api/metrics`) and an
+unhandled-RMC counter.
 
-### Direct LAN (terminal launcher)
+How it works, in short:
 
-In `launcher.sh` modes 2 and 3, one player is host (`NX_NET_HOST=1`) and listens on UDP port 27015 (or a chosen
-port); the other joins (`NX_NET_JOIN=<ip>`, `NX_NET_PORT=<port>`). The host sends inputs to the client and confirms
-frame advances in lockstep. Use different users on the two sides. The graphical launcher focuses on the relay mode
-because it does not require the two machines to reach each other directly.
+1. **Control plane (`tools/online_server.py`, TCP `8443`)**: the game's RED menu authenticates and makes rooms,
+   matchmaking, Ranking2/Referee, DataStore, account API and NAT-traversal signaling here.
+2. **NAT check (`NNCS`, UDP `10025/10125` on two distinct IPs; `33334/33335` probes)**: both clients discover their
+   public UDP endpoint; the server forwards `InitiateProbe` messages.
+3. **Combat plane (direct P2P UDP)**: once the NAT probes succeed, the game sends its state packets directly between
+   the two players; the server is no longer involved in the fight.
+4. **Community side (`tools/p4au_dedicated_server.py`, TCP `8081`)**: web dashboard, SQLite persistence, accounts,
+   moderation, metrics, public `/status` and SQLite backups.
 
-### Online through the private relay
+### Run your own server (community / VPS)
 
-```
-host ──┐                          ┌── client
-       ├──►  netplay_relay  ──────┤
-       │   pairs a room and      │
-       │   forwards NXNP packets  │
-       │   (+ latency / jitter)   │
-```
-
-`netplay_relay` (`tools/netplay_relay/relay.cpp`, target `netplay_relay`) is a small UDP server that pairs a
-**host** and a **client** for a named **room** and forwards their game packets in both directions. It does **not**
-interpret game traffic: the relay protocol uses magic `RLY\x01` for control (register host/join, room list, pairing,
-refusal) and the game traffic keeps its own `NXNP` protocol. The relay can add configurable **latency** and **jitter**
-for testing. Once paired, the game sees the relay's address as its peer and the existing peer authentication still
-applies.
-
-Start the relay (on one machine, a VPS, or separately from the launcher):
+Requirements for Internet play: a Linux host with a public IP, ideally **two distinct public IPs** for NNCS (the NAT
+check requires two different NNCS addresses), plus TCP `8443` and UDP `10025,10125,33334,33335` reachable. For local
+testing, loopback `127.0.0.1` / `127.0.0.2` works out of the box.
 
 ```bash
-bash games/p4au/tools/run_relay.sh                 # UDP 27016, no artificial latency
-bash games/p4au/tools/run_relay.sh 27016 40 15     # port 27016, +40 ms latency, ±15 ms jitter
-# or directly:
-private/p4au/build/netplay_relay --port 27016 --latency 40 --jitter 15
+# 1) Install the server (systemd service + config + Python venv):
+bash tools/install_dedicated_server.sh --root /opt/P4AU
+sudo bash tools/install_dedicated_server.sh --systemd --root /opt/P4AU
+
+# Or with Docker Compose (host networking, persistent /data volume):
+docker compose -f tools/docker-compose.yml up -d --build
+
+# 2) Edit /opt/P4AU/private/p4au/dedicated_server.json:
+#    public_address = your public IP
+#    nncs_ips       = ["PUBLIC_IP_1", "PUBLIC_IP_2"]
+#    admin password from the web panel (stored as PBKDF2 hash)
+#    require_accounts = true once accounts exist (optional)
+
+# 3) Validate config and print the firewall rules:
+private/venv/bin/python tools/p4au_dedicated_server.py \
+  --config /opt/P4AU/private/p4au/dedicated_server.json --check-config
+private/venv/bin/python tools/p4au_dedicated_server.py --print-firewall
+
+# 4) Service runs NEX on :8443, panel on 127.0.0.1:8081 (keep it local / SSH / Cloudflare Access),
+#    public status at http://SERVER:8081/status (or reverse proxy it)
 ```
 
-Then both players:
+Then in the launcher **Configurar servidor** set:
 
-1. Start the same relay (`netplay_relay`, or `run_relay.sh`).
-2. Open the graphical launcher, select **ONLINE (relay)**, enter **the same relay `ip:puerto`**, and press **JUGAR**.
-3. Before the guest boots, the **in-game lobby** (`NX_NET_LOBBY=1`, `runtime/src/netplay/lobby.cpp`) opens. Enter the
-   relay address (pre-filled from the launcher), press **ACTUALIZAR** to list active rooms, type a room name, and
-   choose **CREAR SALA (HOST)** or **UNIRSE (CLIENT)**.
-4. The lobby only lists rooms and sets the environment; `netplay::start()` performs the real pairing when the game
-   boots. Both players must use **different users** (`NX_USER`). After pairing, host and client exchange inputs in
-   lockstep.
+- `Servidor NEX`: `PUBLIC_IP:8443`
+- `NNCS 1`: `PUBLIC_IP_1:8443`
+- `NNCS 2`: `PUBLIC_IP_2:8443`
 
-Environment variables for manual/advanced use:
+or launch manually with:
 
-| Variable | Used by | Meaning |
-| --- | --- | --- |
-| `NX_NET_LOBBY=1` | both | Open the room lobby before booting the guest |
-| `NX_NET_RELAY=ip:port` | both | Relay address (enables relay mode) |
-| `NX_NET_ROOM=name` | both | Room name, if bypassing the lobby (default `default`) |
-| `NX_NET_HOST=1` | host | Host role |
-| `NX_NET_JOIN=1` | client | Client role (address comes from `NX_NET_RELAY`) |
-| `NX_NET_PORT` | direct LAN | Direct P2P UDP port (not used in relay mode) |
-| `NX_NET_DELAY=n` | both | Input delay in frames (1..30) |
-| `NX_NET_LOCAL_PAD=0\|1` | both | Which local hardware slot this process sends: 0 = keyboard P1 + pad 1, 1 = pad 2 + keyboard P2 |
+```bash
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=PUBLIC_IP_1:8443,nncs2-%.n.n.srv.nintendo.net=PUBLIC_IP_2:8443,*=PUBLIC_IP:8443" \
+NX_USER=1 private/p4au/build/p4au
+```
 
-Session behavior and current limits:
+Complete references: [docs/servidor-dedicado.md](docs/servidor-dedicado.md) (deployment, accounts API, SQLite,
+panel, Docker/systemd, firewall, security and Cloudflare notes) and
+[docs/online-privado.md](docs/online-privado.md) (NEX/RMC protocol details).
 
-- **Desync:** a differing state hash during a fight freezes both peers in place with a blinking dot at the top right;
-  the log records both hashes. The **NETPLAY** button in the F1 debug menu aborts the session; otherwise it ends
-  itself after 30 seconds and the game continues alone.
-- **Silent peer:** after 5 s without packets the session holds for up to 30 s while frames stay aligned; the client
-  retries joining every 5 s and can resume exactly where it stopped. An explicit disconnect ends the session.
-- **No rejoin after a finished session:** restart both games to play online again.
-- **Save hash:** peers exchange an FNV-1a hash of `bbsave.dat`; a mismatch shows a warning in the log because
-  categories/options/unlocks may differ and the fight can desync.
-- **Lobby:** active rooms show traffic in the last 3 s; inactive rooms are marked as inactive.
-- **Official online menu:** the game's original internet servers do not exist; the runtime warns in the log once and
-  points to the launcher's relay lobby.
-- **Spectators:** not implemented; the protocol is 1-to-1.
-- **Frame skipping** is compatible because it only changes what is drawn, never game memory.
-- **Rollback netcode:** phase 1 (prediction/rollback framework, `runtime/src/netplay/rollback.h`) and phase 2
-  (real guest-memory + deterministic-counter snapshots, `runtime/src/netplay/snapshot.{h,cpp}`, hooks
-  `NX_SNAP_SAVE`/`NX_SNAP_LOAD`) are implemented and tested. The live rollback (phase 3, rewinding the main native
-  thread) is designed but **not implemented**; current netplay is still lockstep with input delay.
+```bash
+# Server + dashboard (default NEX TCP 8443, panel 127.0.0.1:8081)
+private/venv/bin/python tools/p4au_dedicated_server.py
 
-More technical details: [docs/netplay-relay.md](docs/netplay-relay.md) and
-[docs/netplay-rollback.md](docs/netplay-rollback.md). Tests: `ctest -R netplay`, `ctest -R relay_list`, plus
-`netplay_test` modes `relay`, `desync` and `soak`.
+# Clients: use the launcher, or set NX_NET_DNS manually:
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443" \
+NX_USER=1 private/p4au/build/p4au
+```
+
+Each player should use a different local `NX_USER`; with a server account the launcher/CLI registers or logs in and
+the server-assigned PID is exported as `NX_NEX_PID` (`require_accounts` makes it mandatory). Without an account the
+runtime keeps its local-user PID fallback. `/api/community`, `/status` and `/api/health` are public; `/api/metrics`
+is public on the NEX port and protected by the panel admin auth on the panel port. Administrative endpoints are
+protected with the admin password (stored as PBKDF2 hash) over HTTP Basic. See [docs/servidor-dedicado.md](docs/servidor-dedicado.md) for account API, SQLite schema,
+dashboard, systemd/Docker deployment, firewall and Cloudflare/network notes, and
+[docs/online-privado.md](docs/online-privado.md) for the protocol details.
+
+### The game's own online (RED menu) and a private server
+
+The RED menu is the game's original online, built on **nn::nex** (Nintendo's online middleware, statically linked
+in `main`: NNID/Siglo login, station probes, RendezVous NAT traversal, PRUDP reliable-UDP transport, an HTTP API).
+Its official servers are gone, so the menu used to die in a retry loop at `nn::nsd::Resolve` (DNS). The runtime now
+implements that whole surface over host sockets:
+
+- every `nn::socket` import the game has — both the typed and the **POSIX** sets (`Connect(int, sockaddr*, uint)`,
+  `Poll(pollfd*, int, int)`, `GetAddrInfo(..., addrinfo**)`, `InetPton/Ntop/...`) — plus `nn::nsd::Resolve`;
+- `NX_NET_DNS="*=127.0.0.1"` (or `host=ip`, `*.suffix=ip`) redirects **all** of the menu's name resolution to a
+  machine you control;
+- every send/recv is captured to the log (hex+ASCII, rate-limited), and `tools/online_probe.py` captures the same
+  traffic server-side (TCP+UDP), so the wire protocol can be read from both ends;
+- a fake plaintext-TLS `ssl` service (`runtime/src/svc_ssl.cpp`) lets the sdk's own `nn::ssl` client run against a
+  plain TCP server: the game reaches a WebSocket upgrade (`Sec-WebSocket-Protocol: NEX`) and Nintendo's
+  **PRUDPLite** transport inside binary WebSocket frames;
+- `tools/online_server.py` is a working private NEX server for the RED menu: WebSocket/PRUDPLite/RMC, Kerberos
+  ticket authentication, Secure Connection, matchmaking rooms (MatchmakeExtension/MatchMaking), Ranking2,
+  MatchmakeReferee, DataStore with HTTP upload/download + SQLite persistence/quotas, NNCS NAT checks and NAT
+  Traversal probe relaying, plus the room update methods (`UpdateApplicationBuffer`,
+  `UpdateMatchmakeSessionAttribute`). Two local clients with different `NX_USER` can create/join a room, both ready
+  up, pick character/type/color and enter the battle over direct P2P UDP (tested on loopback); the server is no
+  longer needed once the fight starts. Accounts, sessions, bans, DataStore, rankings/referee and audit are persisted
+  in SQLite (`tools/p4au_store.py`), and unknown RMC methods are counted for protocol gap detection.
+
+Run the private server from the repository root:
+
+```bash
+private/venv/bin/python tools/online_server.py --tcp 8443 --log private/p4au/online_server.log
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443" \
+  bash games/p4au/tools/run_pc.sh capture 60   # enter RED; launch a second client with NX_USER=2
+```
+
+Use `python3` instead of `private/venv/bin/python` if the NintendoClients/crypto dependencies are installed. The
+server binds TCP 8443 and UDP 10025/10125 on both `127.0.0.1` and `127.0.0.2` (the NAT check needs two distinct NNCS
+IPs) plus UDP 33334/33335 on `127.0.0.1`; `private/` (dump-derived data and test saves) must not be published.
+The default addresses are loopback for local tests; for remote/Internet hosting set `public_address` and two public
+`nncs_ips` (the launcher probes both NNCS endpoints and reads the server MOTD/community info). Full protocol notes
+are in [docs/online-privado.md](docs/online-privado.md).
+
+For a dedicated Linux server with a browser dashboard (players, rooms, accounts, rankings/referee, audit, logs,
+DataStore quotas, kick/ban with reason/expiry, limits, community MOTD, public `/status`, Prometheus `/api/metrics`
+and systemd/Docker deployment assets), run `tools/p4au_dedicated_server.py` (default panel
+`http://127.0.0.1:8081/`); see [docs/servidor-dedicado.md](docs/servidor-dedicado.md).
 
 ## Linux dependencies
 
@@ -199,7 +255,7 @@ Tested on x86-64 Linux with Vulkan 1.3. Required system packages:
 | Dependency | Purpose |
 | --- | --- |
 | `clang` / `clang++`, `cmake` (3.25+), `ninja`, `pkg-config`, `patch`, `git`, `curl`, `tar`, `xz` | Build toolchain and setup |
-| `SDL3` development files | Window, input, audio and the graphical launcher |
+| `SDL3` development files | Window, input and audio of the game |
 | Vulkan loader + headers 1.4.357 (setup downloads the exact headers into `private/third_party/`) | NVN → Vulkan runtime |
 | **FFmpeg development libraries** (`libavcodec`, `libavformat`, `libavutil`, `libswscale`, `libswresample`) | **Required video/movie dependency:** decodes P4AU's H.264/AAC MP4 opening movies on Linux (FFmpeg 6+ recommended) |
 | Python 3 + `venv` (`capstone lz4 zstandard fonttools`) | Importer/recompiler and shader tools |
@@ -249,15 +305,15 @@ pkg-config --modversion libavcodec libavformat libavutil libswscale libswresampl
 # One-time: import your own dump, recompile main/sdk, translate shaders (~15.5 GB in private/p4au)
 bash games/p4au/tools/prepare_pc.sh <prod.keys> <title.keys> <game.nsp>
 
-# Build p4au, p4au_launcher and netplay_relay into private/p4au/build
+# Build p4au into private/p4au/build
 bash games/p4au/tools/build_pc.sh
 
-# Launch the graphical launcher
+# Launch the graphical launcher (Python, no compilation needed)
 bash games/p4au/tools/launcher_gui.sh
 ```
 
-If `private/p4au` is already prepared, only `build_pc.sh` is needed to rebuild. The generated executables are
-`private/p4au/build/p4au`, `p4au_launcher` and `netplay_relay`; run data/logs live in `private/p4au/`. Build flags
+If `private/p4au` is already prepared, only `build_pc.sh` is needed to rebuild. The generated executable is
+`private/p4au/build/p4au`; run data/logs live in `private/p4au/`. Build flags
 `NX_OPT3=ON` and `NX_LTO=ON` are opt-in and do not change floating-point determinism
 (`-ffp-contract=off` stays enabled).
 
@@ -268,9 +324,9 @@ If `private/p4au` is already prepared, only `build_pc.sh` is needed to rebuild. 
 - Shader translation: Ryujinx's shader translator (Ryubing), MIT.
 - Video decoding: [FFmpeg](https://ffmpeg.org/) (libavcodec, libavformat, libavutil, libswscale, libswresample).
 - Opus decoding: [libopus](https://opus-codec.org/) (BSD-3-Clause).
-- Like the upstream project, this port was written with a lot of AI assistance directed and tested by a human, and the
-  LAN/online netplay, relay, lobby, rollback tooling and Linux launcher were built with free AI models and remain in
-  testing phase.
+- Like the upstream project, this port was written with a lot of AI assistance directed and tested by a human; the
+  private NEX server, web dashboard, Linux launcher and online integration were built with free AI models and remain
+  in testing phase.
 
 MIT License, see [LICENSE](LICENSE). Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -289,26 +345,28 @@ reimplementa los servicios de Switch, audio, entrada y **NVN sobre Vulkan**.
 > `010075A016A3A000`) y tu `prod.keys` (y `title.keys`). No se explica aquí cómo volcarlos; no pidas juegos ni claves.
 
 > [!NOTE]
-> **Multijugador / online:** incluye juego local, **netplay LAN** y un **modo online experimental mediante un relay
-> privado** con salas y lobby dentro del juego. Todo el netplay/online está **en fase de prueba** y no usa servidores
-> centralizados de matchmaking. Ver [Multijugador: LAN y online con relay](#multijugador-lan-y-online-con-relay).
+> **Multijugador / online:** incluye juego local y el **online propio del juego (menú RED / nn::nex)** mediante un
+> servidor privado con panel web (`tools/p4au_dedicated_server.py`). El launcher configura `NX_NET_DNS`
+> automáticamente; las salas, el NAT traversal y el combate P2P usan el online del propio juego. Ver
+> [Online: menú RED del juego con servidor privado](#online-menú-red-del-juego-con-servidor-privado).
 
 Persona 4 Arena Ultimax es © ATLUS / © SEGA, desarrollado por Arc System Works. Proyecto fan no oficial, sin
 afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
 
 ### Capturas
 
-Las capturas del launcher se generan con `NX_LAUNCHER_DUMP` y las del juego son frames reales volcados por el build
-Linux (`NX_HEADLESS=1`, `NX_DUMP_FRAMES`); están en [`docs/media/p4au/`](docs/media/p4au/) y también en la
-galería [`docs/media/p4au/index.html`](docs/media/p4au/index.html). Arriba se muestran el launcher (JUGAR offline,
-JUGAR online por relay, TECLADO, COMPILAR, INSTALAR, selector de archivos) y P4AU en ejecución (título, menú
-principal, selección de capítulo del Modo Historia y apertura).
+La captura del launcher es del nuevo launcher de escritorio en Python y las del juego son frames reales volcados por
+el build Linux (`NX_HEADLESS=1`, `NX_DUMP_FRAMES`); están en [`docs/media/p4au/`](docs/media/p4au/) y también en la
+galería [`docs/media/p4au/index.html`](docs/media/p4au/index.html). Arriba se muestran el launcher y P4AU en ejecución
+(título, menú principal, selección de capítulo del Modo Historia y apertura).
 
 ### Estado
 
-- **Linux/PC:** funciona a 60 fps, con launcher gráfico SDL3, instalación/compilación desde la interfaz, remapeo de
-  teclado para dos jugadores, netplay LAN y el modo online con relay/lobby.
-- **Netplay / online / rollback:** experimental y en **fase de prueba**. Para reportar fallos usa
+- **Linux/PC:** funciona a 60 fps, con launcher gráfico que se abre sin compilar, instalación guiada desde ROM +
+  `prod.keys` con el selector de archivos del sistema y dependencias con `sudo`, recompilación desde la interfaz y el
+  online propio (menú RED) mediante un servidor NEX privado con panel web.
+- **Online / servidor privado:** implementado y probado con dos clientes locales (sala, NAT traversal, selección y
+  arranque de combate); sigue en **fase de prueba** para WAN/comunidad. Para reportar fallos usa
   [Issues](../../issues) con tu distribución de Linux/GPU, lo que pasó y el log `private/p4au/nx.log`.
 
 ### Cómo funciona el port
@@ -324,123 +382,122 @@ Es una **recompilación estática** de tu dump:
    entrada, películas (decodificación software H.264/AAC con **FFmpeg**) y NVN sobre **Vulkan**.
 4. Todo lo derivado del juego o de tus claves queda en `private/` (ignorado por git) y no se publica.
 
-**IA y fase de prueba:** el trabajo de **LAN/online netplay**, **relay privado**, **lobby dentro del juego**,
-**herramientas de rollback/snapshot** y el **launcher de Linux** se desarrolló a partir del juego local usando
-**modelos de IA gratuitos**, dirigido y probado por una persona. El port y sobre todo el netplay/online **siguen en
-fase de prueba**; puede haber errores. El código es abierto bajo licencia MIT.
+**IA y fase de prueba:** el trabajo del **servidor NEX privado**, el **panel web**, el **launcher de Linux** y la
+**integración del online** se desarrolló a partir del juego local usando **modelos de IA gratuitos**, dirigido y
+probado por una persona. El port y sobre todo el online/servidor **siguen en fase de prueba**; puede haber errores.
+El código es abierto bajo licencia MIT.
 
 ### El launcher (Linux/PC)
 
-`p4au_launcher` es una interfaz gráfica SDL3, ejecutable separado, dibujada con la misma fuente 8×8 que el menú F1 y
-el lobby. Se arranca con:
+El launcher gráfico es `games/p4au/launcher/launcher.py`, un script Python que se abre directamente con `python3`:
+**no hay que compilar el launcher**. Usa los diálogos y el selector de archivos nativo del escritorio (`zenity`,
+`kdialog` o `yad`; alternativa en terminal) y guarda su configuración en `private/p4au/launcher.json`.
+
+Se arranca con:
 
 ```bash
 bash games/p4au/tools/launcher_gui.sh
+
+# opcional: añadirlo al menú de aplicaciones del escritorio
+bash games/p4au/tools/install_launcher_desktop.sh
 ```
 
-Pestañas:
+Acciones principales:
 
-- **JUGAR:** modo **SIN RED** u **ONLINE (relay)**, usuario de `users.txt` (cada jugador en red debe usar uno
-  **distinto** para no compartir guardado) y, en online, solo la dirección del relay (`ip:puerto`). La **sala** y el
-  rol **HOST/CLIENT** se eligen después en el lobby dentro del juego.
-- **TECLADO:** reasigna teclas de **Jugador 1** (`keymap.txt`) y **Jugador 2** (`keymap2.txt`), con captura, valores
-  por defecto y recarga; guarda al instante.
-- **COMPILAR:** ejecuta `build_pc.sh` en segundo plano y muestra la salida en vivo.
-- **INSTALAR:** elige tu **ROM** (`.nsp`/`.xci`), **prod.keys** y opcionalmente **title.keys** con su explorador de
-  archivos propio; **PREPARAR E INSTALAR** ejecuta `prepare_pc.sh` (importar + recompilar + shaders) y
-  `build_pc.sh`. La casilla opcional omite la reimportación de ~15 GB y solo recompila/traduce/compila.
+- **Jugar:** lanza el juego (si aún no está instalado, ofrece instalarlo). Configura el servidor privado con
+  **Servidor NEX**, **NNCS 1** y **NNCS 2** (por defecto `127.0.0.1:8443`, `127.0.0.1:8443`, `127.0.0.2:8443`) y
+  construye `NX_NET_DNS`. La cuenta del servidor es opcional y fija `NX_NEX_PID`. No hay un modo offline separado: si
+  el servidor no responde, Arcade e Historia siguen disponibles dentro del juego.
+- **Instalar juego (ROM + prod.keys):** pide solo la **ROM** (`.nsp`/`.xci`) y **prod.keys** con el selector de
+  archivos del sistema (`title.keys` usa `prod.keys`). Comprueba las dependencias del sistema y, si faltan, pide tu
+  contraseña de administrador (`sudo`) para instalar los paquetes necesarios para compilar en Linux; después descarga
+  las herramientas de usuario, importa/prepara el juego y compila, con progreso y registro en
+  `private/p4au/launcher_install.log`.
+- **Compilar de nuevo** e **Instalar dependencias de compilación (sudo)** para recompilar o instalar dependencias
+  explícitamente.
+- **Configurar servidor**, **Elegir usuario**, **Cuenta del servidor**, **Probar conexión** (HTTP del NEX + probes UDP
+  a ambos NNCS + MOTD) y **Abrir panel web**.
 
-Al pulsar JUGAR fija las mismas variables que el launcher de terminal (`NX_DATA_ROOT`, `NX_USER`, `NX_MEM_LIMIT_GB=10`,
-`NX_GPU=discrete`, `NX_FPS_CAP=60`, `NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`), añade `NX_NET_LOBBY=1` y
-`NX_NET_RELAY=<dirección>` en online, y sustituye su proceso por el del juego (`execv`). El launcher de terminal
-(`games/p4au/tools/launcher.sh`) sigue disponible con los modos LAN directos. El relay se arranca aparte con
-`games/p4au/tools/run_relay.sh`.
+Al pulsar Jugar fija `NX_DATA_ROOT`, `NX_USER`, `NX_MEM_LIMIT_GB=10`, `NX_GPU=discrete`, `NX_FPS_CAP=60`,
+`NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`, `NX_NET_DNS` y, si hay cuenta, `NX_NEX_PID`/`NX_NEX_TOKEN`, y sustituye su
+proceso por el del juego (`execv`). La contraseña de la cuenta nunca se guarda; solo el token de sesión en
+`launcher.json`.
 
-### Multijugador: LAN y online con relay
+El launcher de terminal (`games/p4au/tools/launcher.sh`) pide el mismo usuario/servidor/cuenta y lanza el juego igual.
+El servidor y su panel se arrancan con `tools/p4au_dedicated_server.py` (ver
+[docs/servidor-dedicado.md](docs/servidor-dedicado.md)).
 
-El netplay parte del juego local y mantiene la simulación determinista: semilla compartida por sesión (la genera el
-host y viaja en el `Accept`), reloj virtual fijo de 1/60 s en `runtime/src/netplay/determinism.cpp`, RNG sincronizado
-(`GenerateRandomBytes` con semilla de sesión), cargas de archivos sincronizadas e intercambio de inputs frame a frame.
-Los hashes de estado detectan desync. Está pensado sobre todo para **Versus (dos humanos, 1 vs 1)**; Historia y Arcade
-no están auditados para red.
+### Online: menú RED del juego con servidor privado
 
-**LAN directa (launcher de terminal):** en los modos 2 y 3 uno es host (`NX_NET_HOST=1`) y escucha en UDP 27015 (o el
-puerto elegido); el otro se une (`NX_NET_JOIN=<ip>`, `NX_NET_PORT=<puerto>`). El host manda inputs y confirma el avance
-de frames en lockstep. Usad usuarios distintos. El launcher gráfico se centra en el relay porque no exige que las dos
-máquinas se alcancen directamente.
+Hay un solo tipo de online: el **menú RED (nn::nex)** del propio juego apuntando a un servidor privado. El servidor
+es `tools/online_server.py`, envuelto por el servidor dedicado con panel web `tools/p4au_dedicated_server.py` (config
+`private/p4au/dedicated_server.json`, panel `http://127.0.0.1:8081/`, estado público `/status`). Implementa
+WebSocket/PRUDPLite/RMC, auth Kerberos, Secure Connection, MatchmakeExtension/MatchMaking, Ranking2,
+MatchmakeReferee, DataStore + HTTP, NAT check NNCS y NAT Traversal; dos clientes pueden crear/unirse a una sala,
+ponerse listos, elegir personaje/tipo/color y entrar al combate por UDP P2P directo. Las cuentas, sesiones, baneos,
+DataStore, rankings, estadísticas de referee y auditoría se guardan en SQLite (`tools/p4au_store.py`); el panel
+incluye cuentas/rankings/auditoría, página pública `/status`, métricas Prometheus `/api/metrics` y contador de RMC sin
+manejar.
 
-**Online con relay privado:**
+Cómo funciona, en resumen:
 
-```
-host ──┐                          ┌── client
-       ├──►  netplay_relay  ──────┤
-       │  empareja una sala y    │
-       │  reenvía paquetes NXNP   │
-       │  (+ latencia / jitter)   │
-```
+1. **Plano de control (`tools/online_server.py`, TCP `8443`)**: login del menú RED, salas, matchmaking,
+   Ranking2/Referee, DataStore, API de cuentas y señalización NAT.
+2. **NAT check (`NNCS`, UDP `10025/10125` en dos IPs distintas; `33334/33335` probes)**: los clientes descubren su
+   endpoint UDP público y el servidor reenvía los `InitiateProbe`.
+3. **Plano de combate (UDP P2P directo)**: cuando los probes NAT tienen éxito, los paquetes de estado van directos
+   entre jugadores; el servidor ya no participa en la pelea.
+4. **Comunidad (`tools/p4au_dedicated_server.py`, TCP `8081`)**: panel web, SQLite, cuentas, moderación, métricas,
+   `/status` y backups de SQLite.
 
-`netplay_relay` (`tools/netplay_relay/relay.cpp`, target `netplay_relay`) es un servidor UDP que empareja un **host**
-y un **cliente** para una **sala** con nombre y reenvía los paquetes del juego en ambos sentidos. **No interpreta** el
-tráfico del juego: el control usa el magic `RLY\x01` (registro host/join, lista de salas, emparejamiento, rechazo) y
-el tráfico de juego mantiene su protocolo `NXNP`. Puede añadir **latencia** y **jitter** configurables para probar. Una
-vez emparejados, el juego ve al relay como su peer y la autenticación existente sigue valiendo.
+#### Abre tu propio servidor (comunidad / VPS)
 
-Arrancar el relay (en una máquina, un VPS o aparte del launcher):
+Para Internet necesitas un host Linux con IP pública, idealmente **dos IPs públicas distintas** para NNCS (el NAT
+check exige dos direcciones NNCS diferentes), y TCP `8443` + UDP `10025,10125,33334,33335` accesibles. En local
+funciona directamente con `127.0.0.1` / `127.0.0.2`.
 
 ```bash
-bash games/p4au/tools/run_relay.sh                 # UDP 27016, sin latencia artificial
-bash games/p4au/tools/run_relay.sh 27016 40 15     # puerto 27016, +40 ms de latencia, ±15 ms de jitter
-# o directamente:
-private/p4au/build/netplay_relay --port 27016 --latency 40 --jitter 15
+# 1) Instalar servidor (systemd + config + venv Python)
+bash tools/install_dedicated_server.sh --root /opt/P4AU
+sudo bash tools/install_dedicated_server.sh --systemd --root /opt/P4AU
+
+# O con Docker Compose (host networking, volumen persistente /data)
+docker compose -f tools/docker-compose.yml up -d --build
+
+# 2) Editar /opt/P4AU/private/p4au/dedicated_server.json:
+#    public_address = tu IP pública
+#    nncs_ips       = ["IP_PUBLICA_1", "IP_PUBLICA_2"]
+#    contraseña admin desde el panel web (se guarda como hash PBKDF2)
+#    require_accounts = true cuando ya existan cuentas (opcional)
+
+# 3) Validar configuración y ver puertos de firewall:
+private/venv/bin/python tools/p4au_dedicated_server.py \
+  --config /opt/P4AU/private/p4au/dedicated_server.json --check-config
+private/venv/bin/python tools/p4au_dedicated_server.py --print-firewall
+
+# 4) El servicio escucha NEX en :8443 y el panel en 127.0.0.1:8081
+#    (mantenlo local / SSH / Cloudflare Access); estado público en /status
 ```
 
-Después, los dos jugadores:
+En el launcher **Configurar servidor** pon `Servidor NEX = IP_PUBLICA:8443`, `NNCS 1 = IP_PUBLICA_1:8443` y
+`NNCS 2 = IP_PUBLICA_2:8443`, o exporta `NX_NET_DNS` a mano:
 
-1. Arrancan el mismo relay (`netplay_relay` o `run_relay.sh`).
-2. Abren el launcher gráfico, eligen **ONLINE (relay)**, escriben **el mismo relay `ip:puerto`** y pulsan **JUGAR**.
-3. Antes de arrancar el juego se abre el **lobby** (`NX_NET_LOBBY=1`, `runtime/src/netplay/lobby.cpp`): se escribe la
-   dirección del relay (ya rellena desde el launcher), se pulsa **ACTUALIZAR** para ver salas activas, se escribe el
-   nombre de sala y se elige **CREAR SALA (HOST)** o **UNIRSE (CLIENT)**.
-4. El lobby solo explora y configura el entorno; `netplay::start()` hace el emparejamiento real al arrancar el guest.
-   Cada jugador debe usar un usuario **distinto** (`NX_USER`). Tras emparejarse, host y cliente intercambian inputs en
-   lockstep.
+```bash
+# Local (servidor + panel en el mismo equipo)
+private/venv/bin/python tools/p4au_dedicated_server.py
 
-Variables de entorno para uso manual/avanzado:
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443" \
+NX_USER=1 private/p4au/build/p4au
+```
 
-| Variable | Quién | Qué es |
-| --- | --- | --- |
-| `NX_NET_LOBBY=1` | ambos | Abre el lobby de salas antes de arrancar el guest |
-| `NX_NET_RELAY=ip:puerto` | ambos | Dirección del relay (activa el modo relay) |
-| `NX_NET_ROOM=nombre` | ambos | Nombre de sala si se salta el lobby (por defecto `default`) |
-| `NX_NET_HOST=1` | host | Rol host |
-| `NX_NET_JOIN=1` | cliente | Rol cliente (la dirección sale de `NX_NET_RELAY`) |
-| `NX_NET_PORT` | LAN directa | Puerto UDP P2P directo (no se usa en relay) |
-| `NX_NET_DELAY=n` | ambos | Delay de input en frames (1..30) |
-| `NX_NET_LOCAL_PAD=0\|1` | ambos | Slot local que manda este proceso: 0 = teclado P1 + mando 1, 1 = mando 2 + teclado P2 |
-
-Comportamiento y límites actuales:
-
-- **Desync:** si un hash de estado difiere en combate, ambos peers se congelan en el sitio con un punto parpadeante
-  arriba a la derecha y el log registra los dos hashes. El botón **NETPLAY** del menú F1 aborta; si nadie aborta, la
-  sesión termina sola a los 30 s y el juego sigue solo.
-- **Peer en silencio:** tras 5 s sin paquetes la sesión se mantiene hasta 30 s con los frames alineados; el cliente
-  reintenta el join cada 5 s y puede reanudar donde se quedó. Un `Disconnect` explícito termina la sesión.
-- **Una sesión terminada no se reanuda:** para volver a jugar en red hay que reiniciar los dos juegos.
-- **Guardados:** los peers intercambian un hash FNV-1a de `bbsave.dat`; si difiere aparece un aviso en el log porque
-  categorías, opciones y desbloqueos pueden no coincidir y el combate puede desincronizarse.
-- **Lobby:** las salas activas muestran tráfico en los últimos 3 s; las inactivas se marcan como inactivas.
-- **Online oficial del juego:** los servidores originales no existen; el runtime avisa una vez en el log y remite al
-  lobby del relay del launcher.
-- **Espectadores:** no implementados; el protocolo es 1 a 1.
-- **Frame skipping:** compatible, porque solo cambia lo que se dibuja, nunca la memoria del juego.
-- **Netcode rollback:** la fase 1 (framework de predicción/rebobinado, `runtime/src/netplay/rollback.h`) y la fase 2
-  (snapshots reales de memoria del invitado + contadores deterministas, `runtime/src/netplay/snapshot.{h,cpp}`, hooks
-  `NX_SNAP_SAVE`/`NX_SNAP_LOAD`) están implementadas y probadas. El rollback vivo (fase 3, rebobinar el hilo
-  principal nativo) está diseñado pero **no implementado**; el netplay actual sigue siendo lockstep con delay de input.
-
-Más detalles técnicos: [docs/netplay-relay.md](docs/netplay-relay.md) y
-[docs/netplay-rollback.md](docs/netplay-rollback.md). Tests: `ctest -R netplay`, `ctest -R relay_list`, y modos
-`relay`, `desync` y `soak` de `netplay_test`.
+Cada jugador debe usar un `NX_USER` local distinto; si usa una cuenta del servidor, el launcher/CLI registra o inicia
+sesión y el PID asignado se exporta como `NX_NEX_PID` (`require_accounts` lo hace obligatorio). Sin cuenta el runtime
+mantiene el PID local como compatibilidad. `/api/community`, `/status` y `/api/health` son públicos; `/api/metrics`
+es público en el puerto NEX y está protegido por la auth del panel en el puerto del panel. La API administrativa se
+protege con la contraseña admin (guardada como hash PBKDF2) sobre HTTP Basic. Ver
+[docs/servidor-dedicado.md](docs/servidor-dedicado.md) para la API de cuentas, SQLite, panel, despliegue
+systemd/Docker, firewall, seguridad y notas Cloudflare/red, y [docs/online-privado.md](docs/online-privado.md) para el
+protocolo NEX/RMC.
 
 ### Dependencias de Linux
 
@@ -449,7 +506,7 @@ Probado en Linux x86-64 con Vulkan 1.3. Paquetes del sistema necesarios:
 | Dependencia | Para qué sirve |
 | --- | --- |
 | `clang` / `clang++`, `cmake` (3.25+), `ninja`, `pkg-config`, `patch`, `git`, `curl`, `tar`, `xz` | Herramientas de compilación y preparación |
-| `SDL3` (desarrollo) | Ventana, entrada, audio y el launcher gráfico |
+| `SDL3` (desarrollo) | Ventana, entrada y audio del juego |
 | Cargador Vulkan + cabeceras 1.4.357 (el script descarga las exactas en `private/third_party/`) | Runtime NVN → Vulkan |
 | **FFmpeg (librerías de desarrollo)** (`libavcodec`, `libavformat`, `libavutil`, `libswscale`, `libswresample`) | **Dependencia de vídeo obligatoria:** decodifica las películas MP4 H.264/AAC de P4AU en Linux (se recomienda FFmpeg 6+) |
 | Python 3 + `venv` (`capstone lz4 zstandard fonttools`) | Importador/recompilador y herramientas de shaders |
@@ -499,15 +556,15 @@ pkg-config --modversion libavcodec libavformat libavutil libswscale libswresampl
 # Una vez: importa tu dump, recompila main/sdk y traduce shaders (~15.5 GB en private/p4au)
 bash games/p4au/tools/prepare_pc.sh <prod.keys> <title.keys> <game.nsp>
 
-# Compila p4au, p4au_launcher y netplay_relay en private/p4au/build
+# Compila p4au en private/p4au/build
 bash games/p4au/tools/build_pc.sh
 
-# Abre el launcher gráfico
+# Abre el launcher gráfico (Python, sin compilar)
 bash games/p4au/tools/launcher_gui.sh
 ```
 
-Si `private/p4au` ya está preparado, basta con `build_pc.sh` para recompilar. Los ejecutables quedan en
-`private/p4au/build/`: `p4au`, `p4au_launcher` y `netplay_relay`; los datos/logs están en `private/p4au/`. Los flags
+Si `private/p4au` ya está preparado, basta con `build_pc.sh` para recompilar. El ejecutable queda en
+`private/p4au/build/p4au`; los datos/logs están en `private/p4au/`. Los flags
 `NX_OPT3=ON` y `NX_LTO=ON` son opcionales y no tocan el determinismo de coma flotante (`-ffp-contract=off` sigue
 activo).
 
@@ -519,8 +576,8 @@ activo).
 - Decodificación de vídeo: [FFmpeg](https://ffmpeg.org/) (libavcodec, libavformat, libavutil, libswscale,
   libswresample).
 - Decodificación Opus: [libopus](https://opus-codec.org/) (BSD-3-Clause).
-- Como el proyecto original, este port se escribió con bastante asistencia de IA dirigida y probada por una persona; el
-  netplay LAN/online, relay, lobby, herramientas de rollback y el launcher de Linux se hicieron con modelos de IA
-  gratuitos y siguen en fase de prueba.
+- Como el proyecto original, este port se escribió con bastante asistencia de IA dirigida y probada por una persona;
+  el servidor NEX privado, el panel web, el launcher de Linux y la integración del online se hicieron con modelos de
+  IA gratuitos y siguen en fase de prueba.
 
 Licencia MIT, ver [LICENSE](LICENSE). Avisos de terceros: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,23 @@
+[Unit]
+Description=P4AU dedicated private server (NEX + web dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=p4au
+Group=p4au
+WorkingDirectory=/opt/P4AU
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/P4AU/private/venv/bin/python tools/p4au_dedicated_server.py --config /opt/P4AU/private/p4au/dedicated_server.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=4096
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/P4AU/private
+
+[Install]
+WantedBy=multi-user.target

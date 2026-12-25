@@ -22,8 +22,6 @@
 #include <unistd.h>
 #endif
 
-#include "netplay/determinism.h"
-#include "netplay/netplay.h"
 #include "diagnostics.h"
 #include "nvn.h"
 #include "nvn_ultrawide.h"
@@ -250,8 +248,7 @@ void QueueFinalize(CPU&) {}
 // NX_FRAMESKIP=1 (auto): when a present comes later than the 60 Hz schedule allows, the next frame's picture is
 // skipped (never two in a row), so a device that needs 20-25 ms to draw a fight still runs the game's logic at 60
 // steps a second, showing about every other one. 2: every other frame always. 0 or unset: every frame drawn.
-// Skipping changes what is drawn, never the game's memory (no write-backs in P4AU's fights), so a netplay peer that
-// skips stays in step with one that does not.
+// Skipping changes what is drawn, never the game's memory (no write-backs in P4AU's fights).
 std::atomic<bool> g_skip_next{false};     // the frame being recorded now: its picture is skipped
 std::atomic<bool> g_replay_skips{false};  // the replay running now belongs to such a frame
 uint64_t g_frames_skipped = 0;
@@ -601,11 +598,10 @@ void WindowSetPresentInterval(CPU& c) {
 // (an 18 ms frame stays 18 ms, not 33). NX_NO_FRAME_LIMIT=1: unpaced.
 // Returns how late this present came against the schedule (0: on time, after any sleep).
 //
-// NOTE: pace_present() is called BEFORE netplay::on_frame(). When on_frame() blocks waiting for remote
-// input (lockstep), time passes but this function's `next` isn't updated. After the block, `next` is stale
-// (in the past). We must NOT reset to `now` and present immediately — that causes fast-forward catch-up
-// and makes the game feel accelerated. Instead, sleep one full frame period and present normally.
-// Also: if interval <= 0 (menus without vsync) keep `next` alive so pacing resumes correctly.
+// If the process stalls for more than a frame, `next` is stale (in the past); we must NOT reset to `now` and
+// present immediately — that causes fast-forward catch-up and makes the game feel accelerated. Instead, sleep one
+// full frame period and present normally. If interval <= 0 (menus without vsync) keep `next` alive so pacing
+// resumes correctly.
 uint64_t pace_present(int interval) {
     static const bool off = std::getenv("NX_NO_FRAME_LIMIT") != nullptr;
     static uint64_t next = 0;
@@ -619,8 +615,7 @@ uint64_t pace_present(int interval) {
 
     uint64_t period = uint64_t(interval) * display_period_ns();
 
-    // If on_frame() blocked (lockstep wait for remote input), `next` is stale by more than one frame.
-    // Sleep one period instead of catching up, so the game doesn't accelerate.
+    // If the host was busy for more than one frame (or blocked), sleep one period instead of trying to catch up.
     // Normal jitter (now slightly > next) is handled by the sleep above and does not trigger this.
     if (next && now > next + period) {
         plat::sleep_ns(period);
@@ -685,16 +680,7 @@ void QueuePresentTexture(CPU& c) {
     if (frameskip_mode() && n % 600 == 0)
         log("nvn: frameskip: %llu of the last 600 frames not drawn", (unsigned long long)g_frames_skipped),
             g_frames_skipped = 0;
-    // Netplay lockstep: decide whether to advance this frame BEFORE incrementing g_frame.
-    // If on_frame() returns false, we hold this frame (repeat it) so both peers stay in sync.
-    if (!netplay::on_frame()) {
-        // Holding: don't advance g_frame, don't run det::on_present() for a new frame.
-        // The game will re-present this same frame with the same inputs.
-        tl("present<hold", n);
-        return;
-    }
     g_frame++;
-    det::on_present();
 }
 
 // (NVNwindow*, int x, int y, int width, int height): the part of the window textures shown. In handheld mode

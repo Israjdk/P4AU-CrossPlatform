@@ -1,0 +1,24 @@
+# P4AU dedicated private server (NEX + web dashboard)
+# Build from the repository root:
+#   docker build -f tools/Dockerfile.dedicated -t p4au-dedicated .
+# Run with host networking (the game needs two public NNCS IPs and UDP ports):
+#   docker run --network host --read-only -v "$PWD/data:/data" \
+#     -e P4AU_PUBLIC_ADDRESS=203.0.113.10 p4au-dedicated
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /opt/p4au
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY tools/requirements-dedicated.txt tools/requirements-dedicated.txt
+RUN pip install --no-cache-dir -r tools/requirements-dedicated.txt
+
+COPY tools/online_server.py tools/p4au_store.py tools/p4au_dedicated_server.py \
+     tools/dedicated_ui.html tools/public_status.html tools/
+
+EXPOSE 8443/tcp 10025/udp 10125/udp 33334/udp 33335/udp 8081/tcp
+VOLUME ["/data"]
+
+CMD ["sh", "-c", "exec python tools/p4au_dedicated_server.py --config /data/dedicated_server.json --database /data/dedicated.db --datastore-dir /data/datastore --log /data/dedicated.log --admin-bind ${P4AU_ADMIN_BIND:-127.0.0.1} --admin-port ${P4AU_ADMIN_PORT:-8081} --public-address ${P4AU_PUBLIC_ADDRESS:-127.0.0.1} --nex-port ${P4AU_NEX_PORT:-8443}"]

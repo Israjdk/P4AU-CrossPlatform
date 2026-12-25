@@ -17,7 +17,6 @@
 #include <nx/game.h>
 
 #include "kernel_state.h"
-#include "netplay/determinism.h"
 #if NX_NCE
 #include "nce/nce.h"
 #endif
@@ -83,9 +82,9 @@ CPU* current_cpu_or_null() { return t_self ? &t_self->ctx : nullptr; }
 
 #if NX_NCE
 // Native execution: the counter the game's own mrs CNTPCT_EL0 reads (nce.cpp), lined up with monotonic_ns at boot.
-uint64_t system_tick() { return det::system_tick(nce::tick()); }
+uint64_t system_tick() { return nce::tick(); }
 #else
-uint64_t system_tick() { return det::system_tick(plat::monotonic_ns() * 192 / 10000); }  // 19.2 MHz
+uint64_t system_tick() { return plat::monotonic_ns() * 192 / 10000; }  // 19.2 MHz
 #endif
 
 // The spin throttles below (a 0.5 ms nap for threads spinning on the tick or on yields) were made for Hades on phones.
@@ -107,7 +106,6 @@ static bool spin_naps() {
 std::atomic<uint64_t> g_tick_calls{0}, g_yield_calls{0}, g_sleep_calls{0};
 static void hle_get_system_tick(CPU& c) {
     g_tick_calls.fetch_add(1, std::memory_order_relaxed);
-    if (det::tracing()) det::note("os::GetSystemTick", c);
     if (KThread* t = spin_naps() ? t_self : nullptr) {
         uint64_t now = plat::monotonic_ns();
         if (now - t->last_tick_call < 20'000) {
@@ -333,10 +331,6 @@ static uint32_t svc_signal_to_address(uint64_t addr, uint32_t type, int32_t valu
     return 0;
 }
 
-// Deterministic mode (netplay/determinism.h): what each thread in WaitSynchronization waits on, so that a waiter
-// whose object is already signalled (about to run) does not pass for idle. Under the kernel lock.
-static std::unordered_map<KThread*, std::vector<std::shared_ptr<KObject>>> g_sync_objects;
-
 static uint32_t svc_wait_synchronization(CPU& c, uint64_t handles, int32_t count, int64_t timeout) {
     std::unique_lock lk(g_k);
     std::vector<std::shared_ptr<KObject>> objs;
@@ -357,13 +351,9 @@ static uint32_t svc_wait_synchronization(CPU& c, uint64_t handles, int32_t count
     // between its own check and this svc was lost (P5R's video decoder thread never saw its exit event; the game
     // waited for that thread for ever).
     g_sync_waiters.push_back(self);
-    if (det::enabled()) g_sync_objects[self] = objs;  // det::thread_idle: is one of them signalled already?
     struct Leave {
         KThread* t;
-        ~Leave() {
-            remove(g_sync_waiters, t);
-            if (det::enabled()) g_sync_objects.erase(t);
-        }
+        ~Leave() { remove(g_sync_waiters, t); }
     } leave{self};
     for (;;) {
         if (self->cancel) {
@@ -423,8 +413,6 @@ static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_
     return t;
 }
 
-static KThread* g_main_thread = nullptr;  // the first guest thread: nnMain's
-
 uint32_t create_main_thread(uint64_t stack_size) {
     uint64_t stack = kernel_alloc(stack_size);
     vm_set(stack, stack_size, kMemStack, 3);
@@ -432,35 +420,7 @@ uint32_t create_main_thread(uint64_t stack_size) {
     t->started = true;
     t_self = t.get();
     t->host_tid = plat::current_thread_id();
-    g_main_thread = t.get();
-    det::set_main_thread(t.get());
     return t->handle;
-}
-
-// Deterministic mode: whether guest thread `id` is idle, that is blocked with nothing that would wake it pending: on a
-// condition variable or an address (a signal takes it off those lists under the kernel lock), on objects none of
-// which is signalled, or on a mutex the main thread holds (it waits for the frame to end) -- or gone.
-bool det::thread_idle(uint64_t id) {
-    std::shared_ptr<KThread> t;
-    KThread* main = g_main_thread;
-    {
-        std::lock_guard al(g_all_lock);
-        for (auto& w : g_all)
-            if (auto p = w.lock(); p && p->id == id) t = p;
-    }
-    if (!t || t->exited) return true;
-    std::lock_guard lk(g_k);
-    auto in = [&](const std::vector<KThread*>& v) { return std::find(v.begin(), v.end(), t.get()) != v.end(); };
-    if (in(g_cv_waiters) || in(g_addr_waiters)) return true;
-    if (in(g_mutex_waiters)) return main && (load32(t->wait_mutex) & ~kHandleWaitMask) == main->handle;
-    if (in(g_sync_waiters)) {
-        auto it = g_sync_objects.find(t.get());
-        if (t->cancel || it == g_sync_objects.end()) return false;
-        for (const auto& o : it->second)
-            if (o->signaled()) return false;
-        return true;
-    }
-    return false;
 }
 
 
@@ -571,7 +531,6 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             }
             t->started = true;
             plat::start_thread(thread_main, t.get(), 64ull << 20);  // host stack: recompiled calls nest deeply
-            det::thread_started(t->id);  // deterministic mode: the new thread's first run, before the caller goes on
             break;
         }
         case 0x0A: {  // ExitThread
@@ -695,7 +654,6 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             rc = svc_signal_process_wide_key(c.x[0], int32_t(c.x[1]));
             break;
         case 0x1E:  // GetSystemTick
-            if (det::tracing()) det::note("svcGetSystemTick", c);
             c.x[0] = system_tick();
             return;
         case 0x1F: {  // ConnectToNamedPort(name x1) -> handle

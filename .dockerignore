@@ -1,0 +1,9 @@
+private/
+build/
+.git/
+*.log
+*.nsp
+*.xci
+*.xcz
+*.ncz
+*.keys

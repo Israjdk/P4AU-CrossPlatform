@@ -13,7 +13,6 @@
 #include <mutex>
 #include <utility>
 
-#include "netplay/determinism.h"
 #include "platform.h"
 
 #if !defined(__aarch64__)
@@ -477,10 +476,10 @@ struct SvcSite {
 };
 std::vector<SvcSite> g_svc_sites;  // every module's, made before any guest code runs
 
-// A counter site that goes through the runtime (deterministic mode) is an svc site with this bit in `imm` and the
-// destination register in its low bits: nce_dispatch writes system_tick() there instead of running an svc.
+// A counter site that goes through the runtime is an svc site with this bit in `imm` and the destination register in
+// its low bits: nce_dispatch writes system_tick() there instead of running an svc.
 constexpr uint32_t kCounterSite = 0x10000;
-bool g_counter_svc = false;  // det::requested() at init(): counter sites through system_tick(), not counter_stub
+bool g_counter_svc = false;
 
 constexpr uint32_t kMaxHooks = 4096;
 HleFn g_hooks[kMaxHooks];
@@ -561,7 +560,7 @@ void init() {
     if (!freq) freq = 19200000;
     g_tick_mul = uint64_t(((unsigned __int128)19200000 << 32) / freq);
     g_tick_off = scaled(cntvct()) - plat::monotonic_ns() * 192 / 10000;
-    g_counter_svc = det::requested();
+    g_counter_svc = false;
 
     // The thunks: kThunkBase + 16 * i runs HLE function i; the common code right after them.
     if (!commit(kThunkBase, kThunkSize + kThunkExtra))
@@ -581,9 +580,8 @@ void init() {
     if (!protect(kThunkBase, kThunkSize + kThunkExtra, PROT_READ | PROT_EXEC))
         fatal("nce: this system does not let the app run code it loaded (mprotect PROT_EXEC failed)");
     clear_cache(kThunkBase, kThunkSize + kThunkExtra);
-    log("nce: native execution, counter %llu Hz (x%.6f to the Switch's 19.2 MHz), page size %llu%s",
-        (unsigned long long)freq, double(g_tick_mul) / double(uint64_t(1) << 32), (unsigned long long)page_size(),
-        g_counter_svc ? "; counter reads through system_tick() (deterministic mode requested)" : "");
+    log("nce: native execution, counter %llu Hz (x%.6f to the Switch's 19.2 MHz), page size %llu",
+        (unsigned long long)freq, double(g_tick_mul) / double(uint64_t(1) << 32), (unsigned long long)page_size());
 }
 
 void prepare_module(const LoadedModule& m) {

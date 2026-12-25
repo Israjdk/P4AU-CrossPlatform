@@ -75,7 +75,8 @@ enum : uint64_t {
 constexpr int32_t kStickMax = 0x7FFF;
 
 struct PadState {
-    uint64_t buttons = 0;  // NpadButton bits
+    uint64_t buttons = 0;  // NpadButton bits (level: held right now)
+    uint64_t buttons_edge = 0;  // NpadButton bits pressed this frame (edge: just went down)
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
@@ -122,17 +123,6 @@ uint64_t memguard_overlap_ns(uint64_t from, uint64_t to);
 // (frame_stats.cpp; Linux and Android, zeros elsewhere).
 void thread_counters(uint64_t& cpu_ns, long faults[2], long switches[2]);
 void input_script(PadState& p, int player = 0);
-
-// ---- netplay input (implemented in platform_linux.cpp; stubbed elsewhere) ----
-// The main thread's sampling loop only updates the raw hardware snapshot below; netplay
-// decides which player's input each pad carries (pad 0 = host input, pad 1 = client input,
-// identical on both peers) and sets the override pair from the game thread in on_frame().
-// read_pad()/read_pad2() use the override while a session pairs pads this way.
-void netplay_set_raw_input(int player, const PadState& p);  // main thread: raw hardware snapshot
-bool netplay_latest_raw_input(int player, PadState& out);    // game thread: latest raw snapshot
-void netplay_set_pads(const PadState& pad0, const PadState& pad1);  // game thread: netplay override
-void netplay_clear_pads();                                   // game thread: end the override
-bool netplay_pads(PadState& pad0, PadState& pad1);           // true while override active
 
 // Audio: s16 stereo 48 kHz. `done` is called (on any thread) when a submitted buffer has been played.
 using AudioDone = void (*)(void* ctx);

@@ -19,33 +19,33 @@
 </head>
 <body>
   <h1>P4AU — Persona 4 Arena Ultimax (port Linux/PC)</h1>
-  <p>Capturas reales de este repositorio: launcher SDL3 (generadas con <code>NX_LAUNCHER_DUMP</code>) y frames volcados por el propio juego.</p>
+  <p>Capturas reales de este repositorio: launcher de escritorio en Python (sin compilar), online del propio juego, panel del servidor dedicado y frames volcados por el juego.</p>
 
   <h2>Launcher (Linux/PC)</h2>
   <div class="grid">
     <figure>
-      <img src="launcher_tab0.png" alt="Pestaña JUGAR sin red">
-      <figcaption><b>JUGAR (sin red):</b> modo offline, usuario y botón JUGAR.</figcaption>
+      <img src="launcher_menu.png" alt="Menú principal del launcher">
+      <figcaption><b>Launcher:</b> se abre con <code>bash games/p4au/tools/launcher_gui.sh</code> sin compilar; instala el juego pidiendo solo la ROM y <code>prod.keys</code>, pide <code>sudo</code> para dependencias de compilación y permite jugar, configurar el servidor/cuenta y probar la conexión.</figcaption>
+    </figure>
+  </div>
+
+  <h2>Online y servidor dedicado</h2>
+  <div class="grid">
+    <figure>
+      <img src="p4au_online_select.png" alt="Selección de personaje online">
+      <figcaption><b>Online (menú RED):</b> selección de personaje/tipo con dos jugadores conectados al servidor privado.</figcaption>
     </figure>
     <figure>
-      <img src="launcher_tab0_relay.png" alt="Pestaña JUGAR online por relay">
-      <figcaption><b>JUGAR (online):</b> solo se pide la dirección del relay; la sala y el rol HOST/CLIENT se eligen dentro del juego.</figcaption>
+      <img src="p4au_online_stage.png" alt="Intro de combate online">
+      <figcaption><b>Combate P2P:</b> intro de escenario tras el NAT traversal y la sala online; el combate va directo entre jugadores por UDP.</figcaption>
     </figure>
     <figure>
-      <img src="launcher_tab1.png" alt="Pestaña TECLADO">
-      <figcaption><b>TECLADO:</b> remapeo independiente para Jugador 1 y Jugador 2.</figcaption>
+      <img src="dedicated_panel.png" alt="Panel web del servidor dedicado">
+      <figcaption><b>Servidor dedicado:</b> panel web con resumen, jugadores, salas, cuentas, rankings, DataStore, auditoría, logs y configuración. Incluye systemd/Docker y API de cuentas.</figcaption>
     </figure>
     <figure>
-      <img src="launcher_tab2.png" alt="Pestaña COMPILAR">
-      <figcaption><b>COMPILAR:</b> relanza <code>build_pc.sh</code> y muestra la salida en vivo.</figcaption>
-    </figure>
-    <figure>
-      <img src="launcher_tab3.png" alt="Pestaña INSTALAR">
-      <figcaption><b>INSTALAR:</b> elige tu ROM (.nsp/.xci) y las keys, e importa + recompila + traduce shaders.</figcaption>
-    </figure>
-    <figure>
-      <img src="launcher_filebrowser.png" alt="Selector de archivos del launcher">
-      <figcaption><b>Selector de archivos:</b> explorador propio con filtro por extensión.</figcaption>
+      <img src="public_status.png" alt="Página pública de estado del servidor">
+      <figcaption><b>Estado público (<code>/status</code>):</b> nombre, MOTD, jugadores/salas y cómo conectarse; sin exponer la administración.</figcaption>
     </figure>
   </div>
 
@@ -68,6 +68,6 @@
       <figcaption><b>Película de apertura:</b> frame decodificado y mostrado por el port.</figcaption>
     </figure>
   </div>
-  <p>Nota: las capturas del juego se tomaron con el build Linux en modo headless (<code>NX_HEADLESS=1</code>, <code>NX_DUMP_FRAMES</code>), volcando frames reales del render; las del launcher salen de <code>NX_LAUNCHER_DUMP</code> sin abrir ventana.</p>
+  <p>Nota: las capturas del juego se tomaron con el build Linux en modo headless (<code>NX_HEADLESS=1</code>, <code>NX_DUMP_FRAMES</code>), volcando frames reales del render; las capturas del online son frames reales de la prueba local con dos clientes; el panel dedicado y <code>/status</code> son capturas reales de la interfaz web.</p>
 </body>
 </html>

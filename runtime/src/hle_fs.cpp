@@ -26,7 +26,6 @@
 
 #include "game_image.h"
 #include "kernel.h"
-#include "netplay/determinism.h"
 #include "platform.h"
 #include "users.h"
 
@@ -59,13 +58,6 @@ void note_open(const char* what, const std::string& guest_path, const char* resu
     r.thread = plat::current_thread_id();
     r.seq = ++g_recent_seq;
     std::snprintf(r.text, sizeof r.text, "%s %s: %s", what, guest_path.c_str(), result);
-    det::file_io();  // deterministic mode: this thread is a loader (netplay/determinism.h)
-    // The determinism audit: on which frame and thread each file is opened (loads that end on a different frame).
-    if (det::tracing()) {
-        KThread* t = self_thread();
-        log("det: %s %s (%s) thread %#llx frame %llu", what, guest_path.c_str(), result,
-            (unsigned long long)(t ? t->id : 0), (unsigned long long)g_frame.load());
-    }
 }
 
 constexpr uint32_t kOk = 0;
@@ -315,14 +307,10 @@ void MountRom(CPU& c) {
     c.x[0] = kOk;
 }
 
-std::string g_save_override;  // set_save_dir (netplay)
-
-// The save folder of the account::Uid at a guest address: user/save for the first user, user/save_<uid> for the others
-// (in a netplay session, the session's copy for every user).
+// The save folder of the account::Uid at a guest address: user/save for the first user, user/save_<uid> for the others.
 fs::path save_dir_of(uint64_t uid_addr) {
     uint64_t lo = ld<uint64_t>(uid_addr), hi = ld<uint64_t>(uid_addr + 8);
     user_opened(lo, hi);
-    if (!g_save_override.empty()) return fs::u8path(g_save_override);
     return data_root() / "user" / user_save_dir(lo, hi);
 }
 
@@ -531,14 +519,6 @@ void GetFileSize(CPU& c) {  // (s64* out, FileHandle)
 }
 
 uint64_t read_at(const File& file, int64_t off, uint64_t buf, uint64_t size) {
-    det::file_io();  // deterministic mode: this thread is a loader (also when another thread opened the file)
-    // NX_FS_DELAY_US=<us>: each read takes that much longer, like slow storage (a test of the deterministic mode's
-    // load barrier: loads that take more frames must not change the game's state on any frame). Off by default.
-    static const uint64_t delay_ns = [] {
-        const char* e = std::getenv("NX_FS_DELAY_US");
-        return e ? std::strtoull(e, nullptr, 10) * 1000ull : 0ull;
-    }();
-    if (delay_ns) plat::sleep_ns(delay_ns);
     uint64_t t0 = plat::monotonic_ns();
     uint64_t n = file.entry ? game_image()->read(*file.entry, uint64_t(off), reinterpret_cast<void*>(buf), size)
                             : plat::read_at(file.f, off, reinterpret_cast<void*>(buf), size);
@@ -813,11 +793,6 @@ void log_recent_files() {
         const RecentOp& r = g_recent[(g_recent_seq + k) % kRecentOps];
         if (r.seq) log("    #%llu thread %lld  %s", (unsigned long long)r.seq, (long long)r.thread, r.text);
     }
-}
-
-void set_save_dir(const std::string& dir) {
-    g_save_override = dir;
-    log("fs: save data from %s for this session", dir.c_str());
 }
 
 void add_virtual_file(const std::string& path, std::string data) {

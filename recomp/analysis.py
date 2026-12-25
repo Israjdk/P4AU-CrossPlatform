@@ -122,6 +122,33 @@ def analyze(m, log=print):
             t = _imm(IMM.search(op).group(1))
             if t0 <= t < text_end and t in insns:
                 entries.add(t) if _looks_like_code_pointer(an, a, t) else None
+        elif mn == "adrp":
+            # adrp xD, #page + add xD, xD, #imm (within a few instructions): clang's way of taking the address
+            # of a function/label. P4AU's main+371004 takes main+3720e0 (a push-back callback) this way and calls
+            # it through a register; without the entry the indirect call is "into the middle of a function".
+            # Data/rodata addresses never land in the text range, and jump-table anchors are filtered like for adr.
+            try:
+                d = _regno(_ops(op)[0])
+                page = _imm(IMM.search(op).group(1))
+            except (AttributeError, IndexError):
+                continue
+            for k in range(1, 5):
+                nxt = insns.get(a + 4 * k)
+                if not nxt:
+                    break
+                nmn, nop = nxt
+                if nmn == "add":
+                    ops = _ops(nop)
+                    if (len(ops) == 3 and ops[2].startswith("#") and _regno(ops[0]) == d
+                            and _regno(ops[1]) == d and _regno(ops[1]) != "sp"):
+                        t = page + _imm(ops[2][1:])
+                        if (t0 <= t < text_end and t in insns
+                                and _looks_like_code_pointer(an, a + 4 * k, t)
+                                and not _shifted_load_into(an, a + 4 * k, d)):
+                            entries.add(t)
+                    break
+                if nmn in ("adrp", "adr") and _ops(nop) and _regno(_ops(nop)[0]) == d:
+                    break  # the register is redefined before any add: not this pair
     entries.add(t0) if t0 in insns else None
     fde_bounds = {f.start: f.start + f.size for f in fdes}
     log(f"  seeds: {len(fdes)} FDE, {len(an.plt)} PLT stubs, {len(entries)} entries")
@@ -170,6 +197,20 @@ def _looks_like_code_pointer(an, a, t):
         if mn == "add" and "lsl #2" in op:
             return False
     return True
+
+
+def _shifted_load_into(an, a_add, reg):
+    """The adrp+add result feeds a load/store with a shifted index (ldr w9, [x8, w10, lsl #2]): a jump-table
+    anchor computing a data address, not a code pointer."""
+    for k in range(1, 4):
+        mn, op = an.insns.get(a_add + 4 * k, ("", ""))
+        if not mn:
+            break
+        if mn.startswith(("ldr", "str", "ldp", "stp")) and f"[{reg}," in op and "lsl #" in op:
+            return True
+        if mn in ("br", "blr", "ret"):
+            break
+    return False
 
 
 def _ranges(an, entries, fdes, fde_bounds):

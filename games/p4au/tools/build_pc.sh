@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Linux build of P4AU.
-# Output: private/p4au/build/p4au (plus p4au_launcher and netplay_relay). Needs the recompiled code in
+# Output: private/p4au/build/p4au. Needs the recompiled code in
 # private/p4au/gen first (games/p4au/tools/prepare_pc.sh does import + recomp + shaders), clang, cmake,
 # ninja, pkg-config, SDL3 (find_package(SDL3 CONFIG); the distro's is fine), Vulkan headers 1.4.357 and the
 # FFmpeg development libraries (libavcodec, libavformat, libavutil, libswscale, libswresample):

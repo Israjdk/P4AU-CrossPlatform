@@ -369,7 +369,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
             // the error applet and crashes the process; note the game imports the ErrorResultVariant overload, not the
             // Result one.)
             if (s.imported && (strstr(s.name, "4nifm") || strstr(s.name, "6socket") || strstr(s.name, "3nsd") ||
-                               strstr(s.name, "3err")))
+                               strstr(s.name, "3err") || strstr(s.name, "nnsocket")))
                 log("net import: %s -> %s", s.name, hle_lookup(s.name) ? "HLE" : (target ? "sdk" : "UNRESOLVED"));
             *slot = target + uint64_t(r.addend);
         }

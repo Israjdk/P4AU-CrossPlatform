@@ -43,7 +43,22 @@ std::shared_ptr<Service> make_service(const std::string& name) {
 uint32_t Service::handle(IpcCtx& ctx) {
     auto it = cmds.find(ctx.cmd);
     if (it != cmds.end()) return it->second(ctx);
-    log("ipc: %s cmd %u not implemented (stub ok)", name.c_str(), ctx.cmd);
+    // The caller and the raw input are logged for every unimplemented command: unknown services (ssl, ...) are
+    // reverse-engineered from this — the LR points at the exact sdk function driving the protocol, and the input
+    // shows what it asks for. The receive buffers (where the caller expects the answer) are listed too.
+    char hex[49 * 3 + 1];
+    size_t n = ctx.in_size < 49 ? ctx.in_size : 49;
+    int o = 0;
+    for (size_t i = 0; i < n; i++) o += std::snprintf(hex + o, sizeof hex - o, "%02x ", ctx.in[i]);
+    const std::string lr = ctx.cpu ? describe(ctx.cpu->x[30]) : std::string("?");
+    log("ipc: %s cmd %u not implemented (stub ok), in(%zu): %s, caller %s", name.c_str(), ctx.cmd, ctx.in_size,
+        n ? hex : "(empty)", lr.c_str());
+    for (size_t i = 0; i < ctx.b.size(); i++)
+        if (ctx.b[i].addr) log("ipc: %s cmd %u: receive buffer #%zu %llx (%llu bytes)", name.c_str(), ctx.cmd, i,
+                               (unsigned long long)ctx.b[i].addr, (unsigned long long)ctx.b[i].size);
+    // The full guest call chain: the LR above is the generic IPC sender, the frames below it are the service's
+    // real client (e.g. the nn::ssl code driving an unknown command) — what we disassemble to implement it.
+    if (ctx.cpu) backtrace(*ctx.cpu);
     return 0;
 }
 
@@ -57,7 +72,8 @@ struct SmService : Service {
         cmds[1] = [](IpcCtx& c) {               // GetService(name)
             char name[9] = {};
             std::memcpy(name, c.in, std::min<size_t>(8, c.in_size));
-            log("sm: GetService(%s)", name);
+            const std::string lr = c.cpu ? describe(c.cpu->x[30]) : std::string("?");
+            log("sm: GetService(%s), caller %s", name, lr.c_str());
             c.push_object(make_service(name));
             return 0u;
         };

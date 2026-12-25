@@ -1,25 +1,34 @@
 #!/usr/bin/env bash
-# P4AU graphical launcher: compila p4au_launcher si falta y lo arranca. Es la forma sencilla de no depender de la
-# terminal: un solo comando (o, una vez compilado, private/p4au/build/p4au_launcher a doble clic / .desktop).
-#
-# El launcher es una ventana SDL3 donde eliges como jugar (sin red / host LAN / cliente LAN / online por relay),
-# el usuario, reasignas el teclado (P1 y P2) y, si el juego no esta compilado, lo compilas con un boton (pestaña
-# COMPILAR, que lanza build_pc.sh y muestra la salida).
+# P4AU graphical launcher (Python, no compilation needed).
+# Opens native desktop dialogs (zenity/kdialog/yad; terminal fallback) to install the game from ROM + prod.keys,
+# compile/reinstall, configure the private server/account and play.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-build="$root/private/p4au/build"
-exe="$build/p4au_launcher"
 
-if [ ! -x "$exe" ]; then
-    if [ -f "$build/build.ninja" ]; then
-        echo "El launcher no esta compilado; lo compilo..."
-        ninja -C "$build" p4au_launcher
-    else
-        echo "No hay un build configurado en private/p4au/build."
-        echo "Compila primero (requiere clang, cmake, ninja, SDL3 y que el juego este preparado):"
-        echo "  bash games/p4au/tools/build_pc.sh"
-        exit 1
-    fi
+# If DISPLAY points at a dead local X server (e.g. a test :99), use the first live local X socket when available.
+x_alive() {
+    local d="${1:-}"
+    case "$d" in
+        :*)
+            local n="${d#:}"
+            n="${n%%.*}"
+            case "$n" in ''|*[!0-9]*) return 1 ;; esac
+            [ -S "/tmp/.X11-unix/X$n" ]
+            ;;
+        '') return 1 ;;
+        *) return 0 ;;
+    esac
+}
+if [ -z "${WAYLAND_DISPLAY:-}" ] && ! x_alive "${DISPLAY:-}"; then
+    for sock in /tmp/.X11-unix/X*; do
+        [ -S "$sock" ] || continue
+        export DISPLAY=":${sock##*/X}"
+        break
+    done
 fi
 
-exec "$exe"
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 no está instalado. Instálalo con el gestor de paquetes de tu distribución." >&2
+    exit 1
+fi
+exec python3 "$root/games/p4au/launcher/launcher.py" "$@"

@@ -14,7 +14,6 @@ namespace fs = std::filesystem;
 #include <nx/runtime.h>
 
 #include "kernel.h"
-#include "netplay/netplay.h"
 #include "platform.h"
 
 #if NX_NCE
@@ -241,8 +240,6 @@ void boot() {
         set_tls_template(tdata, tdata_end);
         log("main .tdata: %llu bytes", (unsigned long long)(tdata_end - tdata));
     }
-    // NX_NET_HOST / NX_NET_JOIN: the netplay handshake, before the guest's first instruction (netplay.h).
-    netplay::start();
     uint32_t main_thread = create_main_thread(16ull << 20);
     CPU& c = current_cpu();
     c.x[0] = main_thread;

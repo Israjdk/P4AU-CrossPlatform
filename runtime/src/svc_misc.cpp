@@ -169,6 +169,14 @@ void NgcGetContentVersion(CPU& c) {
     c.x[0] = 0;
 }
 
+void NgcGetContentVersionValue(CPU& c) {
+    // P4AU calls the no-argument overload (returns the content version, 0 = no data mounted). The SDK's own
+    // implementation reads the mounted profanity-filter content, which our stubbed contents reader does not
+    // provide, and aborts in ContentsReader::GetFilterFilePath. Report version 1 so the game takes the normal
+    // "content present" path (MaskProfanityWordsInText is HLE'd to a no-op).
+    c.x[0] = 1;
+}
+
 void NgcCheckProfanityWords(CPU& c) {
     // nn::Result ProfanityFilter::CheckProfanityWords(u32* outCheckResults, const CharT* const* words, size_t wordCount, ...)
     // Note: In some overloads wordCount is in x[2], in others words is in x[2] and wordCount is in x[3].
@@ -214,6 +222,7 @@ NX_HLE("_ZN2nn3ngc15ProfanityFilter10InitializeEPvjb", NgcOk);
 NX_HLE("_ZN2nn3ngc15ProfanityFilter10InitializeEPvmPKc", NgcOk);
 NX_HLE("_ZN2nn3ngc15ProfanityFilter10InitializeEPvjPKc", NgcOk);
 NX_HLE("_ZN2nn3ngc15ProfanityFilter8FinalizeEv", NgcOk);
+NX_HLE("_ZN2nn3ngc15ProfanityFilter17GetContentVersionEv", NgcGetContentVersionValue);
 NX_HLE("_ZN2nn3ngc15ProfanityFilter17GetContentVersionEPj", NgcGetContentVersion);
 NX_HLE("_ZN2nn3ngc15ProfanityFilter17GetContentVersionEPm", NgcGetContentVersion);
 NX_HLE("_ZN2nn3ngc15ProfanityFilter11SetMaskModeENS1_8MaskModeE", NgcOk);

@@ -2,6 +2,8 @@
 #include "ipc.h"
 #include "users.h"
 
+#include <cstdlib>
+
 namespace nx {
 
 // IStorage / IStorageAccessor over a byte blob (am's storage objects).
@@ -106,7 +108,20 @@ std::shared_ptr<Service> profile(UserInfo user) {
 std::shared_ptr<Service> manager_for_application() {
     auto s = std::make_shared<Service>("IManagerForApplication");
     s->cmds[0] = [](IpcCtx& c) { c.push<uint8_t>(0); return 0u; };  // CheckAvailability
-    s->cmds[1] = [](IpcCtx& c) { c.push<uint64_t>(0x1234ABCD5678EF90ull); return 0u; };  // GetAccountId
+    s->cmds[1] = [](IpcCtx& c) {  // GetAccountId: server account PID (NX_NEX_PID) or distinct per local user
+        uint64_t id = 0;
+        if (const char* e = std::getenv("NX_NEX_PID"); e && e[0]) {
+            char* end = nullptr;
+            unsigned long long parsed = std::strtoull(e, &end, 10);
+            if (end && end != e && *end == '\0' && parsed != 0) id = uint64_t(parsed);
+        }
+        if (!id) {
+            UserInfo u = user_boot();
+            id = 0x1234ABCD5678EF90ull + (u.lo ? u.lo - 1 : 0);
+        }
+        c.push<uint64_t>(id);
+        return 0u;
+    };
     return s;
 }
 

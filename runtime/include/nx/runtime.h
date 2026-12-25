@@ -80,8 +80,8 @@ struct VmInfo {
     uint32_t state, perm;
 };
 VmInfo vm_query(uint64_t addr);
-// Every reserved block, in address order (netplay/snapshot.cpp walks them). The map is copied under the lock and
-// the callback runs without it, so it may call vm_query/vm_set; it gets (addr, size, state, ud).
+// Every reserved block, in address order. The map is copied under the lock and the callback runs without it, so it
+// may call vm_query/vm_set; it gets (addr, size, state, ud).
 void vm_foreach(void (*fn)(uint64_t addr, uint64_t size, uint32_t state, void* ud), void* ud);
 
 // ---- modules --------------------------------------------------------------------------------------------------
@@ -132,9 +132,6 @@ void add_virtual_file(const std::string& path, std::string data);
 // The contents of a real game file under the data folder ("" if missing).
 std::string read_game_file(const std::string& relative_to_romfs);
 std::string guest_to_host_path(const std::string& guest);  // "rom:/a/b" -> host path (hle_fs.cpp), empty if unmounted
-// Netplay (netplay.cpp): every user's save data is served from `dir` instead of <data root>/user/save*, so both peers
-// boot from the same copy of the host's save and the players' own saves stay as they were. Before the guest starts.
-void set_save_dir(const std::string& dir);
 // The last file and directory opens of every thread (a small ring, always on), logged by the crash handlers: what
 // the game was loading when it crashed (hle_fs.cpp).
 void log_recent_files();

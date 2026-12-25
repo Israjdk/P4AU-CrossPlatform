@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Tests for the P4AU private/dedicated online server (store + RMC handlers).
+
+Run from the repository root with the project venv:
+    private/venv/bin/python -m unittest tests/test_p4au_online.py -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "tools"
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import p4au_store  # noqa: E402
+import online_server as srv  # noqa: E402
+
+
+class DummyConn:
+    def __init__(self):
+        self.data = []
+
+    def sendall(self, data):
+        self.data.append(bytes(data))
+
+    def close(self):
+        pass
+
+    def shutdown(self, *args):
+        pass
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="p4au_store_test_")
+        self.store = p4au_store.Store(Path(self.tmp.name) / "test.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_accounts_auth_ban(self):
+        acct = self.store.create_account("alice", "secret1", "Alicia")
+        self.assertGreater(acct["pid"], 0)
+        self.assertEqual(acct["nickname"], "Alicia")
+        self.assertIsNone(self.store.authenticate_account("alice", "wrong"))
+        self.assertIsNotNone(self.store.authenticate_account("alice", "secret1"))
+        with self.assertRaises(p4au_store.StoreError):
+            self.store.create_account("alice", "other1")
+        with self.assertRaises(p4au_store.StoreError):
+            self.store.create_account("x", "1234")
+        token = self.store.create_session(acct["pid"])
+        self.assertEqual(self.store.verify_session(token)["pid"], acct["pid"])
+        self.store.revoke_session(token)
+        self.assertIsNone(self.store.verify_session(token))
+        self.assertTrue(self.store.set_account_password(acct["pid"], "newpass"))
+        self.assertIsNotNone(self.store.authenticate_account("alice", "newpass"))
+        self.store.add_ban(acct["pid"], "test ban", time.time() + 60, "tester")
+        self.assertTrue(self.store.is_banned(acct["pid"]))
+        self.assertFalse(self.store.is_banned(12345))
+        self.store.remove_ban(acct["pid"])
+        self.assertFalse(self.store.is_banned(acct["pid"]))
+
+    def test_datastore_roundtrip(self):
+        self.store.save_datastore_object(1, {"name": "dcode", "owner": 10}, b"hello")
+        rows = self.store.load_datastore()
+        self.assertEqual(rows[1][0]["name"], "dcode")
+        self.assertEqual(rows[1][1], b"hello")
+        self.assertEqual(self.store.datastore_stats()["objects"], 1)
+        self.assertTrue(self.store.delete_datastore_object(1))
+        self.assertEqual(self.store.load_datastore(), {})
+
+    def test_ranking(self):
+        a = self.store.create_account("ranka", "secret1")
+        b = self.store.create_account("rankb", "secret1")
+        self.store.ranking_set_common(a["pid"], 7, "RankA", b"mii", b"bin")
+        self.store.ranking_put_score(a["pid"], 7, 3, 1000)
+        self.store.ranking_put_score(b["pid"], 7, 3, 1500)
+        self.store.ranking_put_score(a["pid"], 7, 3, 1700)  # best score kept
+        rows = self.store.ranking_get_scores(3, 7)
+        self.assertEqual([r["pid"] for r in rows], [a["pid"], b["pid"]])
+        self.assertEqual(rows[0]["score"], 1700)
+        self.assertEqual(rows[0]["username"], "RankA")
+        common = self.store.ranking_common(a["pid"], 7)
+        self.assertEqual(common["mii"], b"mii")
+        self.assertEqual(self.store.ranking_get_scores(3, 7, pids=[b["pid"]])[0]["pid"], b["pid"])
+
+    def test_referee(self):
+        a = self.store.create_account("refa", "secret1")
+        b = self.store.create_account("refb", "secret1")
+        rid = self.store.referee_start_round(42, 1, [a["pid"], b["pid"]], a["pid"])
+        self.assertGreater(rid, 0)
+        self.assertEqual(self.store.referee_round_participants(rid), [a["pid"], b["pid"]])
+        self.assertEqual(len(self.store.referee_not_summarized(a["pid"])), 1)
+
+        class Result:
+            def __init__(self, pid, win_loss, rating_change):
+                self.pid = pid
+                self.personal_round_result_flag = 0
+                self.round_win_loss = win_loss
+                self.rating_change = rating_change
+                self.buffer = b"data"
+
+        self.assertTrue(self.store.referee_end_round(rid, [Result(a["pid"], 0, 12), Result(b["pid"], 1, -12)]))
+        sa = self.store.referee_get_stats(a["pid"], 1)
+        sb = self.store.referee_get_stats(b["pid"], 1)
+        self.assertEqual(sa["total_win"], 1)
+        self.assertEqual(sa["rating_value"], 1512)
+        self.assertEqual(sb["total_loss"], 1)
+        self.assertEqual(len(self.store.referee_matches()), 1)
+        self.store.referee_reset_stats(a["pid"])
+        self.assertEqual(self.store.referee_get_stats(a["pid"], 99)["category"], 99)
+
+    def test_audit(self):
+        self.store.audit("admin@test", "ban", "42", "reason")
+        entries = self.store.list_audit(10, "ban")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["target"], "42")
+
+
+def _rmc_request(protocol, method, call_id, body):
+    inner = bytes([0x80 | (protocol & 0x7F)]) + struct.pack("<II", call_id, method) + body
+    return struct.pack("<I", len(inner)) + inner
+
+
+def _rmc_response_ok(data):
+    length = struct.unpack_from("<I", data, 0)[0]
+    self_len = len(data) - 4
+    if length != self_len:
+        raise AssertionError(f"bad length {length} != {self_len}")
+    proto = data[4] & 0x7F
+    success = data[5]
+    call_id, method = struct.unpack_from("<II", data, 6)
+    return success == 1, call_id, method & 0x7FFF, data[14:]
+
+
+class RmcTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            srv.nex_streams  # noqa: B018
+            from nintendo.nex import ranking2, matchmaking  # noqa: F401
+        except Exception as e:
+            self.skipTest(f"NintendoClients unavailable: {e}")
+        self.tmp = tempfile.TemporaryDirectory(prefix="p4au_rmc_test_")
+        self.old_store = srv.STORE
+        self.old_path = srv.STORE_PATH
+        self.old_cfg = dict(srv.SERVER_CONFIG)
+        srv.STORE_PATH = str(Path(self.tmp.name) / "rmc.db")
+        srv.STORE = srv.Store(srv.STORE_PATH)
+        self.pid = 123456
+        self.session = srv.PrudpSession(DummyConn(), ("127.0.0.1", 12345))
+        self.session.pid = self.pid
+        self.session.connection_id = 1
+        self.session.client = {"type": 10, "port": 31, "srv_port": 30}
+        self.sent = []
+        self.session.send_nex = lambda data: self.sent.append(data)
+        self.call_id = 1
+
+    def tearDown(self):
+        srv.STORE.close()
+        srv.STORE = self.old_store
+        srv.STORE_PATH = self.old_path
+        srv.SERVER_CONFIG.clear()
+        srv.SERVER_CONFIG.update(self.old_cfg)
+        self.tmp.cleanup()
+
+    def dispatch(self, proto, method, body=b""):
+        call_id = self.call_id
+        self.call_id += 1
+        req = {"request": True, "protocol": proto, "call_id": call_id, "method": method, "body": body}
+        self.session.dispatch_nex(req)
+        self.assertTrue(self.sent, "handler did not send a response")
+        raw = self.sent.pop()
+        return _rmc_response_ok(raw)
+
+    def test_ranking2_put_get(self):
+        from nintendo.nex import ranking2, streams
+        s = self.session.settings
+        out = streams.StreamOut(s)
+        sc = ranking2.Ranking2ScoreData()
+        sc.misc = 5
+        sc.category = 11
+        sc.score = 900
+        out.list([sc], out.add)
+        out.u64(0)
+        ok, _, method, body = self.dispatch(0x7A, 1, out.get())
+        self.assertTrue(ok)
+        self.assertEqual(method, 1)
+
+        out = streams.StreamOut(s)
+        out.u32(0)
+        out.pid(self.pid)
+        out.u64(0)
+        ok, _, method, body = self.dispatch(0x7A, 2, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        common = st.extract(ranking2.Ranking2CommonData)
+        self.assertTrue(common.username)
+
+        out = streams.StreamOut(s)
+        param = ranking2.Ranking2GetParam()
+        param.unique_id = 0
+        param.pid = self.pid
+        param.category = 11
+        param.offset = 0
+        param.count = 10
+        param.sort_flags = 0
+        param.option_flags = 0
+        param.mode = 2
+        param.seasons_to_go_back = 0
+        out.add(param)
+        ok, _, method, body = self.dispatch(0x7A, 5, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        info = st.extract(ranking2.Ranking2Info)
+        self.assertEqual(len(info.data), 1)
+        self.assertEqual(info.data[0].score, 900)
+        self.assertEqual(info.data[0].pid, self.pid)
+        self.assertEqual(info.data[0].rank, 1)
+
+        out = streams.StreamOut(s)
+        out.u32(11)
+        ok, _, method, body = self.dispatch(0x7A, 7, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        setting = st.extract(ranking2.Ranking2CategorySetting)
+        self.assertTrue(setting.score_order)
+
+    def test_referee_round_flow(self):
+        from nintendo.nex import matchmaking, streams
+        s = self.session.settings
+        out = streams.StreamOut(s)
+        param = matchmaking.MatchmakeRefereeStartRoundParam()
+        param.personal_data_category = 2
+        param.gid = 77
+        param.pids = [self.pid, 999]
+        out.add(param)
+        ok, _, method, body = self.dispatch(0x78, 1, out.get())
+        self.assertTrue(ok)
+        round_id = struct.unpack("<Q", body[:8])[0]
+        self.assertGreater(round_id, 0)
+
+        out = streams.StreamOut(s)
+        out.u64(round_id)
+        ok, _, method, body = self.dispatch(0x78, 5, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        pids = st.list(st.pid)
+        self.assertEqual(pids, [self.pid, 999])
+
+        out = streams.StreamOut(s)
+        end = matchmaking.MatchmakeRefereeEndRoundParam()
+        end.round_id = round_id
+        r1 = matchmaking.MatchmakeRefereePersonalRoundResult()
+        r1.pid = self.pid
+        r1.personal_round_result_flag = 0
+        r1.round_win_loss = 0
+        r1.rating_change = 20
+        r1.buffer = b"x"
+        end.results = [r1]
+        out.add(end)
+        ok, _, method, body = self.dispatch(0x78, 3, out.get())
+        self.assertTrue(ok)
+
+        out = streams.StreamOut(s)
+        target = matchmaking.MatchmakeRefereeStatsTarget()
+        target.pid = self.pid
+        target.category = 2
+        out.add(target)
+        ok, _, method, body = self.dispatch(0x78, 8, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        stats = st.extract(matchmaking.MatchmakeRefereeStats)
+        self.assertEqual(stats.total_win, 1)
+        self.assertEqual(stats.rating_value, 1520)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

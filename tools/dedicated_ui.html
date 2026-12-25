@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4AU · Servidor dedicado</title>
+<style>
+  :root {
+    --bg: #090d16;
+    --panel: #111827;
+    --panel-2: #0d1422;
+    --border: #233044;
+    --text: #e6edf7;
+    --muted: #8fa1b8;
+    --accent: #4fd1c5;
+    --accent-2: #f6c85f;
+    --danger: #f87171;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --radius: 14px;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(circle at 20% -10%, #162238 0, var(--bg) 45%); color: var(--text); min-height: 100vh; }
+  button, input, select, textarea { font: inherit; }
+  button { cursor: pointer; }
+  .topbar {
+    display: flex; align-items: center; gap: 16px; padding: 14px 22px;
+    background: rgba(9,13,22,.86); border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(10px); position: sticky; top: 0; z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 230px; }
+  .brand-badge {
+    width: 38px; height: 38px; border-radius: 11px;
+    background: linear-gradient(135deg, #ef4444, #f59e0b);
+    display: grid; place-items: center; font-weight: 900; color: #111; letter-spacing: -.5px;
+  }
+  .brand h1 { font-size: 16px; margin: 0; line-height: 1.1; }
+  .brand small { color: var(--muted); font-size: 11px; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700;
+    padding: 7px 11px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-2);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 3px rgba(143,161,184,.13); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(52,211,153,.16); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 0 3px rgba(248,113,113,.16); }
+  .spacer { flex: 1; }
+  .top-meta { color: var(--muted); font-size: 12px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .layout { display: grid; grid-template-columns: 215px minmax(0, 1fr); min-height: calc(100vh - 67px); }
+  .sidebar { border-right: 1px solid var(--border); padding: 16px 12px; background: rgba(13,20,34,.62); }
+  .nav-btn {
+    width: 100%; display: flex; align-items: center; gap: 10px; color: var(--muted);
+    background: transparent; border: 1px solid transparent; padding: 10px 12px;
+    border-radius: 10px; margin-bottom: 4px; text-align: left; font-weight: 600; font-size: 13px;
+  }
+  .nav-btn:hover { color: var(--text); background: rgba(79,209,197,.06); }
+  .nav-btn.active { color: var(--text); background: rgba(79,209,197,.12); border-color: rgba(79,209,197,.3); }
+  .nav-icon { width: 18px; text-align: center; opacity: .9; }
+  .side-footer { margin-top: 26px; padding: 10px; color: var(--muted); font-size: 11px; line-height: 1.5; border-top: 1px solid var(--border); }
+  main { padding: 22px 24px 42px; min-width: 0; }
+  .tab { display: none; }
+  .tab.active { display: block; }
+  .page-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  .page-head h2 { margin: 0 0 4px; font-size: 21px; }
+  .page-head p { margin: 0; color: var(--muted); font-size: 13px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .card {
+    background: linear-gradient(180deg, rgba(17,24,39,.96), rgba(13,20,34,.96));
+    border: 1px solid var(--border); border-radius: var(--radius); padding: 16px;
+  }
+  .card .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; }
+  .card .value { font-size: 28px; font-weight: 800; margin-top: 7px; letter-spacing: -.02em; }
+  .card .sub { color: var(--muted); font-size: 11px; margin-top: 5px; }
+  .panel {
+    background: rgba(17,24,39,.78); border: 1px solid var(--border); border-radius: var(--radius);
+    margin-bottom: 18px; overflow: hidden;
+  }
+  .panel-head { padding: 13px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .panel-head h3 { margin: 0; font-size: 14px; }
+  .panel-body { padding: 15px 16px; }
+  .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .kv { background: rgba(9,13,22,.5); border: 1px solid rgba(35,48,68,.8); border-radius: 10px; padding: 10px 12px; }
+  .kv .k { color: var(--muted); font-size: 11px; }
+  .kv .v { margin-top: 4px; font-size: 13px; font-weight: 600; word-break: break-word; }
+  .motd { white-space: pre-wrap; line-height: 1.55; font-size: 14px; color: #dbe7f7; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 10px 12px; border-bottom: 1px solid rgba(35,48,68,.55); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: rgba(79,209,197,.035); }
+  .table-wrap { overflow-x: auto; }
+  .btn {
+    border: 1px solid var(--border); background: #172235; color: var(--text);
+    padding: 8px 12px; border-radius: 9px; font-size: 12px; font-weight: 600;
+  }
+  .btn:hover { border-color: #3b536f; background: #1d2a40; }
+  .btn.primary { background: rgba(79,209,197,.15); border-color: rgba(79,209,197,.45); color: #b9fff8; }
+  .btn.danger { background: rgba(248,113,113,.11); border-color: rgba(248,113,113,.36); color: #fecaca; }
+  .btn.small { padding: 5px 8px; font-size: 11px; border-radius: 7px; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); background: rgba(9,13,22,.45); margin: 2px 4px 2px 0; }
+  .chip.off { opacity: .55; }
+  .tag { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 700; border: 1px solid var(--border); color: var(--muted); }
+  .tag.ok { color: #a7f3d0; border-color: rgba(52,211,153,.35); background: rgba(52,211,153,.08); }
+  .tag.warn { color: #fde68a; border-color: rgba(251,191,36,.35); background: rgba(251,191,36,.08); }
+  .tag.danger { color: #fecaca; border-color: rgba(248,113,113,.35); background: rgba(248,113,113,.08); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .muted { color: var(--muted); }
+  .logs {
+    margin: 0; background: #060a11; border-top: 1px solid var(--border); padding: 14px;
+    max-height: 560px; min-height: 260px; overflow: auto; white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.5; color: #b7c4d6;
+  }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .field input[type=text], .field input[type=password], .field input[type=number], .field textarea, .field select {
+    width: 100%; background: #0b1220; border: 1px solid var(--border); border-radius: 9px;
+    color: var(--text); padding: 9px 10px; outline: none;
+  }
+  .field textarea { min-height: 92px; resize: vertical; }
+  .field input:focus, .field textarea:focus { border-color: rgba(79,209,197,.6); box-shadow: 0 0 0 3px rgba(79,209,197,.1); }
+  .check-row { display: flex; align-items: center; gap: 9px; padding-top: 8px; }
+  .check-row input { width: 16px; height: 16px; }
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 50; max-width: 420px;
+    background: #172235; border: 1px solid var(--border); border-left: 4px solid var(--accent);
+    padding: 12px 14px; border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,.45);
+    opacity: 0; transform: translateY(10px); pointer-events: none; transition: .18s ease; font-size: 13px;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { border-left-color: var(--danger); }
+  .overlay {
+    position: fixed; inset: 0; z-index: 100; background: rgba(4,7,12,.8);
+    display: none; place-items: center; padding: 20px; backdrop-filter: blur(6px);
+  }
+  .overlay.show { display: grid; }
+  .login-card {
+    width: min(420px, 100%); background: var(--panel); border: 1px solid var(--border);
+    border-radius: 16px; padding: 22px; box-shadow: 0 24px 70px rgba(0,0,0,.5);
+  }
+  .login-card h2 { margin: 0 0 6px; font-size: 19px; }
+  .login-card p { margin: 0 0 16px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  .login-error { color: var(--danger); font-size: 12px; min-height: 18px; margin-top: 8px; }
+  .empty { color: var(--muted); padding: 22px 16px; text-align: center; font-size: 13px; }
+  .split { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 18px; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .sidebar { border-right: 0; border-bottom: 1px solid var(--border); display: flex; gap: 6px; overflow-x: auto; padding: 10px; }
+    .nav-btn { width: auto; margin: 0; white-space: nowrap; }
+    .side-footer { display: none; }
+    .split { grid-template-columns: 1fr; }
+    main { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-badge">P4</div>
+    <div>
+      <h1 id="serverName">Servidor dedicado P4AU</h1>
+      <small>Panel de administración · nn::nex privado</small>
+    </div>
+  </div>
+  <div class="status-pill"><span id="statusDot" class="dot"></span><span id="statusText">Conectando…</span></div>
+  <div class="spacer"></div>
+  <div class="top-meta">
+    <span>Uptime: <strong id="topUptime">—</strong></span>
+    <button class="btn small" id="btnRefresh">Actualizar</button>
+    <button class="btn small" id="btnLogout" style="display:none">Cerrar sesión</button>
+  </div>
+</header>
+
+<div class="layout">
+  <nav class="sidebar">
+    <button class="nav-btn active" data-tab="resumen"><span class="nav-icon">◈</span> Resumen</button>
+    <button class="nav-btn" data-tab="jugadores"><span class="nav-icon">●</span> Jugadores</button>
+    <button class="nav-btn" data-tab="salas"><span class="nav-icon">▣</span> Salas</button>
+    <button class="nav-btn" data-tab="cuentas"><span class="nav-icon">☺</span> Cuentas</button>
+    <button class="nav-btn" data-tab="rankings"><span class="nav-icon">★</span> Rankings</button>
+    <button class="nav-btn" data-tab="datastore"><span class="nav-icon">▤</span> DataStore</button>
+    <button class="nav-btn" data-tab="auditoria"><span class="nav-icon">▥</span> Auditoría</button>
+    <button class="nav-btn" data-tab="registros"><span class="nav-icon">≡</span> Registros</button>
+    <button class="nav-btn" data-tab="config"><span class="nav-icon">⚙</span> Configuración</button>
+    <button class="nav-btn" data-tab="comunidad"><span class="nav-icon">◎</span> Comunidad</button>
+    <div class="side-footer">
+      P4AU Dedicated Server<br>
+      Interfaz local/web · sin CDN externos<br>
+      <span id="adminBindInfo"></span>
+    </div>
+  </nav>
+
+  <main>
+    <section id="tab-resumen" class="tab active">
+      <div class="page-head">
+        <div>
+          <h2>Resumen del servidor</h2>
+          <p>Estado en tiempo real de conexiones, salas, NAT y DataStore.</p>
+        </div>
+      </div>
+      <div class="cards">
+        <div class="card"><div class="label">Jugadores online</div><div class="value" id="statPlayers">—</div><div class="sub">conexiones NEX seguras</div></div>
+        <div class="card"><div class="label">Salas activas</div><div class="value" id="statRooms">—</div><div class="sub">salas en memoria</div></div>
+        <div class="card"><div class="label">DataStore</div><div class="value" id="statDatastore">—</div><div class="sub">objetos persistidos</div></div>
+        <div class="card"><div class="label">Uptime</div><div class="value" id="statUptime">—</div><div class="sub">desde el arranque</div></div>
+      </div>
+      <div class="split">
+        <div>
+          <div class="panel">
+            <div class="panel-head"><h3>Mensaje de la comunidad (MOTD)</h3><span class="tag">visible en la UI</span></div>
+            <div class="panel-body"><div class="motd" id="motdPreview">—</div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>Últimas líneas del protocolo</h3><div class="spacer"></div><button class="btn small" id="btnGoLogs">Ver todo</button></div>
+            <pre class="logs" id="miniLogs" style="min-height:180px;max-height:300px">—</pre>
+          </div>
+        </div>
+        <div>
+          <div class="panel">
+            <div class="panel-head"><h3>Red y listeners</h3></div>
+            <div class="panel-body"><div class="kv-grid" id="netGrid"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>Acciones rápidas</h3></div>
+            <div class="panel-body">
+              <div class="btn-row">
+                <button class="btn primary" data-goto="salas">Gestionar salas</button>
+                <button class="btn" data-goto="jugadores">Gestionar jugadores</button>
+                <button class="btn" data-goto="config">Editar configuración</button>
+              </div>
+              <p class="muted" style="font-size:12px;line-height:1.55;margin:14px 0 0">
+                Los clientes entran con <span class="mono">NX_NET_DNS</span> apuntando a este servidor. El servidor NEX escucha en el puerto configurado;
+                el panel web sólo administra el proceso y no forma parte del tráfico de juego.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-jugadores" class="tab">
+      <div class="page-head"><div><h2>Jugadores conectados</h2><p>Conexiones NEX seguras y estado NAT/DataStore de cada usuario.</p></div></div>
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>PID</th><th>RVCID</th><th>Peer</th><th>Endpoint NAT</th><th>NAT</th><th>Conectado</th><th>Salas</th><th>Acciones</th></tr></thead>
+            <tbody id="playersBody"><tr><td colspan="8" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-salas" class="tab">
+      <div class="page-head"><div><h2>Salas y participantes</h2><p>Salas creadas por MatchmakeExtension; puedes expulsar participantes o cerrar salas.</p></div></div>
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>GID</th><th>Sala</th><th>Host / Owner</th><th>Participantes</th><th>Modo</th><th>Atributos</th><th>Acciones</th></tr></thead>
+            <tbody id="roomsBody"><tr><td colspan="7" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-cuentas" class="tab">
+      <div class="page-head"><div><h2>Cuentas del servidor</h2><p>PID estable, login desde el launcher y gestión de contraseñas. Las cuentas viven en SQLite.</p></div></div>
+      <div class="panel">
+        <div class="panel-head"><h3>Crear cuenta</h3></div>
+        <div class="panel-body">
+          <form id="accountForm" class="form-grid">
+            <div class="field"><label>Usuario (3-24: letras, números, . _ -)</label><input type="text" id="accUsername" maxlength="24" required></div>
+            <div class="field"><label>Clave (mín. 4)</label><input type="password" id="accPassword" autocomplete="new-password" required></div>
+            <div class="field"><label>Nickname (opcional)</label><input type="text" id="accNickname" maxlength="31"></div>
+            <div class="field" style="justify-content:flex-end"><button type="submit" class="btn primary">Crear cuenta</button></div>
+          </form>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>PID</th><th>Usuario / nickname</th><th>Online</th><th>Registro</th><th>Último acceso</th><th>Acciones</th></tr></thead>
+            <tbody id="accountsBody"><tr><td colspan="6" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-rankings" class="tab">
+      <div class="page-head"><div><h2>Rankings y resultados</h2><p>Ranking2 y MatchmakeReferee persistidos en SQLite.</p></div></div>
+      <div class="panel">
+        <div class="panel-head"><h3>Mejores puntuaciones (Ranking2)</h3></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Categoría</th><th>Jugador</th><th>PID</th><th>Puntuación</th><th>Actualizado</th></tr></thead>
+            <tbody id="rankingsBody"><tr><td colspan="5" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Estadísticas de referee</h3></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Jugador</th><th>PID</th><th>Categoría</th><th>Victorias</th><th>Derrotas</th><th>Empates</th><th>Rating</th></tr></thead>
+            <tbody id="refereeBody"><tr><td colspan="7" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Últimas rondas / partidas</h3></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>GID</th><th>Estado</th><th>Participantes</th><th>Resultados</th><th>Fecha</th></tr></thead>
+            <tbody id="matchesBody"><tr><td colspan="6" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-datastore" class="tab">
+      <div class="page-head"><div><h2>DataStore</h2><p>Objetos persistidos por el online (subidas HTTP multipart).</p></div></div>
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>Nombre / tipo</th><th>Tamaño</th><th>Propietario</th><th>Meta</th><th>Acciones</th></tr></thead>
+            <tbody id="datastoreBody"><tr><td colspan="6" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-auditoria" class="tab">
+      <div class="page-head"><div><h2>Auditoría de administración</h2><p>Registro persistente de acciones admin y eventos de cuentas/sesiones.</p></div></div>
+      <div class="panel">
+        <div class="panel-head">
+          <h3>Últimas acciones</h3>
+          <div class="spacer"></div>
+          <input id="auditSearch" class="mono" placeholder="Filtrar…" style="background:#0b1220;border:1px solid var(--border);color:var(--text);border-radius:8px;padding:7px 9px;font-size:12px;min-width:200px">
+          <button class="btn small" id="btnAuditRefresh">Actualizar</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Fecha</th><th>Actor</th><th>Acción</th><th>Objetivo</th><th>Detalles</th></tr></thead>
+            <tbody id="auditBody"><tr><td colspan="5" class="empty">Cargando…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-registros" class="tab">
+      <div class="page-head"><div><h2>Registros en vivo</h2><p>Últimas líneas emitidas por el servidor NEX y acciones administrativas.</p></div></div>
+      <div class="panel">
+        <div class="panel-head">
+          <h3>Log del servidor</h3>
+          <div class="spacer"></div>
+          <input id="logSearch" class="mono" placeholder="Filtrar texto…" style="background:#0b1220;border:1px solid var(--border);color:var(--text);border-radius:8px;padding:7px 9px;font-size:12px;min-width:220px">
+          <label class="check-row" style="padding-top:0;font-size:12px;color:var(--muted)"><input type="checkbox" id="logAuto" checked> Auto</label>
+          <button class="btn small" id="btnLogsRefresh">Actualizar</button>
+        </div>
+        <pre class="logs" id="fullLogs">—</pre>
+      </div>
+    </section>
+
+    <section id="tab-config" class="tab">
+      <div class="page-head"><div><h2>Configuración</h2><p>Los cambios de comunidad se aplican en caliente y se guardan en el JSON de configuración.</p></div></div>
+      <div class="split">
+        <div class="panel">
+          <div class="panel-head"><h3>Comunidad y límites</h3></div>
+          <div class="panel-body">
+            <form id="configForm" class="form-grid">
+              <div class="field"><label>Nombre del servidor</label><input type="text" id="cfgServerName" maxlength="80"></div>
+              <div class="field"><label>Máx. jugadores (0 = sin límite)</label><input type="number" id="cfgMaxPlayers" min="0" step="1"></div>
+              <div class="field"><label>Máx. salas (0 = sin límite)</label><input type="number" id="cfgMaxRooms" min="0" step="1"></div>
+              <div class="field"><label>Máx. bytes por objeto DataStore (0 = sin límite)</label><input type="number" id="cfgMaxDsBytes" min="0" step="1"></div>
+              <div class="field"><label>Máx. objetos DataStore (0 = sin límite)</label><input type="number" id="cfgMaxDsObjects" min="0" step="1"></div>
+              <div class="field"><label>Máx. conexiones por IP (0 = sin límite)</label><input type="number" id="cfgMaxPerIp" min="0" step="1"></div>
+              <div class="field"><label>Nueva contraseña admin (opcional)</label><input type="password" id="cfgNewPassword" placeholder="Dejar vacío para no cambiar" autocomplete="new-password"></div>
+              <div class="field" style="grid-column:1/-1"><label>Mensaje de la comunidad (MOTD)</label><textarea id="cfgMotd"></textarea></div>
+              <div class="field" style="grid-column:1/-1">
+                <div class="check-row"><input type="checkbox" id="cfgAllowRooms"><label for="cfgAllowRooms" style="color:var(--text)">Permitir crear salas nuevas</label></div>
+                <div class="check-row"><input type="checkbox" id="cfgRequireAccounts"><label for="cfgRequireAccounts" style="color:var(--text)">Requerir cuenta del servidor para conectar (PID registrado)</label></div>
+                <div class="check-row"><input type="checkbox" id="cfgClearPassword"><label for="cfgClearPassword" style="color:var(--muted)">Quitar contraseña de administración</label></div>
+              </div>
+              <div class="btn-row" style="grid-column:1/-1;margin-top:4px">
+                <button type="submit" class="btn primary">Guardar configuración</button>
+                <button type="button" class="btn" id="btnReloadConfig">Recargar</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>Red y archivos</h3><span class="tag warn">requiere reinicio</span></div>
+          <div class="panel-body"><div class="kv-grid" id="configNetGrid"></div>
+            <p class="muted" style="font-size:12px;line-height:1.55;margin:14px 0 0">Edita estas claves en el archivo JSON de configuración y reinicia el servicio para cambiarlas. Las IPs de NNCS deben ser dos direcciones distintas para el NAT check del juego.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-comunidad" class="tab">
+      <div class="page-head"><div><h2>Vista de comunidad</h2><p>Vista pública del servidor (no requiere contraseña si se expone la web). Página pública: <a href="/status" target="_blank" style="color:var(--accent)">/status</a> · métricas: <a href="/api/metrics" target="_blank" style="color:var(--accent)">/api/metrics</a>.</p></div></div>
+      <div class="cards">
+        <div class="card"><div class="label">Servidor</div><div class="value" id="pubName" style="font-size:19px">—</div><div class="sub" id="pubUptime">—</div></div>
+        <div class="card"><div class="label">Jugadores online</div><div class="value" id="pubPlayers">—</div><div class="sub">ahora mismo</div></div>
+        <div class="card"><div class="label">Salas online</div><div class="value" id="pubRooms">—</div><div class="sub">incluyendo privadas</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Anuncio</h3></div>
+        <div class="panel-body"><div class="motd" id="pubMotd">—</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Salas abiertas</h3></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>GID</th><th>Sala</th><th>Jugadores</th><th>Modo</th></tr></thead>
+            <tbody id="pubRoomsBody"><tr><td colspan="4" class="empty">Sin salas abiertas</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="overlay" id="loginOverlay">
+  <form class="login-card" id="loginForm">
+    <h2>Administración protegida</h2>
+    <p>Este panel tiene contraseña configurada. Introduce la contraseña de administración para continuar.</p>
+    <div class="field"><label>Contraseña</label><input type="password" id="loginPassword" autocomplete="current-password" autofocus></div>
+    <div class="login-error" id="loginError"></div>
+    <div class="btn-row" style="margin-top:10px"><button class="btn primary" type="submit">Entrar</button></div>
+  </form>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtTime = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    if (d) return `${d}d ${h}h ${m}m`;
+    if (h) return `${h}h ${m}m`;
+    if (m) return `${m}m ${sec}s`;
+    return `${sec}s`;
+  };
+  const fmtBytes = (n) => {
+    n = Number(n || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    return `${(n / 1024 / 1024).toFixed(2)} MiB`;
+  };
+  const fmtDate = (ts) => {
+    if (!ts) return '—';
+    const d = new Date(Number(ts) * 1000);
+    if (isNaN(d.getTime())) return String(ts);
+    return d.toLocaleString('es-ES');
+  };
+  let authPass = sessionStorage.getItem('p4au_admin_pw') || '';
+  let activeTab = 'resumen';
+  let logAuto = true;
+  let busy = false;
+  let configLoaded = false;
+  let lastOverview = null;
+
+  function toast(msg, isErr = false) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.toggle('err', !!isErr);
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 3200);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({'Content-Type': 'application/json'}, opts.headers || {});
+    if (authPass) headers['Authorization'] = 'Basic ' + btoa('admin:' + authPass);
+    const resp = await fetch(path, Object.assign({}, opts, {headers, cache: 'no-store'}));
+    if (resp.status === 401) {
+      const err = new Error('unauthorized'); err.unauthorized = true; throw err;
+    }
+    let data = null;
+    const text = await resp.text();
+    try { data = text ? JSON.parse(text) : {}; } catch (_) { data = {ok:false, error:text}; }
+    if (!resp.ok || data.ok === false) throw new Error(data.error || `HTTP ${resp.status}`);
+    return data;
+  }
+
+  function showLogin(errMsg = '') {
+    $('loginError').textContent = errMsg;
+    $('loginOverlay').classList.add('show');
+    setTimeout(() => $('loginPassword').focus(), 40);
+  }
+  function hideLogin() {
+    $('loginOverlay').classList.remove('show');
+    $('loginPassword').value = '';
+    $('loginError').textContent = '';
+  }
+
+  async function loadPublic() {
+    try {
+      const pub = await api('/api/community');
+      $('pubName').textContent = pub.name || 'Servidor';
+      $('pubUptime').textContent = 'Uptime ' + fmtTime(pub.uptime_seconds);
+      $('pubPlayers').textContent = String(pub.players_online ?? 0);
+      $('pubRooms').textContent = String(pub.rooms_online ?? 0);
+      $('pubMotd').textContent = pub.motd || 'Sin anuncio configurado.';
+      const rooms = pub.public_rooms || [];
+      $('pubRoomsBody').innerHTML = rooms.length ? rooms.map(r => (
+        `<tr><td class="mono">#${esc(r.gid)}</td><td><strong>${esc(r.name)}</strong><div class="muted">${esc(r.description || '')}</div></td>` +
+        `<td>${esc(r.num_participants)} / ${esc(r.max_participants)}</td><td>${esc(r.game_mode)}</td></tr>`
+      )).join('') : '<tr><td colspan="4" class="empty">Sin salas abiertas</td></tr>';
+    } catch (e) {
+      // public view failure must not break admin dashboard
+    }
+  }
+
+  function renderOverview(ov) {
+    lastOverview = ov;
+    const s = ov.server, st = ov.stats;
+    $('serverName').textContent = s.name || 'Servidor P4AU';
+    $('topUptime').textContent = fmtTime(s.uptime_seconds);
+    $('statPlayers').textContent = String(st.players);
+    $('statRooms').textContent = String(st.rooms);
+    $('statDatastore').textContent = String(st.datastore_objects);
+    $('statUptime').textContent = fmtTime(s.uptime_seconds);
+    $('motdPreview').textContent = s.motd || 'Sin mensaje configurado.';
+    $('adminBindInfo').textContent = `${s.admin_bind}:${s.admin_port}${s.password_set ? ' · protegido' : ' · sin contraseña'}`;
+    $('btnLogout').style.display = s.password_set ? '' : 'none';
+    const net = [
+      ['Dirección anunciada', s.public_address],
+      ['Puerto NEX/TCP', s.nex_port],
+      ['IPs NNCS (NAT check)', (s.nncs_ips || []).join(', ')],
+      ['Puertos UDP', (s.udp_ports || []).join(', ')],
+      ['DataStore', s.datastore_dir],
+      ['Log', s.log_file],
+      ['Config password', s.password_set ? 'activada' : 'desactivada'],
+      ['Base de datos', s.database_file],
+      ['Cuentas / baneos', `${st.accounts} / ${st.bans}`],
+      ['Cuentas obligatorias', s.require_accounts ? 'sí' : 'no'],
+      ['Conexiones TCP', `${st.tcp_connections_active} / ${st.tcp_connections_total} (activas/total)`],
+      ['RMC', `${st.rmc_requests} peticiones · ${st.rmc_errors} errores`],
+      ['RMC sin manejar', Object.keys(st.unhandled_rmc || {}).length ? Object.entries(st.unhandled_rmc).map(([k,v]) => `${k}×${v}`).join(', ') : 'ninguno'],
+      ['Endpoints NAT pendientes', st.nat_pending_endpoints],
+    ];
+    $('netGrid').innerHTML = net.map(([k, v]) => `<div class="kv"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
+    $('configNetGrid').innerHTML = net.map(([k, v]) => `<div class="kv"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
+    const setVal = (id, v) => { const el = $(id); if (el && document.activeElement !== el) el.value = v; };
+    if (!configLoaded) {
+      setVal('cfgServerName', s.name); setVal('cfgMotd', s.motd);
+      setVal('cfgMaxPlayers', ov.settings.max_players); setVal('cfgMaxRooms', ov.settings.max_rooms);
+      $('cfgAllowRooms').checked = !!ov.settings.allow_new_rooms;
+      configLoaded = true;
+    }
+  }
+
+  let miniLogLines = [];
+  function renderMiniLogs(ov) {
+    if (ov && ov._miniLogs) miniLogLines = ov._miniLogs;
+    $('miniLogs').textContent = miniLogLines.slice(-90).join('\n') || 'Sin actividad todavía.';
+    $('miniLogs').scrollTop = $('miniLogs').scrollHeight;
+  }
+
+  function renderPlayers(players) {
+    const body = $('playersBody');
+    if (!players.length) { body.innerHTML = '<tr><td colspan="8" class="empty">No hay jugadores conectados.</td></tr>'; return; }
+    body.innerHTML = players.map(p => {
+      const action = p.banned
+        ? `<button class="btn small" data-unban="${p.pid}">Desbanear</button>`
+        : `<button class="btn small danger" data-kick="${p.pid}">Expulsar</button> <button class="btn small danger" data-ban="${p.pid}">Banear</button>`;
+      const who = p.nickname ? `${esc(p.nickname)}<div class="muted mono">${esc(p.username || '')}</div>` : '<span class="muted">—</span>';
+      return `<tr>
+        <td class="mono">${esc(p.pid)}<div>${who}</div>${p.banned ? '<span class="tag danger">baneado</span>' : ''}</td>
+        <td class="mono">${esc(p.rvcid ?? '—')}</td>
+        <td class="mono">${esc(p.peer)}</td>
+        <td class="mono">${esc(p.public_endpoint || '—')}</td>
+        <td><span class="tag ${p.natm || p.natf ? 'ok' : ''}">natm=${esc(p.natm)} natf=${esc(p.natf)}</span></td>
+        <td>${esc(fmtTime(p.online_seconds))}<div class="muted">${esc(fmtDate(p.connected_at))}</div></td>
+        <td>${(p.rooms || []).map(g => `<span class="tag">#${esc(g)}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
+        <td><div class="btn-row">${action}</div></td>
+      </tr>`;
+    }).join('');
+  }
+
+  function renderRooms(rooms) {
+    const body = $('roomsBody');
+    if (!rooms.length) { body.innerHTML = '<tr><td colspan="7" class="empty">No hay salas activas.</td></tr>'; return; }
+    body.innerHTML = rooms.map(r => {
+      const parts = (r.participants_detail || []).map(p => (
+        `<span class="chip ${p.online ? '' : 'off'}"><span class="dot ${p.online ? 'ok' : ''}" style="width:6px;height:6px"></span>` +
+        `<span class="mono">${esc(p.pid)}</span>` +
+        `<button class="btn small danger" style="padding:2px 5px" data-roomkick="${r.gid}:${p.pid}" title="Expulsar de la sala">×</button></span>`
+      )).join('') || '<span class="muted">—</span>';
+      const mode = `<span class="tag">${esc(r.game_mode)}</span>`;
+      return `<tr>
+        <td class="mono">#${esc(r.gid)}</td>
+        <td><strong>${esc(r.name)}</strong><div class="muted">${esc(r.description || '')} · ${esc(r.application_data_len)}B app</div></td>
+        <td><div class="mono">host ${esc(r.host)}</div><div class="muted mono">owner ${esc(r.owner)}</div></td>
+        <td><div>${esc(r.num_participants)} / ${esc(r.max_participants)}</div><div>${parts}</div></td>
+        <td>${mode}</td>
+        <td class="mono">${esc((r.attribs || []).join(', '))}</td>
+        <td><button class="btn small danger" data-roomclose="${r.gid}">Cerrar sala</button></td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function loadDatastore() {
+    const data = await api('/api/datastore');
+    const body = $('datastoreBody');
+    const objs = data.objects || [];
+    if (!objs.length) { body.innerHTML = '<tr><td colspan="6" class="empty">No hay objetos en DataStore.</td></tr>'; return; }
+    body.innerHTML = objs.map(o => {
+      const meta = Object.assign({}, o); delete meta.id; delete meta.size; delete meta.name;
+      return `<tr>
+        <td class="mono">#${esc(o.id)}</td>
+        <td>${esc(o.name || '(sin nombre)')}</td>
+        <td>${esc(fmtBytes(o.size))}</td>
+        <td class="mono">${esc(o.owner_id ?? o.owner ?? '—')}</td>
+        <td class="mono muted" style="max-width:320px;word-break:break-word">${esc(JSON.stringify(meta))}</td>
+        <td><button class="btn small danger" data-dsdelete="${o.id}">Borrar</button></td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function loadAccounts() {
+    const data = await api('/api/accounts');
+    const body = $('accountsBody');
+    const accounts = data.accounts || [];
+    if (!accounts.length) { body.innerHTML = '<tr><td colspan="6" class="empty">No hay cuentas registradas.</td></tr>'; return; }
+    body.innerHTML = accounts.map(a => `<tr>
+      <td class="mono">${esc(a.pid)}</td>
+      <td><strong>${esc(a.nickname || a.username)}</strong><div class="muted mono">${esc(a.username)}</div></td>
+      <td>${a.online ? `<span class="tag ok">online</span>${a.room ? ` <span class="tag">#${esc(a.room)}</span>` : ''}` : '<span class="muted">offline</span>'}</td>
+      <td>${esc(fmtDate(a.created_at))}</td>
+      <td>${esc(fmtDate(a.last_seen))}</td>
+      <td><div class="btn-row">
+        <button class="btn small" data-accpass="${esc(a.pid)}">Cambiar clave</button>
+        <button class="btn small danger" data-accdelete="${esc(a.pid)}">Borrar</button>
+      </div></td>
+    </tr>`).join('');
+  }
+
+  async function loadRankings() {
+    const data = await api('/api/rankings');
+    const scores = data.scores || [];
+    $('rankingsBody').innerHTML = scores.length ? scores.map(s => `<tr>
+      <td>${esc(s.category)}</td><td>${esc(s.username || '')}</td><td class="mono">${esc(s.pid)}</td>
+      <td><strong>${esc(s.score)}</strong></td><td>${esc(fmtDate(s.updated_at))}</td>
+    </tr>`).join('') : '<tr><td colspan="5" class="empty">Sin puntuaciones todavía.</td></tr>';
+    const stats = data.referee_stats || [];
+    $('refereeBody').innerHTML = stats.length ? stats.map(s => `<tr>
+      <td>${esc(s.nickname || '')}</td><td class="mono">${esc(s.pid)}</td><td>${esc(s.category)}</td>
+      <td>${esc(s.total_win)}</td><td>${esc(s.total_loss)}</td><td>${esc(s.total_draw)}</td><td><strong>${esc(s.rating_value)}</strong></td>
+    </tr>`).join('') : '<tr><td colspan="7" class="empty">Sin estadísticas de referee.</td></tr>';
+    const matches = data.matches || [];
+    $('matchesBody').innerHTML = matches.length ? matches.map(m => `<tr>
+      <td class="mono">${esc(m.id)}</td><td class="mono">${esc(m.gid)}</td><td>${esc(m.state)}</td>
+      <td class="mono">${esc(JSON.stringify(m.pids || []))}</td>
+      <td class="mono muted" style="max-width:300px;word-break:break-word">${esc(JSON.stringify(m.results || []))}</td>
+      <td>${esc(fmtDate(m.ended_at || m.created_at))}</td>
+    </tr>`).join('') : '<tr><td colspan="6" class="empty">Sin partidas registradas.</td></tr>';
+  }
+
+  async function loadAudit() {
+    const q = ($('auditSearch').value || '').trim();
+    const data = await api('/api/audit?limit=400' + (q ? '&q=' + encodeURIComponent(q) : ''));
+    const rows = data.entries || [];
+    $('auditBody').innerHTML = rows.length ? rows.map(e => `<tr>
+      <td>${esc(fmtDate(e.ts))}</td><td class="mono">${esc(e.actor)}</td><td><span class="tag">${esc(e.action)}</span></td>
+      <td class="mono">${esc(e.target)}</td><td>${esc(e.details)}</td>
+    </tr>`).join('') : '<tr><td colspan="5" class="empty">Sin entradas de auditoría.</td></tr>';
+  }
+
+  async function loadLogs() {
+    if (!logAuto && $('fullLogs').dataset.loaded === '1' && activeTab !== 'registros') return;
+    const q = $('logSearch').value.trim();
+    const data = await api('/api/logs?limit=400' + (q ? '&q=' + encodeURIComponent(q) : ''));
+    const lines = data.lines || [];
+    $('fullLogs').textContent = lines.join('\n') || 'Sin líneas.';
+    $('fullLogs').scrollTop = $('fullLogs').scrollHeight;
+    $('fullLogs').dataset.loaded = '1';
+    miniLogLines = lines.slice(-90);
+    renderMiniLogs();
+  }
+
+  async function loadConfig() {
+    const data = await api('/api/config');
+    const c = data.config || {};
+    $('cfgServerName').value = c.server_name || '';
+    $('cfgMotd').value = c.motd || '';
+    $('cfgMaxPlayers').value = c.max_players ?? 0;
+    $('cfgMaxRooms').value = c.max_rooms ?? 0;
+    $('cfgMaxDsBytes').value = c.max_datastore_object_bytes ?? 0;
+    $('cfgMaxDsObjects').value = c.max_datastore_objects ?? 0;
+    $('cfgMaxPerIp').value = c.max_connections_per_ip ?? 0;
+    $('cfgAllowRooms').checked = !!c.allow_new_rooms;
+    $('cfgRequireAccounts').checked = !!c.require_accounts;
+    $('cfgNewPassword').value = '';
+    $('cfgClearPassword').checked = false;
+    configLoaded = true;
+  }
+
+  async function refresh() {
+    if (busy) return;
+    busy = true;
+    try {
+      const [ov, pl, rm] = await Promise.all([api('/api/overview'), api('/api/players'), api('/api/rooms')]);
+      $('statusDot').className = 'dot ok';
+      $('statusText').textContent = 'En línea';
+      renderOverview(ov);
+      renderPlayers(pl.players || []);
+      renderRooms(rm.rooms || []);
+      if (activeTab === 'logs') await loadLogs();
+      else if (activeTab === 'datastore') await loadDatastore();
+      else if (activeTab === 'cuentas') await loadAccounts();
+      else if (activeTab === 'rankings') await loadRankings();
+      else if (activeTab === 'auditoria') await loadAudit();
+      else if (activeTab === 'config' && !configLoaded) await loadConfig();
+      if (activeTab === 'resumen' || activeTab === 'comunidad') {
+        const ld = await api('/api/logs?limit=120').catch(() => ({lines: []}));
+        miniLogLines = ld.lines || [];
+        renderMiniLogs();
+      }
+      await loadPublic();
+    } catch (e) {
+      if (e.unauthorized) {
+        $('statusDot').className = 'dot err'; $('statusText').textContent = 'Autenticación requerida';
+        showLogin(authPass ? 'Contraseña incorrecta.' : '');
+      } else {
+        $('statusDot').className = 'dot err';
+        $('statusText').textContent = 'Sin conexión';
+        console.error(e);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  function switchTab(tab) {
+    activeTab = tab;
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + tab));
+    if (tab === 'datastore') loadDatastore().catch(e => toast(e.message, true));
+    if (tab === 'cuentas') loadAccounts().catch(e => toast(e.message, true));
+    if (tab === 'rankings') loadRankings().catch(e => toast(e.message, true));
+    if (tab === 'auditoria') loadAudit().catch(e => toast(e.message, true));
+    if (tab === 'logs') loadLogs().catch(e => toast(e.message, true));
+    if (tab === 'config') loadConfig().catch(e => toast(e.message, true));
+    if (tab === 'comunidad') loadPublic();
+    if (tab === 'resumen') refresh();
+  }
+
+  async function post(path, body) {
+    return api(path, {method: 'POST', body: JSON.stringify(body || {})});
+  }
+
+  document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+  document.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.goto)));
+  $('btnGoLogs').addEventListener('click', () => switchTab('logs'));
+  $('btnRefresh').addEventListener('click', () => refresh());
+  $('btnLogsRefresh').addEventListener('click', () => loadLogs().catch(e => toast(e.message, true)));
+  $('logAuto').addEventListener('change', (e) => { logAuto = e.target.checked; });
+  $('logSearch').addEventListener('input', () => { clearTimeout(window._logT); window._logT = setTimeout(() => loadLogs().catch(() => {}), 250); });
+  $('btnAuditRefresh').addEventListener('click', () => loadAudit().catch(e => toast(e.message, true)));
+  $('auditSearch').addEventListener('input', () => { clearTimeout(window._auditT); window._auditT = setTimeout(() => loadAudit().catch(() => {}), 250); });
+
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    authPass = $('loginPassword').value;
+    sessionStorage.setItem('p4au_admin_pw', authPass);
+    try {
+      await api('/api/overview');
+      hideLogin(); configLoaded = false; await refresh();
+    } catch (err) {
+      authPass = ''; sessionStorage.removeItem('p4au_admin_pw');
+      showLogin(err.unauthorized ? 'Contraseña incorrecta.' : (err.message || 'Error de conexión'));
+    }
+  });
+  $('btnLogout').addEventListener('click', () => {
+    authPass = ''; sessionStorage.removeItem('p4au_admin_pw');
+    configLoaded = false; showLogin('');
+  });
+
+  document.addEventListener('click', async (e) => {
+    const t = e.target.closest('button');
+    if (!t) return;
+    try {
+      if (t.dataset.kick || t.dataset.ban || t.dataset.unban) {
+        const pid = t.dataset.kick || t.dataset.ban || t.dataset.unban;
+        const what = t.dataset.kick ? 'Expulsar' : (t.dataset.ban ? 'Banear' : 'Desbanear');
+        if (!confirm(`${what} al jugador ${pid}?`)) return;
+        const payload = {pid};
+        if (t.dataset.ban) {
+          payload.reason = prompt('Motivo del baneo (opcional):', '') || '';
+          const mins = prompt('Duración en minutos (vacío/0 = permanente):', '');
+          if (mins) payload.duration_minutes = Number(mins);
+        }
+        await post(t.dataset.kick ? '/api/kick' : (t.dataset.ban ? '/api/ban' : '/api/unban'), payload);
+        toast(`${what} aplicado a ${pid}`); await refresh();
+      } else if (t.dataset.accpass) {
+        const pid = t.dataset.accpass;
+        const pw = prompt(`Nueva clave para la cuenta PID ${pid}:`);
+        if (!pw) return;
+        await post('/api/accounts/password', {pid: Number(pid), password: pw});
+        toast('Clave actualizada'); await loadAccounts();
+      } else if (t.dataset.accdelete) {
+        const pid = t.dataset.accdelete;
+        if (!confirm(`Borrar la cuenta PID ${pid}? También se cerrará su sesión actual.`)) return;
+        await post('/api/accounts/delete', {pid: Number(pid)});
+        toast('Cuenta borrada'); await loadAccounts();
+      } else if (t.dataset.roomclose) {
+        const gid = t.dataset.roomclose;
+        if (!confirm(`Cerrar la sala #${gid}?`)) return;
+        await post('/api/rooms/close', {gid}); toast(`Sala #${gid} cerrada`); await refresh();
+      } else if (t.dataset.roomkick) {
+        const [gid, pid] = t.dataset.roomkick.split(':');
+        if (!confirm(`Expulsar a ${pid} de la sala #${gid}?`)) return;
+        await post('/api/rooms/kick', {gid, pid}); toast('Participante expulsado'); await refresh();
+      } else if (t.dataset.dsdelete) {
+        const id = t.dataset.dsdelete;
+        if (!confirm(`Borrar el objeto DataStore #${id}? Esta acción no se puede deshacer.`)) return;
+        await post('/api/datastore/delete', {id}); toast(`Objeto #${id} borrado`); await loadDatastore();
+      }
+    } catch (err) {
+      toast(err.message || 'Error', true);
+    }
+  });
+
+  $('configForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      server_name: $('cfgServerName').value.trim(),
+      motd: $('cfgMotd').value,
+      max_players: Number($('cfgMaxPlayers').value || 0),
+      max_rooms: Number($('cfgMaxRooms').value || 0),
+      max_datastore_object_bytes: Number($('cfgMaxDsBytes').value || 0),
+      max_datastore_objects: Number($('cfgMaxDsObjects').value || 0),
+      max_connections_per_ip: Number($('cfgMaxPerIp').value || 0),
+      allow_new_rooms: $('cfgAllowRooms').checked,
+      require_accounts: $('cfgRequireAccounts').checked,
+    };
+    if ($('cfgNewPassword').value) payload.new_password = $('cfgNewPassword').value;
+    if ($('cfgClearPassword').checked) payload.clear_password = true;
+    try {
+      await post('/api/config', payload);
+      toast('Configuración guardada');
+      $('cfgNewPassword').value = '';
+      $('cfgClearPassword').checked = false;
+      configLoaded = false;
+      await refresh();
+      await loadConfig();
+    } catch (err) { toast(err.message || 'Error al guardar', true); }
+  });
+  $('btnReloadConfig').addEventListener('click', () => { configLoaded = false; loadConfig().catch(e => toast(e.message, true)); });
+
+  $('accountForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await post('/api/accounts/create', {
+        username: $('accUsername').value.trim(),
+        password: $('accPassword').value,
+        nickname: $('accNickname').value.trim() || undefined,
+      });
+      $('accUsername').value = '';
+      $('accPassword').value = '';
+      $('accNickname').value = '';
+      toast('Cuenta creada');
+      await loadAccounts();
+      await refresh();
+    } catch (err) { toast(err.message || 'Error al crear la cuenta', true); }
+  });
+
+  refresh();
+  setInterval(() => {
+    if (activeTab === 'registros' && !logAuto) return;
+    refresh();
+  }, 3000);
+})();
+</script>
+</body>
+</html>

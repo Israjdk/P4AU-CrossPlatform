@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4AU · Estado del servidor</title>
+<style>
+  :root { --bg:#090d16; --panel:#111827; --border:#233044; --text:#e6edf7; --muted:#8fa1b8; --accent:#4fd1c5; --ok:#34d399; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:radial-gradient(circle at 20% -10%, #162238 0, var(--bg) 45%); color:var(--text); min-height:100vh;
+         font-family:Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:36px 20px 60px; }
+  header { display:flex; align-items:center; gap:14px; margin-bottom:22px; }
+  .badge { width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg,#ef4444,#f59e0b);
+           display:grid; place-items:center; font-weight:900; color:#111; }
+  h1 { margin:0; font-size:22px; }
+  .sub { color:var(--muted); font-size:13px; margin-top:3px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; margin-bottom:18px; }
+  .card, .panel { background:rgba(17,24,39,.82); border:1px solid var(--border); border-radius:14px; }
+  .card { padding:16px; }
+  .label { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.08em; font-weight:700; }
+  .value { font-size:28px; font-weight:800; margin-top:7px; }
+  .panel { padding:18px; margin-bottom:18px; }
+  .panel h2 { margin:0 0 12px; font-size:15px; }
+  .motd { white-space:pre-wrap; line-height:1.55; color:#dbe7f7; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--muted); margin-right:7px; }
+  .dot.ok { background:var(--ok); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:var(--muted); font-size:11px; text-transform:uppercase; padding:8px 10px; border-bottom:1px solid var(--border); }
+  td { padding:9px 10px; border-bottom:1px solid rgba(35,48,68,.55); }
+  code { color:var(--accent); }
+  .muted { color:var(--muted); }
+  footer { color:var(--muted); font-size:12px; line-height:1.6; margin-top:20px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="badge">P4</div>
+    <div>
+      <h1 id="name">P4AU · Servidor privado</h1>
+      <div class="sub"><span id="dot" class="dot"></span><span id="state">Conectando…</span> · <span id="version">—</span></div>
+    </div>
+  </header>
+  <div class="cards">
+    <div class="card"><div class="label">Jugadores online</div><div class="value" id="players">—</div></div>
+    <div class="card"><div class="label">Salas activas</div><div class="value" id="rooms">—</div></div>
+    <div class="card"><div class="label">Uptime</div><div class="value" id="uptime">—</div></div>
+  </div>
+  <div class="panel">
+    <h2>Anuncio de la comunidad</h2>
+    <div class="motd" id="motd">—</div>
+  </div>
+  <div class="panel">
+    <h2>Salas abiertas</h2>
+    <table>
+      <thead><tr><th>Sala</th><th>Jugadores</th><th>Modo</th></tr></thead>
+      <tbody id="roomBody"><tr><td colspan="3" class="muted">Sin salas abiertas</td></tr></tbody>
+    </table>
+  </div>
+  <div class="panel">
+    <h2>Conexión</h2>
+    <div id="connect" class="muted">—</div>
+  </div>
+  <footer>
+    Este es el estado público del servidor dedicado P4AU. Las salas listadas son solo las abiertas;
+    la administración está protegida en el panel privado.
+  </footer>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtTime = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    if (d) return `${d}d ${h}h ${m}m`;
+    if (h) return `${h}h ${m}m`;
+    if (m) return `${m}m ${sec}s`;
+    return `${sec}s`;
+  };
+  async function refresh() {
+    try {
+      const r = await fetch('/api/community', {cache:'no-store'});
+      const p = await r.json();
+      $('name').textContent = p.name || 'P4AU · Servidor privado';
+      $('version').textContent = p.version || '';
+      $('players').textContent = String(p.players_online ?? 0);
+      $('rooms').textContent = String(p.rooms_online ?? 0);
+      $('uptime').textContent = fmtTime(p.uptime_seconds);
+      $('motd').textContent = p.motd || 'Sin anuncio configurado.';
+      $('state').textContent = 'En línea';
+      $('dot').className = 'dot ok';
+      const rooms = p.public_rooms || [];
+      $('roomBody').innerHTML = rooms.length ? rooms.map(room => (
+        `<tr><td><strong>${esc(room.name)}</strong><div class="muted">${esc(room.description || '')}</div></td>` +
+        `<td>${esc(room.num_participants)} / ${esc(room.max_participants)}</td><td>${esc(room.game_mode)}</td></tr>`
+      )).join('') : '<tr><td colspan="3" class="muted">Sin salas abiertas</td></tr>';
+      const ip = p.public_address || 'servidor';
+      const port = p.nex_port || 8443;
+      const nncs = (p.nncs_ips || []).join(' / ');
+      $('connect').innerHTML = `Servidor NEX: <code>${esc(ip)}:${esc(port)}</code><br>` +
+        `NNCS para NX_NET_DNS: <code>${esc(nncs)}</code><br>` +
+        `Cuentas: <code>${p.accounts_enabled ? 'disponibles en el launcher' : 'no'}</code>` +
+        (p.require_accounts ? ' · <strong>obligatorias para jugar online</strong>' : '');
+    } catch (e) {
+      $('state').textContent = 'Sin conexión';
+      $('dot').className = 'dot';
+    }
+  }
+  refresh();
+  setInterval(refresh, 5000);
+})();
+</script>
+</body>
+</html>

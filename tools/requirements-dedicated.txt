@@ -1,0 +1,4 @@
+# Dependencies for tools/online_server.py + tools/p4au_dedicated_server.py when not using private/third_party.
+git+https://github.com/kinnay/NintendoClients.git
+anynet==1.1.0
+pycryptodome>=3.20

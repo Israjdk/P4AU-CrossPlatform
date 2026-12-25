@@ -1,0 +1,892 @@
+#!/usr/bin/env python3
+"""P4AU graphical launcher for Linux/PC — runs with plain python3 (no compilation needed).
+
+Uses the desktop's native file picker and dialogs (zenity / kdialog / yad, with a terminal fallback), asks for sudo
+only when system build dependencies have to be installed, and guides the user through:
+  * installing the game from only the ROM (.nsp/.xci) and prod.keys (title.keys = prod.keys by default)
+  * compiling / reinstalling the game
+  * playing with the private server settings and optional account
+  * testing the NEX/NNCS connection, opening the dedicated-server panel and editing server/user settings
+
+Config is saved in private/p4au/launcher.json (never stores the account password; only the server session token).
+"""
+from __future__ import annotations
+
+import getpass
+import json
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+DATA_ROOT = Path(os.environ.get("NX_DATA_ROOT") or (ROOT / "private" / "p4au"))
+CONFIG_PATH = DATA_ROOT / "launcher.json"
+LOG_PATH = DATA_ROOT / "launcher_install.log"
+SETUP_SCRIPT = ROOT / "tools" / "setup_linux.sh"
+PREPARE_SCRIPT = ROOT / "games" / "p4au" / "tools" / "prepare_pc.sh"
+BUILD_SCRIPT = ROOT / "games" / "p4au" / "tools" / "build_pc.sh"
+GAME_EXE = DATA_ROOT / "build" / "p4au"
+
+DEFAULT_CONFIG = {
+    "server": "127.0.0.1:8443",
+    "nncs1": "127.0.0.1:8443",
+    "nncs2": "127.0.0.2:8443",
+    "user_index": 0,
+    "account": {},
+    "last_motd": "",
+    "last_rom": "",
+    "last_keys": "",
+}
+
+
+def data_root():
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    return DATA_ROOT
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        if CONFIG_PATH.is_file():
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for key in DEFAULT_CONFIG:
+                    if key in data:
+                        cfg[key] = data[key]
+    except Exception:
+        pass
+    if not isinstance(cfg.get("account"), dict):
+        cfg["account"] = {}
+    return cfg
+
+
+def save_config(cfg):
+    try:
+        data_root()
+        tmp = CONFIG_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(CONFIG_PATH)
+    except Exception:
+        pass
+
+
+def read_users():
+    users = []
+    path = data_root() / "users.txt"
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.rstrip()
+            if " " in line:
+                nick = line.split(" ", 1)[1].strip()
+                if nick:
+                    users.append(nick)
+    except OSError:
+        pass
+    return users
+
+
+def selected_user(users, cfg):
+    if not users:
+        return 0, "Por defecto"
+    try:
+        idx = int(cfg.get("user_index", 0)) % len(users)
+    except (TypeError, ValueError):
+        idx = 0
+    return idx, users[idx]
+
+
+def has_display():
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _which(name):
+    return shutil.which(name)
+
+
+class UI:
+    """Thin wrapper around zenity/kdialog/yad with a terminal fallback."""
+
+    def __init__(self):
+        self.headless = not has_display()
+        desktop = (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower()
+        self.kind = None
+        if not self.headless:
+            if "kde" in desktop and _which("kdialog"):
+                self.kind = "kdialog"
+            elif _which("zenity"):
+                self.kind = "zenity"
+            elif _which("kdialog"):
+                self.kind = "kdialog"
+            elif _which("yad"):
+                self.kind = "yad"
+        self.zenity = _which("zenity") if not self.headless else None
+
+    def _run(self, args, timeout=180):
+        try:
+            r = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
+            return r.returncode, r.stdout.strip(), r.stderr.strip()
+        except Exception as e:
+            return 1, "", str(e)
+
+    def _msg(self, kind, title, text):
+        text = str(text)
+        if self.kind == "zenity":
+            flag = {"info": "--info", "warn": "--warning", "error": "--error"}.get(kind, "--info")
+            self._run(["zenity", flag, f"--title={title}", f"--text={text}", "--width=560"])
+        elif self.kind == "kdialog":
+            flag = {"info": "--msgbox", "warn": "--sorry", "error": "--error"}.get(kind, "--msgbox")
+            self._run(["kdialog", "--title", title, flag, text])
+        elif self.kind == "yad":
+            flag = {"info": "--info", "warn": "--warning", "error": "--error"}.get(kind, "--info")
+            self._run(["yad", flag, f"--title={title}", f"--text={text}", "--width=560"])
+        else:
+            prefix = {"info": "", "warn": "AVISO: ", "error": "ERROR: "}.get(kind, "")
+            print(f"\n[{title}] {prefix}{text}\n", flush=True)
+
+    def info(self, title, text):
+        self._msg("info", title, text)
+
+    def warn(self, title, text):
+        self._msg("warn", title, text)
+
+    def error(self, title, text):
+        self._msg("error", title, text)
+
+    def question(self, title, text):
+        if self.kind == "zenity":
+            code, _, _ = self._run(["zenity", "--question", f"--title={title}", f"--text={text}", "--width=560"])
+            return code == 0
+        if self.kind == "kdialog":
+            code, _, _ = self._run(["kdialog", "--title", title, "--yesno", text])
+            return code == 0
+        if self.kind == "yad":
+            code, _, _ = self._run(["yad", "--question", f"--title={title}", f"--text={text}"])
+            return code == 0
+        ans = input(f"\n[{title}] {text} [s/N]: ").strip().lower()
+        return ans in ("s", "si", "sí", "y", "yes")
+
+    def entry(self, title, text, initial=""):
+        if self.kind == "zenity":
+            code, out, _ = self._run(["zenity", "--entry", f"--title={title}", f"--text={text}",
+                                      f"--entry-text={initial}", "--width=520"])
+            return out if code == 0 else None
+        if self.kind == "kdialog":
+            code, out, _ = self._run(["kdialog", "--title", title, "--inputbox", text, str(initial)])
+            return out if code == 0 else None
+        if self.kind == "yad":
+            code, out, _ = self._run(["yad", "--entry", f"--title={title}", f"--text={text}",
+                                      f"--entry-text={initial}", "--width=520"])
+            return out if code == 0 else None
+        try:
+            val = input(f"\n{text} [{initial}]: ").strip()
+            return val or initial
+        except EOFError:
+            return None
+
+    def password(self, title, text):
+        if self.kind == "zenity":
+            code, out, _ = self._run(["zenity", "--password", f"--title={title}", f"--text={text}"])
+            return out if code == 0 else None
+        if self.kind == "kdialog":
+            code, out, _ = self._run(["kdialog", "--title", title, "--password", text])
+            return out if code == 0 else None
+        if self.kind == "yad":
+            code, out, _ = self._run(["yad", "--entry", "--hide-text", f"--title={title}", f"--text={text}"])
+            return out if code == 0 else None
+        try:
+            return getpass.getpass(f"\n{text}: ")
+        except (EOFError, KeyboardInterrupt):
+            return None
+
+    def choose(self, title, text, options, width=680, height=430):
+        """options: list of (label, value); returns value or None if cancelled."""
+        if not options:
+            return None
+        if self.kind == "zenity":
+            cmd = ["zenity", "--list", "--radiolist", f"--title={title}", f"--text={text}",
+                   f"--width={width}", f"--height={height}", "--column=", "--column=Opción",
+                   "--hide-column=1", "--print-column=2"]
+            for i, (label, _value) in enumerate(options):
+                cmd += ["TRUE" if i == 0 else "FALSE", label]
+            code, out, _ = self._run(cmd)
+            if code != 0:
+                return None
+            for label, value in options:
+                if label == out:
+                    return value
+            return None
+        if self.kind == "kdialog":
+            cmd = ["kdialog", "--title", title, "--menu", text]
+            for label, value in options:
+                cmd += [str(value), label]
+            code, out, _ = self._run(cmd)
+            if code != 0:
+                return None
+            for label, value in options:
+                if str(value) == out:
+                    return value
+            return None
+        if self.kind == "yad":
+            cmd = ["yad", "--list", "--radiolist", f"--title={title}", f"--text={text}",
+                   f"--width={width}", f"--height={height}", "--column=", "--column=Opción",
+                   "--hide-column=1", "--print-column=2"]
+            for i, (label, _value) in enumerate(options):
+                cmd += ["TRUE" if i == 0 else "FALSE", label]
+            code, out, _ = self._run(cmd)
+            if code != 0:
+                return None
+            for label, value in options:
+                if label == out:
+                    return value
+            return None
+        print(f"\n=== {title} ===")
+        if text:
+            print(text)
+        for i, (label, _value) in enumerate(options, 1):
+            print(f"  {i}) {label}")
+        try:
+            raw = input("Elige una opción: ").strip()
+        except EOFError:
+            return None
+        if raw.isdigit() and 1 <= int(raw) <= len(options):
+            return options[int(raw) - 1][1]
+        for label, value in options:
+            if raw.lower() == label.lower():
+                return value
+        return None
+
+    def pick_file(self, title, filters, start_dir=None):
+        start = Path(start_dir).expanduser() if start_dir else Path.home() / "Downloads"
+        if not start.is_dir():
+            start = Path.home()
+        if self.kind == "zenity":
+            cmd = ["zenity", "--file-selection", f"--title={title}", f"--filename={start}/"]
+            for name, patterns in filters:
+                cmd.append(f"--file-filter={name} | {patterns}")
+        elif self.kind == "kdialog":
+            cmd = ["kdialog", "--title", title, "--getopenfilename", str(start)]
+            if filters:
+                cmd.append(f"{filters[0][1]}|{filters[0][0]}")
+        elif self.kind == "yad":
+            cmd = ["yad", "--file", f"--title={title}", f"--filename={start}/", "--mode=open"]
+            for name, patterns in filters:
+                cmd.append(f"--file-filter={name} | {patterns}")
+        else:
+            print(f"\n{title}")
+            try:
+                val = input(f"Ruta del archivo (Enter para cancelar): ").strip()
+            except EOFError:
+                return None
+            if not val:
+                return None
+            p = Path(val).expanduser()
+            return str(p) if p.is_file() else None
+        code, out, err = self._run(cmd, timeout=3600)
+        if code != 0:
+            return None
+        out = out.strip()
+        return out or None
+
+    def show_log(self):
+        if not LOG_PATH.is_file():
+            self.info("Registro", "Todavía no hay registro.")
+            return
+        if self.kind == "zenity":
+            self._run(["zenity", "--text-info", "--title=Registro de instalación",
+                       f"--filename={LOG_PATH}", "--width=920", "--height=620"])
+        elif self.kind == "kdialog":
+            self._run(["kdialog", "--title", "Registro de instalación", "--textbox", str(LOG_PATH)])
+        elif self.kind == "yad":
+            self._run(["yad", "--text-info", "--title=Registro de instalación", f"--filename={LOG_PATH}",
+                       "--width=920", "--height=620"])
+        else:
+            print(LOG_PATH.read_text(encoding="utf-8", errors="replace")[-8000:])
+
+
+def log_line(line):
+    try:
+        data_root()
+        with LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def run_capture(cmd, timeout=30):
+    try:
+        r = subprocess.run(cmd, cwd=str(ROOT), text=True, capture_output=True, timeout=timeout)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        return 1, str(e)
+
+
+def _ui_progress_command(ui, title, text):
+    if ui.zenity:
+        return [ui.zenity, "--progress", "--pulsate", "--auto-close", "--no-cancel",
+                f"--title={title}", f"--text={text}", "--width=620"]
+    return None
+
+
+def run_progress(ui, title, text, cmd, privileged=False, password=None):
+    """Run a build/setup command with a graphical progress window and a persistent log."""
+    log_line(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {title} ===")
+    log_line("$ " + " ".join(shlex.quote(str(c)) for c in cmd))
+    env = os.environ.copy()
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    stdin = subprocess.DEVNULL
+    actual = [str(c) for c in cmd]
+    if privileged:
+        if os.geteuid() == 0:
+            pass
+        elif password is not None:
+            actual = ["sudo", "-S", "-k", "-p", ""] + actual
+            stdin = subprocess.PIPE
+        elif subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            actual = ["sudo", "-n"] + actual
+        else:
+            actual = ["sudo"] + actual
+    progress = None
+    pcmd = _ui_progress_command(ui, title, text)
+    if pcmd:
+        try:
+            progress = subprocess.Popen(pcmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, text=True)
+        except Exception:
+            progress = None
+    try:
+        proc = subprocess.Popen(actual, cwd=str(ROOT), env=env, stdin=stdin, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+    except Exception as e:
+        log_line(f"ERROR: {e}")
+        if progress:
+            try:
+                progress.terminate()
+            except Exception:
+                pass
+        ui.error(title, f"No se pudo iniciar el proceso: {e}")
+        return 1
+    if privileged and password is not None and proc.stdin:
+        try:
+            proc.stdin.write(password + "\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+        except Exception:
+            pass
+    tail = []
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            log_line(line)
+            tail.append(line)
+            if len(tail) > 80:
+                tail = tail[-80:]
+            if progress and progress.poll() is None:
+                try:
+                    progress.stdin.write("# " + line[:140] + "\n")
+                    progress.stdin.flush()
+                except Exception:
+                    progress = None
+            elif not ui.headless:
+                pass
+            elif ui.headless:
+                print(line, flush=True)
+        rc = proc.wait()
+    except KeyboardInterrupt:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        rc = 130
+    if progress:
+        try:
+            progress.stdin.close()
+        except Exception:
+            pass
+        try:
+            progress.wait(timeout=1.0)
+        except Exception:
+            try:
+                progress.terminate()
+            except Exception:
+                pass
+    if rc != 0:
+        log_line(f"### exit code {rc}")
+        detail = "\n".join(tail[-8:])
+        ui.error(title, f"El proceso falló (código {rc}).\n\n{detail}\n\nRegistro: {LOG_PATH}")
+        if ui.question("Ver registro", "¿Quieres abrir el registro completo de la instalación?"):
+            ui.show_log()
+    return rc
+
+
+def split_host_port(addr, default_port=8443):
+    s = (addr or "").strip().rstrip("/")
+    if s.startswith("http://"):
+        s = s[7:]
+    if s.startswith("["):
+        host, _, rest = s[1:].partition("]")
+        port = int(rest[1:]) if rest.startswith(":") else default_port
+        return host, port
+    if s.count(":") == 1:
+        host, port_s = s.rsplit(":", 1)
+        try:
+            return host, int(port_s)
+        except ValueError:
+            return host, default_port
+    return s, default_port
+
+
+def http_json(server, method, path, payload=None, token="", timeout=5):
+    host, port = split_host_port(server)
+    url = f"http://{host}:{port}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            obj = json.loads(raw or "{}")
+        except Exception:
+            obj = {"ok": False, "error": raw or str(e)}
+        return e.code, obj
+    except Exception as e:
+        return 0, {"ok": False, "error": str(e)}
+
+
+def udp_probe(host, port=10025, timeout=0.7):
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)
+        if not infos:
+            return False
+        family, socktype, proto, _canon, addr = infos[0]
+        sock = socket.socket(family, socktype, proto)
+        sock.settimeout(timeout)
+        try:
+            probe = b"\x00\x00\x00\x65" + b"\x00" * 12
+            sock.sendto(probe, addr)
+            data, _ = sock.recvfrom(64)
+            return len(data) >= 16 and data[:4] == b"\x00\x00\x00\x65"
+        finally:
+            sock.close()
+    except OSError:
+        return False
+
+
+def dependency_status(ui):
+    sys_rc, sys_out = run_capture(["bash", str(SETUP_SCRIPT), "--check-system"])
+    priv_rc, priv_out = run_capture(["bash", str(SETUP_SCRIPT), "--check-private"])
+    return sys_rc == 0, sys_out.strip(), priv_rc == 0, priv_out.strip()
+
+
+def ensure_build_dependencies(ui):
+    sys_ok, sys_out, priv_ok, priv_out = dependency_status(ui)
+    if not sys_ok:
+        msg = ("Faltan dependencias del sistema para compilar P4AU:\n\n" + (sys_out or "(detalles no disponibles)") +
+               "\n\n¿Quieres instalarlas ahora?\nSe pedirá tu contraseña de administrador (sudo) para usar el "
+               "gestor de paquetes del sistema.")
+        if not ui.question("Instalar dependencias del sistema", msg):
+            ui.info("Instalación cancelada", "Sin las dependencias del sistema no se puede compilar el juego.")
+            return False
+        password = ui.password("Permisos de administrador",
+                               "Introduce tu contraseña de administrador (sudo) para instalar las dependencias del "
+                               "sistema (clang, cmake, ninja, SDL3, Vulkan, FFmpeg, zenity...).")
+        if password is None:
+            ui.info("Instalación cancelada", "No se solicitó la contraseña de administrador.")
+            return False
+        rc = run_progress(ui, "Instalando dependencias del sistema",
+                          "Instalando paquetes del sistema con sudo...",
+                          ["bash", str(SETUP_SCRIPT), "--system-only"], privileged=True, password=password)
+        if rc != 0:
+            ui.error("Dependencias", "No se pudieron instalar las dependencias del sistema. "
+                                     "Comprueba tu conexión, la contraseña de sudo y el registro.")
+            return False
+    if not priv_ok:
+        rc = run_progress(ui, "Descargando herramientas de compilación",
+                          "Preparando Python venv, Vulkan-Headers, libopus, .NET SDK y traductor de shaders...\n"
+                          "La primera vez puede tardar varios minutos.",
+                          ["bash", str(SETUP_SCRIPT)])
+        if rc != 0:
+            ui.error("Herramientas", "No se pudieron preparar las herramientas de compilación. "
+                                     "Revisa tu conexión a Internet y el registro.")
+            return False
+    return True
+
+
+def install_system_dependencies(ui):
+    password = ui.password("Permisos de administrador",
+                           "Introduce tu contraseña de administrador (sudo) para instalar las dependencias del "
+                           "sistema necesarias para compilar P4AU (clang, cmake, ninja, SDL3, Vulkan, FFmpeg, "
+                           "zenity...).")
+    if password is None:
+        ui.info("Dependencias del sistema", "Instalación cancelada.")
+        return False
+    rc = run_progress(ui, "Instalando dependencias del sistema",
+                      "Instalando paquetes del sistema con sudo...",
+                      ["bash", str(SETUP_SCRIPT), "--system-only"], privileged=True, password=password)
+    if rc != 0:
+        ui.error("Dependencias del sistema", "No se pudieron instalar las dependencias del sistema. "
+                                             "Comprueba tu conexión, la contraseña de sudo y el registro.")
+        return False
+    ui.info("Dependencias del sistema", "Dependencias del sistema instaladas correctamente.")
+    return True
+
+
+def install_game(ui, cfg):
+    start_dir = None
+    last_rom = str(cfg.get("last_rom") or "")
+    if last_rom:
+        start_dir = str(Path(last_rom).parent)
+    rom = ui.pick_file(
+        "1/2 · Selecciona la ROM de Persona 4 Arena Ultimax (.nsp o .xci)",
+        [("ROM de Switch (*.nsp, *.xci)", "*.nsp *.xci"), ("Todos los archivos", "*")],
+        start_dir,
+    )
+    if not rom:
+        return False
+    if not Path(rom).is_file():
+        ui.error("ROM", f"No encuentro el archivo:\n{rom}")
+        return False
+    keys_start = str(Path(cfg.get("last_keys")).parent) if cfg.get("last_keys") else start_dir
+    keys = ui.pick_file(
+        "2/2 · Selecciona tu archivo prod.keys",
+        [("Archivos de claves (*.keys, prod.keys, title.keys)", "*.keys prod.keys title.keys"),
+         ("Todos los archivos", "*")],
+        keys_start,
+    )
+    if not keys:
+        return False
+    if not Path(keys).is_file():
+        ui.error("prod.keys", f"No encuentro el archivo:\n{keys}")
+        return False
+    cfg["last_rom"] = rom
+    cfg["last_keys"] = keys
+    save_config(cfg)
+    if not ensure_build_dependencies(ui):
+        return False
+    ui.info("Preparando el juego",
+            "Se va a importar la ROM, recompilar el juego y traducir los shaders.\n"
+            "Esto usa bastante CPU, disco (~15 GB) y puede tardar varios minutos.\n"
+            "La ventana de progreso mostrará el avance.")
+    rc = run_progress(ui, "Importando y preparando P4AU",
+                      "Paso 1/2: importando la ROM y traduciendo shaders (puede tardar varios minutos)...",
+                      ["bash", str(PREPARE_SCRIPT), keys, keys, rom])
+    if rc != 0:
+        return False
+    rc = run_progress(ui, "Compilando P4AU",
+                      "Paso 2/2: compilando el juego...",
+                      ["bash", str(BUILD_SCRIPT)])
+    if rc != 0:
+        return False
+    if not GAME_EXE.is_file():
+        ui.error("Compilación", f"La compilación terminó pero no encuentro {GAME_EXE}.")
+        return False
+    ui.info("P4AU instalado", "P4AU está listo. Ya puedes pulsar JUGAR.")
+    return True
+
+
+def compile_game(ui, cfg):
+    if not (DATA_ROOT / "gen" / "main").exists():
+        if ui.question("Compilar P4AU", "Todavía no está preparado el juego. ¿Quieres instalarlo ahora desde tu ROM "
+                                        "y prod.keys?"):
+            return install_game(ui, cfg)
+        return False
+    if not ensure_build_dependencies(ui):
+        return False
+    rc = run_progress(ui, "Compilando P4AU", "Compilando P4AU...",
+                      ["bash", str(BUILD_SCRIPT)])
+    if rc == 0 and GAME_EXE.is_file():
+        ui.info("Compilación", "Compilación terminada. Ya puedes jugar.")
+        return True
+    return False
+
+
+def play_game(ui, cfg):
+    if not GAME_EXE.is_file():
+        if ui.question("Jugar a P4AU", "El juego todavía no está instalado. ¿Quieres instalarlo ahora?\n"
+                                        "Solo necesitas la ROM del juego y tu archivo prod.keys."):
+            if not install_game(ui, cfg):
+                return
+        else:
+            return
+    if not GAME_EXE.is_file():
+        return
+    users = read_users()
+    idx, nick = selected_user(users, cfg)
+    env = os.environ.copy()
+    env.update({
+        "NX_DATA_ROOT": str(DATA_ROOT),
+        "NX_USER": str(idx + 1),
+        "NX_MEM_LIMIT_GB": "10",
+        "NX_GPU": "discrete",
+        "NX_FPS_CAP": "60",
+        "NX_SHOW_FPS": "1",
+        "NX_HANDHELD": "1",
+        "NX_LOG": str(DATA_ROOT / "nx.log"),
+    })
+    server = cfg.get("server") or "127.0.0.1:8443"
+    nncs1 = cfg.get("nncs1") or "127.0.0.1:8443"
+    nncs2 = cfg.get("nncs2") or "127.0.0.2:8443"
+    env["NX_NET_DNS"] = (f"nncs1-%.n.n.srv.nintendo.net={nncs1},"
+                         f"nncs2-%.n.n.srv.nintendo.net={nncs2},*={server}")
+    acct = cfg.get("account") or {}
+    if acct.get("pid"):
+        env["NX_NEX_PID"] = str(acct["pid"])
+        if acct.get("token"):
+            env["NX_NEX_TOKEN"] = str(acct["token"])
+    else:
+        env.pop("NX_NEX_PID", None)
+        env.pop("NX_NEX_TOKEN", None)
+    log_line(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} launch game user={nick} server={server} ===")
+    try:
+        os.execvpe(str(GAME_EXE), [str(GAME_EXE)], env)
+    except OSError as e:
+        ui.error("Jugar", f"No se pudo lanzar el juego:\n{e}")
+
+
+def configure_server(ui, cfg):
+    server = ui.entry("Servidor NEX", "Dirección del servidor NEX (ip:puerto):", cfg.get("server", "127.0.0.1:8443"))
+    if server is None:
+        return
+    nncs1 = ui.entry("NNCS 1", "Dirección NNCS 1 (ip:puerto) para el NAT check:", cfg.get("nncs1", "127.0.0.1:8443"))
+    if nncs1 is None:
+        return
+    nncs2 = ui.entry("NNCS 2", "Dirección NNCS 2 (ip:puerto) para el NAT check:", cfg.get("nncs2", "127.0.0.2:8443"))
+    if nncs2 is None:
+        return
+    server, nncs1, nncs2 = server.strip(), nncs1.strip(), nncs2.strip()
+    if not server or not nncs1 or not nncs2:
+        ui.error("Configuración", "Los tres campos son obligatorios.")
+        return
+    cfg["server"], cfg["nncs1"], cfg["nncs2"] = server, nncs1, nncs2
+    save_config(cfg)
+    ui.info("Configuración guardada", f"Servidor NEX: {server}\nNNCS 1: {nncs1}\nNNCS 2: {nncs2}")
+
+
+def choose_user(ui, cfg):
+    users = read_users()
+    if not users:
+        ui.info("Usuario", "No hay usuarios en private/p4au/users.txt; se usará el usuario por defecto.")
+        return
+    options = [(f"{i + 1}. {name}", i) for i, name in enumerate(users)]
+    value = ui.choose("Elegir usuario", "Cada jugador en red debe usar un usuario distinto:", options,
+                      width=460, height=360)
+    if value is not None:
+        cfg["user_index"] = int(value)
+        save_config(cfg)
+        ui.info("Usuario", f"Usuario seleccionado: {users[int(value)]}")
+
+
+def account_show_status(ui, cfg):
+    acct = cfg.get("account") or {}
+    if not acct.get("pid"):
+        ui.info("Cuenta del servidor", "No hay ninguna cuenta iniciada.\nPuedes jugar sin cuenta, o iniciar sesión/crear "
+                                      "una cuenta para tener un PID estable y rankings.")
+        return
+    text = f"Usuario: {acct.get('username', '')}\nNickname: {acct.get('nickname', '')}\nPID: {acct['pid']}"
+    token = acct.get("token", "")
+    if token:
+        status, obj = http_json(cfg.get("server", "127.0.0.1:8443"), "GET", "/api/account/me", token=token)
+        if status == 200 and obj.get("ok"):
+            text += "\nSesión: válida en el servidor"
+        elif status == 401:
+            text += "\nSesión: token caducado (vuelve a iniciar sesión)"
+        else:
+            text += f"\nSesión: no se pudo comprobar ({obj.get('error', status)})"
+    ui.info("Cuenta del servidor", text)
+
+
+def account_action(ui, cfg, register=False):
+    server = cfg.get("server", "127.0.0.1:8443")
+    username = ui.entry("Cuenta del servidor", "Usuario de la cuenta:", "")
+    if not username:
+        return
+    password = ui.password("Cuenta del servidor", "Contraseña de la cuenta:")
+    if password is None:
+        return
+    nickname = ""
+    if register:
+        users = read_users()
+        default_nick = users[0] if users else username
+        nickname = ui.entry("Crear cuenta", "Nickname visible (opcional):", default_nick)
+        if nickname is None:
+            return
+    payload = {"username": username, "password": password}
+    if register:
+        payload["nickname"] = nickname or username
+    status, obj = http_json(server, "POST", "/api/account/register" if register else "/api/account/login", payload)
+    if status == 200 and obj.get("ok"):
+        cfg["account"] = {
+            "pid": str(obj.get("pid", "")),
+            "token": str(obj.get("token", "")),
+            "nickname": str(obj.get("nickname") or nickname or username),
+            "username": str(obj.get("username") or username),
+        }
+        save_config(cfg)
+        ui.info("Cuenta del servidor",
+                ("Cuenta creada e iniciada.\n" if register else "Sesión iniciada.\n") +
+                f"Nickname: {cfg['account']['nickname']}\nPID: {cfg['account']['pid']}")
+    else:
+        ui.error("Cuenta del servidor", f"No se pudo completar la operación:\n{obj.get('error', f'HTTP {status}')}")
+
+
+def account_logout(ui, cfg):
+    acct = cfg.get("account") or {}
+    if not acct:
+        ui.info("Cuenta del servidor", "No hay cuenta iniciada.")
+        return
+    if acct.get("token"):
+        http_json(cfg.get("server", "127.0.0.1:8443"), "POST", "/api/account/logout", {}, token=acct["token"])
+    cfg["account"] = {}
+    save_config(cfg)
+    ui.info("Cuenta del servidor", "Sesión cerrada y cuenta olvidada en este launcher.")
+
+
+def account_menu(ui, cfg):
+    while True:
+        status = "sin iniciar"
+        acct = cfg.get("account") or {}
+        if acct.get("pid"):
+            status = f"{acct.get('nickname') or acct.get('username')} (PID {acct['pid']})"
+        choice = ui.choose("Cuenta del servidor", f"Estado actual: {status}\n(opcional para jugar online)",
+                           [("Iniciar sesión", "login"), ("Crear cuenta", "register"),
+                            ("Ver estado / comprobar sesión", "status"),
+                            ("Cerrar sesión / olvidar cuenta", "logout"), ("Volver", "back")],
+                           width=480, height=340)
+        if choice in (None, "back"):
+            return
+        if choice == "login":
+            account_action(ui, cfg, register=False)
+        elif choice == "register":
+            account_action(ui, cfg, register=True)
+        elif choice == "status":
+            account_show_status(ui, cfg)
+        elif choice == "logout":
+            account_logout(ui, cfg)
+
+
+def probe_connection(ui, cfg):
+    server = cfg.get("server", "127.0.0.1:8443")
+    host, port = split_host_port(server)
+    status, obj = http_json(server, "GET", "/api/community", timeout=4)
+    nex_ok = status == 200 and obj.get("ok")
+    if nex_ok:
+        cfg["last_motd"] = str(obj.get("motd", "") or "")
+        save_config(cfg)
+    h1, _ = split_host_port(cfg.get("nncs1", "127.0.0.1:8443"))
+    h2, _ = split_host_port(cfg.get("nncs2", "127.0.0.2:8443"))
+    n1_ok = udp_probe(h1, 10025)
+    n2_ok = udp_probe(h2, 10025)
+    distinct = bool(h1) and h1 != h2
+    lines = [
+        f"Servidor NEX ({server}): {'OK' if nex_ok else 'FALLA'}",
+    ]
+    if nex_ok:
+        lines.append(f"  Nombre: {obj.get('name', obj.get('server_name', '?'))}")
+        lines.append(f"  MOTD: {obj.get('motd', '')}")
+        lines.append(f"  Jugadores online: {obj.get('players_online', '?')} · Salas: {obj.get('rooms_online', '?')}")
+    else:
+        lines.append(f"  Detalle: {obj.get('error', f'HTTP {status}')}")
+    lines += [
+        f"NNCS 1 ({h1}:10025 UDP): {'OK' if n1_ok else 'FALLA'}",
+        f"NNCS 2 ({h2}:10025 UDP): {'OK' if n2_ok else 'FALLA'}",
+    ]
+    if not distinct:
+        lines.append("AVISO: NNCS 1 y NNCS 2 deben ser dos IPs distintas para el NAT check.")
+    ok = nex_ok and n1_ok and n2_ok and distinct
+    if ok:
+        ui.info("Prueba de conexión", "\n".join(lines) + "\n\nTodo listo para jugar online.")
+    else:
+        ui.warn("Prueba de conexión", "\n".join(lines) +
+                "\n\nSi el servidor no responde, comprueba la dirección y que el servidor dedicado esté iniciado.")
+    return ok
+
+
+def open_panel():
+    webbrowser.open("http://127.0.0.1:8081/")
+
+
+def main_menu(ui, cfg):
+    while True:
+        users = read_users()
+        _idx, nick = selected_user(users, cfg)
+        acct = cfg.get("account") or {}
+        acct_text = (f"{acct.get('nickname') or acct.get('username')} (PID {acct.get('pid')})"
+                     if acct.get("pid") else "sin iniciar (opcional)")
+        state = "instalado" if GAME_EXE.is_file() else "no instalado (pulsa Instalar juego)"
+        text = (f"Servidor NEX: {cfg.get('server')}\n"
+                f"NNCS: {cfg.get('nncs1')}  /  {cfg.get('nncs2')}\n"
+                f"Usuario: {nick}   ·   Cuenta: {acct_text}\n"
+                f"Juego: {state}")
+        motd = str(cfg.get("last_motd") or "").strip()
+        if motd:
+            text += f"\nMOTD: {motd[:180]}"
+        options = [
+            ("Jugar", "play"),
+            ("Instalar juego (ROM + prod.keys) / Reinstalar", "install"),
+            ("Compilar de nuevo", "build"),
+            ("Instalar dependencias de compilación (sudo)", "deps"),
+            ("Configurar servidor", "server"),
+            ("Elegir usuario", "user"),
+            ("Cuenta del servidor (opcional)", "account"),
+            ("Probar conexión", "probe"),
+            ("Abrir panel web del servidor", "panel"),
+            ("Salir", "quit"),
+        ]
+        choice = ui.choose("P4AU - Launcher", text, options, width=760, height=600)
+        if choice in (None, "quit"):
+            return
+        if choice == "play":
+            play_game(ui, cfg)
+            return
+        if choice == "install":
+            install_game(ui, cfg)
+        elif choice == "build":
+            compile_game(ui, cfg)
+        elif choice == "deps":
+            install_system_dependencies(ui)
+        elif choice == "server":
+            configure_server(ui, cfg)
+        elif choice == "user":
+            choose_user(ui, cfg)
+        elif choice == "account":
+            account_menu(ui, cfg)
+        elif choice == "probe":
+            probe_connection(ui, cfg)
+        elif choice == "panel":
+            open_panel()
+
+
+def main():
+    data_root()
+    ui = UI()
+    cfg = load_config()
+    if "--check" in sys.argv:
+        sys_ok, sys_out, priv_ok, priv_out = dependency_status(ui)
+        print("system:", "ok" if sys_ok else sys_out)
+        print("private:", "ok" if priv_ok else priv_out)
+        return 0 if (sys_ok and priv_ok) else 1
+    try:
+        main_menu(ui, cfg)
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

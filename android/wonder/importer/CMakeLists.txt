@@ -10,5 +10,8 @@ add_executable(nximport nximport_cli.cpp)
 target_link_libraries(nximport nxi)
 add_executable(nximport_test nximport_test.cpp)
 target_link_libraries(nximport_test nxi)
+# exefs-only dump (the inputs of `python -m recomp`) without a full import.
+add_executable(nxexefs nxexefs_cli.cpp)
+target_link_libraries(nxexefs nxi)
 enable_testing()
 add_test(NAME nximport_test COMMAND nximport_test)
