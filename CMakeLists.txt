@@ -4,21 +4,15 @@ project(SwitchGamesRecomp C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# The game this build is for: games/<NX_GAME>/ holds what only that game needs (game.cpp: nx/game.h), the shared
-# runtime is the rest. One build directory per game.
-set(NX_GAME "hades" CACHE STRING "Game to build (a folder under games/)")
+# P4AU target: games/p4au/ holds the game-specific code (game.cpp: nx/game.h); the shared runtime is the rest.
+set(NX_GAME "p4au" CACHE STRING "Game to build (a folder under games/)")
 set(NX_GAME_DIR "${CMAKE_SOURCE_DIR}/games/${NX_GAME}")
 if(NOT EXISTS "${NX_GAME_DIR}/game.cpp")
     message(FATAL_ERROR "games/${NX_GAME}/game.cpp not found")
 endif()
 
 # Generated code of the game (python -m recomp <nso> <gen dir>/<module> --name <module> --base ...). Never committed.
-# Hades keeps the layout from before there were other games (private/gen); the others use private/<game>/gen.
-if(NX_GAME STREQUAL "hades")
-    set(NX_GEN_DEFAULT "${CMAKE_SOURCE_DIR}/private/gen")
-else()
-    set(NX_GEN_DEFAULT "${CMAKE_SOURCE_DIR}/private/${NX_GAME}/gen")
-endif()
+set(NX_GEN_DEFAULT "${CMAKE_SOURCE_DIR}/private/${NX_GAME}/gen")
 set(NX_GEN_DIR "${NX_GEN_DEFAULT}" CACHE PATH "Recompiled module sources")
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -32,7 +26,7 @@ if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
-# Unit tests of runtime pieces that build without the game (docs/nvn/WINDOWS-PLAN.md, "Test plan"): ctest.
+# Standalone unit tests of runtime pieces that build without the game: ctest.
 option(NX_TESTS "Build the standalone unit tests" OFF)
 # The public build: no log file and no file-triggered diagnostics (runtime/src/platform.h kDiagnostics).
 option(NX_RELEASE "Public build: no nx.log file, no file-triggered diagnostics" OFF)
@@ -82,18 +76,6 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(keymap_test tests/keymap_test.cpp runtime/src/keymap.cpp)
     target_include_directories(keymap_test PRIVATE runtime/src)
     add_test(NAME keymap COMMAND keymap_test)
-    add_executable(shader_cache_test tests/shader_cache_test.cpp runtime/src/nvn/nvn_shaders.cpp
-                   runtime/src/nvn/nvn_spirv_reflect.cpp)
-    target_compile_definitions(shader_cache_test PRIVATE NX_SHADERS_STANDALONE)
-    target_include_directories(shader_cache_test PRIVATE runtime/src/nvn)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/private/wonder/spirv")  # the game's own shaders: never in the repository
-        add_test(NAME shader_cache COMMAND shader_cache_test "${CMAKE_SOURCE_DIR}/private/wonder")
-    endif()
-    if(WIN32)
-        add_executable(memguard_test tests/memguard_test.cpp)
-        target_link_libraries(memguard_test PRIVATE psapi)
-        add_test(NAME memguard COMMAND memguard_test)
-    endif()
 endif()
 
 # Without the generated code (a checkout with no game data) only the tests above are built.
@@ -231,11 +213,10 @@ set(NX_RUNTIME_SOURCES
 file(GLOB NX_GAME_SOURCES CONFIGURE_DEPENDS "${NX_GAME_DIR}/*.cpp")
 list(APPEND NX_RUNTIME_SOURCES ${NX_GAME_SOURCES})
 # The game read in place from the player's NSP/XCI (runtime/src/game_image.cpp): the importer's NCA/RomFS reader.
-set(NX_IMPORTER_DIR "${CMAKE_SOURCE_DIR}/android/wonder/importer")
+set(NX_IMPORTER_DIR "${CMAKE_SOURCE_DIR}/android/importer")
 list(APPEND NX_RUNTIME_SOURCES runtime/src/game_image.cpp "${NX_IMPORTER_DIR}/nximport.cpp" "${NX_IMPORTER_DIR}/nxcrypto.cpp")
-if(WIN32)  # its POSIX calls, on Windows (only these two files see the shim)
+if(WIN32)
     set_source_files_properties("${NX_IMPORTER_DIR}/nximport.cpp" "${NX_IMPORTER_DIR}/nxcrypto.cpp" PROPERTIES
-        INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/games/p5r/tools/win_compat"
         COMPILE_DEFINITIONS "_CRT_NONSTDC_NO_WARNINGS")
 endif()
 if(NX_NCE)
@@ -266,7 +247,7 @@ if(ANDROID)
         target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden -fno-semantic-interposition -march=armv8-a+crc+crypto)
         # Custom GPU drivers (Turnip): libadrenotools opens a driver .so the user imported, in place of the system Vulkan
         # driver (platform_android.cpp). Its hook libraries (libhook_impl.so and the three *_hook.so) are packed in the
-        # APK next to lib<game>.so (android/build_apk.ps1) and found through the app's nativeLibraryDir.
+        # APK next to lib<game>.so (android/build_apk.sh) and found through the app's nativeLibraryDir.
         set(BUILD_SHARED_LIBS OFF)
         set(CMAKE_POSITION_INDEPENDENT_CODE ON)
         add_subdirectory(third_party/libadrenotools adrenotools EXCLUDE_FROM_ALL)

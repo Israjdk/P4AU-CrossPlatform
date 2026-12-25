@@ -15,3 +15,7 @@ __pycache__/
 # Local tooling state and run logs.
 nx.log
 *.log
+.operator/
+.swarm/
+/build/
+/nvn_shaders.s

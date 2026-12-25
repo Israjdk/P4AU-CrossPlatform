@@ -426,6 +426,7 @@ function goto(view){
 }
 $$('.nav button').forEach(b => b.onclick = () => goto(b.dataset.view));
 $$('[data-goto]').forEach(b => b.onclick = () => goto(b.dataset.goto));
+if (location.hash && document.getElementById('view-' + location.hash.slice(1))) goto(location.hash.slice(1));
 
 async function doProbe(button, target){
   if (busy) return;

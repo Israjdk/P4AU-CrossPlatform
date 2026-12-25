@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Prepare P4AU's PC data from the player's own dump (Linux/macOS; the same steps as PROGRESO.md's commands on
-# Windows): import the NSP/XCI with the keys, recompile main/sdk to C++, extract and translate the BNSH shaders
-# to SPIR-V. Everything lands in private/p4au (gitignored; never share it or any build made from it).
+# Prepare P4AU's PC data from the player's own dump: import the NSP/XCI with the keys, recompile main/sdk to C++,
+# extract and translate the BNSH shaders to SPIR-V. Everything lands in private/p4au (gitignored; never share it or
+# any build made from it).
 #
 # Usage: games/p4au/tools/prepare_pc.sh <prod.keys> <title.keys> <game.nsp|.xci> [--skip-import]
 #   --skip-import   reuse the existing private/p4au (only recomp/shaders)
-# Needs: the host importer built (cmake -S android/wonder/importer -B private/build/importer && ninja -C ...),
+# Needs: the host importer built (cmake -S android/importer -B private/build/importer && ninja -C ...),
 #   the Python venv, .NET SDK 10, Vulkan-Headers/libopus and the Ryubing checkout in private/third_party
 #   (bash tools/setup_linux.sh downloads all of them), FFmpeg dev libs for the later build, and `patch`.
 set -euo pipefail
@@ -18,7 +18,7 @@ title=010075A016A3A000   # P4AU US 1.0.0 (v0)
 
 if [ "$skipImport" = 0 ]; then
     if [ ! -x private/build/importer/nximport ]; then
-        cmake -S android/wonder/importer -B private/build/importer -G Ninja
+        cmake -S android/importer -B private/build/importer -G Ninja
         ninja -C private/build/importer
     fi
     echo "== import (~2.5 min for the NSP, 9,061 files, ~15.5 GB)"

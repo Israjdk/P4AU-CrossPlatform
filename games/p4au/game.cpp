@@ -1,7 +1,7 @@
 // Persona 4 Arena Ultimax (010075A016A3A000, 1.0.0 USA): what the shared runtime needs to know about the game, and
 // what only P4AU needs. Arc System Works' engine on nn::gfx over NVN (SDK 12.3.3); one BNSH per shader stage in
 // romfs data/shader (games/p4au/tools/bnsh_shaders.py); films are data/movie*/*.mp4 through nn::movie (subsdk0).
-// Notes: games/p4au/PROGRESO.md.
+// Notes: README.md.
 #include <array>
 #include <cstdio>
 #include <cstdlib>

@@ -39,9 +39,10 @@ El launcher de terminal equivalente es `games/p4au/tools/launcher.sh`; admite la
 
 Requisitos de red para que el online funcione fuera de localhost:
 
-- **Dos IPs públicas distintas para NNCS** (`nncs_ips`): el NAT check del juego exige dos servidores NNCS
-  diferentes. En local se usan `127.0.0.1` y `127.0.0.2`; en un VPS se asignan dos IPs públicas a la máquina
-  (o se usan dos hosts si se adapta el despliegue).
+- **NNCS (`nncs_ips`)**: el NAT check del juego espera dos direcciones NNCS. En local se usan `127.0.0.1` y
+  `127.0.0.2`. En un VPS con dos IPs públicas se asignan ambas; con **una sola IPv4 pública** (por ejemplo
+  Hostinger KVM 1) se repite la misma IP en `nncs_ips` y se pone `"udp_bind_address": "0.0.0.0"` (el servidor
+  acepta la configuración; hay que validarla en WAN con dos clientes en redes distintas).
 - `public_address`: IP pública que se anuncia en las `StationURL` del servidor NEX.
 - Firewall:
 
@@ -205,7 +206,11 @@ Las claves de red/archivos (`public_address`, `nex_port`, `nncs_ips`, `udp_dummy
 Notas:
 
 - `public_address` es la IP anunciada en las `StationURL`; en un VPS será su IP pública.
-- `nncs_ips` deben ser **dos IPs distintas** accesibles por los clientes.
+- `nncs_ips` acepta dos IPs distintas (recomendado). Con una sola IPv4 pública se puede repetir la IP en ambos
+  valores siempre que `udp_bind_address` sea `"0.0.0.0"`; el modo de una IP está pensado para VPS de un solo IPv4
+  y debe probarse entre dos redes reales.
+- `udp_bind_address` vacío significa escuchar en cada IP de `nncs_ips`; `"0.0.0.0"` escucha en todas las
+  interfaces y habilita el modo de una sola IP.
 - `require_accounts` exige que el PID del juego corresponda a una cuenta SQLite registrada.
 - `banned_pids` en config se mantiene por compatibilidad y se sincroniza con la tabla `bans`; los baneos nuevos
   llevan motivo/expiración en SQLite.
@@ -256,7 +261,8 @@ Separando dos cosas:
 - **Cobertura RMC**: Ranking2/Referee/DataStore/Matchmake básicos están implementados; modos ranked, torneos,
   amigos completos u otras llamadas que el juego haga según su versión pueden quedar como RMC sin manejar
   (visibles en el panel/métricas).
-- Las IPs NNCS de ejemplo son loopback; para WAN hay que configurar dos IPs públicas reales y probar entre redes.
+- Las IPs NNCS de ejemplo son loopback; para WAN hay que configurar la IP pública real (dos IPs o una repetida
+  con `udp_bind_address: "0.0.0.0"`) y probar entre dos redes distintas.
 - `private/` (datos derivados del dump, saves de prueba, DataStore) no debe publicarse.
 
 ## Pruebas

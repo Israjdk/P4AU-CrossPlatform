@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One P4AU run on the PC (Linux), the same as run_pc.ps1 on Windows:
+# One P4AU run on the PC (Linux):
 #   games/p4au/tools/run_pc.sh <name> [seconds=60] [--headless] [--docked] [--dump-every N]
 #       [--env "K=V;K=V"] [--keys "30:A:0.3;40:DOWN:0.3"] [--frame-keys "600:A,900:Right:4"]
 #       [--exe private/p4au/build/p4au]

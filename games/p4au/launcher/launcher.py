@@ -862,9 +862,13 @@ def dashboard_state(cfg):
     idx, nick = selected_user(users, cfg)
     acct = cfg.get("account") or {}
     has_account = bool(acct.get("pid"))
+    try:
+        exe_display = str(GAME_EXE.relative_to(ROOT))
+    except ValueError:
+        exe_display = str(GAME_EXE)
     return {
         "installed": GAME_EXE.is_file(),
-        "game_exe": str(GAME_EXE),
+        "game_exe": exe_display,
         "prepared": (DATA_ROOT / "gen" / "main").exists(),
         "server": cfg.get("server", "127.0.0.1:8080"),
         "nncs1": cfg.get("nncs1", "127.0.0.1:10025"),
