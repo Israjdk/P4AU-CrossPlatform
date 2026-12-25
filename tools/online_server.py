@@ -770,32 +770,53 @@ class PrudpSession:
         try:
             pid = int(param.username)
         except Exception:
-            pid = 1311862289879068560
-        token_hint = ""
+            pid = 0
+        token = ""
         try:
             data_obj = param.data
-            tok = getattr(data_obj, "token", b"") or b""
+            tok = getattr(data_obj, "token", "") or ""
             if isinstance(tok, (bytes, bytearray)):
-                token_hint = f" token={len(tok)}B"
-            elif isinstance(tok, str) and tok:
-                token_hint = f" token={len(tok)}B"
+                token = tok.decode("utf-8", "replace")
+            elif isinstance(tok, str):
+                token = tok
         except Exception:
             pass
         emit(f"{now()} AUTH  platform={param.platform} pid={pid} nex={param.nex_version} "
-             f"client={param.client_version} data={type(param.data).__name__}{token_hint}")
+             f"client={param.client_version} data={type(param.data).__name__} token={len(token)}B")
+        if pid <= 0:
+            record_stat("auth_rejected")
+            emit(f"{now()} AUTH  rejected invalid pid")
+            self.send_nex(rmc_error_response(req["protocol"], req["method"], req["call_id"], 0x80010002))
+            return
         if is_pid_banned(pid):
             record_stat("auth_rejected")
             emit(f"{now()} AUTH  rejected banned pid={pid}")
             self.send_nex(rmc_error_response(req["protocol"], req["method"], req["call_id"], 0x80010002))
             return
-        acct = ensure_store().get_account(pid)
-        if SERVER_CONFIG.get("require_accounts", False) and acct is None:
+        store = ensure_store()
+        acct = store.get_account(pid)
+        require_accounts = bool(SERVER_CONFIG.get("require_accounts", False))
+        if token:
+            token_acct = store.verify_session(token)
+            if token_acct is None or int(token_acct["pid"]) != int(pid):
+                record_stat("auth_rejected")
+                emit(f"{now()} AUTH  rejected invalid/expired token pid={pid}")
+                self.send_nex(rmc_error_response(req["protocol"], req["method"], req["call_id"], 0x80010002))
+                return
+            acct = token_acct
+        elif require_accounts:
+            record_stat("auth_rejected")
+            emit(f"{now()} AUTH  rejected pid={pid}: missing account token (require_accounts)")
+            self.send_nex(rmc_error_response(req["protocol"], req["method"], req["call_id"], 0x80010002))
+            return
+        if require_accounts and acct is None:
             record_stat("auth_rejected")
             emit(f"{now()} AUTH  rejected unregistered pid={pid} (require_accounts)")
             self.send_nex(rmc_error_response(req["protocol"], req["method"], req["call_id"], 0x80010002))
             return
         if acct is not None:
-            ensure_store().touch_account(pid)
+            store.touch_account(pid)
+            record_stat("auth_token_ok" if token else "auth_ok")
         max_players = int(SERVER_CONFIG.get("max_players", 0) or 0)
         if max_players > 0:
             with LOCK:

@@ -109,12 +109,13 @@ usar una cuenta persistente del servidor:
 - El launcher exporta `NX_NEX_PID` al lanzar el juego (PID de la cuenta si hay sesión, o el `local_pid` genérico
   aleatorio de la instalación; nunca el PID integrado). El runtime (`svc_account.cpp`) usa ese valor como NEX
   account id; si se lanza sin launcher, genera/persiste también un PID genérico en `<data root>/local_pid`.
-- `require_accounts: true` hace que la autenticación NEX rechace PIDs que no tengan cuenta registrada (el launcher
-  debe haber hecho login/registro antes de pulsar JUGAR).
-- Los tokens de cuenta (`POST /api/account/login` -> `token`) se guardan hasheados y se pueden usar en
-  `GET /api/account/me` / `POST /api/account/logout`; el runtime aún no los envía dentro de la autenticación NEX
-  (se exporta `NX_NEX_TOKEN` para trabajo futuro). Por tanto, `require_accounts` valida que el PID esté registrado,
-  pero la autenticación criptográfica del cliente de juego con token queda pendiente.
+- `require_accounts: true` hace que la autenticación NEX exija una cuenta registrada **y un token de sesión válido**:
+  sin token o con token caducado/incorrecto la autenticación se rechaza.
+- Los tokens de cuenta (`POST /api/account/login` -> `token`) se guardan hasheados y se usan en
+  `GET /api/account/me` / `POST /api/account/logout`. Los launchers PC y Android los guardan (nunca la contraseña)
+  y exportan `NX_NEX_TOKEN`; `hle_net.cpp` entrega ese valor en `LoadNetworkServiceAccountIdTokenCache`, el juego lo
+  pone en `AuthenticationInfo.token` y el servidor verifica que corresponde al PID de la cuenta antes de emitir el
+  ticket Kerberos. Un token inválido o caducado se rechaza (`AUTH rejected invalid/expired token`).
 
 Endpoints públicos de cuenta en el puerto NEX (HTTP):
 
@@ -247,8 +248,9 @@ Separando dos cosas:
 
 - **TLS real pendiente** en el tráfico del juego (servidor NEX HTTP/WebSocket en claro con `svc_ssl` TLS falso).
   No debe asumirse confidencialidad del canal de control en Internet sin añadir TLS/Otra capa extremo a extremo.
-- **Token de cuenta**: el launcher registra/inicia sesión y fija `NX_NEX_PID`; `require_accounts` valida el PID,
-  pero la autenticación NEX del cliente de juego aún no envía/verifica el token de sesión.
+- **Token de cuenta**: implementado en runtime + servidor (`NX_NEX_TOKEN` → token cache de cuenta →
+  `AuthenticationInfo.token` → verificación contra `account_sessions` y PID). Los launchers PC y Android permiten
+  registrar/iniciar/cerrar sesión; el teléfono guarda el token en SharedPreferences y lo exporta al juego.
 - **NAT simétrico/CGNAT**: el NAT traversal es el del juego (P2P directo). Si dos redes no consiguen abrir el P2P,
   el combate fallará. El panel muestra `natm`/`natf` y el launcher puede probar NNCS para diagnosticar.
 - **Cobertura RMC**: Ranking2/Referee/DataStore/Matchmake básicos están implementados; modos ranked, torneos,

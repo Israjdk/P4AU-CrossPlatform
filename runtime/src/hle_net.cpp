@@ -1437,8 +1437,20 @@ void account_get_result(CPU& c) {
 }
 
 void account_load_token_cache(CPU& c) {
-    if (c.x[0]) st<uint64_t>(c.x[0], 0);  // *size_out = 0: no cached token data
-    log("net %s: LoadNetworkServiceAccountIdTokenCache -> 0 (empty cache), caller %s", who(),
+    // Feed the launcher's server session token into the account ID-token cache so the game puts it into
+    // AuthenticationInfo.token (the private server verifies it against the SQLite session table).
+    const char* tok = std::getenv("NX_NEX_TOKEN");
+    size_t len = (tok && tok[0]) ? std::strlen(tok) : 0;
+    if (c.x[0]) st<uint64_t>(c.x[0], uint64_t(len));
+    if (len && c.x[1]) {
+        VmInfo v = vm_query(c.x[1]);
+        if (v.state != kMemFree) {
+            size_t room = v.addr + v.size > c.x[1] ? size_t(v.addr + v.size - c.x[1]) : 0;
+            size_t n = len < room ? len : room;
+            if (n) std::memcpy(reinterpret_cast<void*>(c.x[1]), tok, n);
+        }
+    }
+    log("net %s: LoadNetworkServiceAccountIdTokenCache -> %zu token byte(s), caller %s", who(), len,
         describe(c.x[30]).c_str());
     ret_u32(c, 0);
 }
