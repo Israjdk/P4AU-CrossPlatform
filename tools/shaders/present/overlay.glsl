@@ -1,9 +1,9 @@
-// The touch controls over the picture (platform_android_input.cpp, touch_layout.cpp), shared by present.frag and
-// fsr/rcas.frag: up to 32 circles in upright uv, shape[i] = (x, y, radius in target heights, alpha + 4 * label). A
-// label is up to two 5x7 glyphs of kFont (first + 32 * second), drawn in the middle of the circle with a shadow.
-layout(set = 0, binding = 1) uniform Overlay {
-    vec4 shape[32];
-} ov;
+// One touch-control shape (a circle button, the stick ring/knob, or the FPS label), drawn by the overlay pipeline
+// (tools/shaders/overlay/overlay.vert + overlay.frag) as a small quad: the fragment shader runs only on the pixels
+// around each shape instead of looping over every shape on every pixel of the screen.
+//
+// label is up to two 5x7 glyphs of kFont (first + 32 * second); a label is drawn in the middle of the circle with a
+// shadow. Alpha 0 with a label: the label alone, fully opaque (the FPS counter).
 
 // One row per entry, bit 4 = the left column: 0 none, 1 A, 2 B, 3 X, 4 Y, 5 L, 6 R, 7 Z, 8 +, 9 -, 10 up, 11 down,
 // 12 left, 13 right, 14 3, 15..24 the digits 0..9 (the FPS counter).
@@ -45,27 +45,32 @@ float label(uint g1, uint g2, vec2 q) {
     return max(glyph(g1, q), glyph(g2, q - vec2(6.0, 0.0)));
 }
 
-// `c` with the first n circles drawn over it; `up` is upright uv, `aspect` the target's width / height. Alpha 0 with a
-// label: the label alone, fully opaque (the FPS counter).
-vec3 overlay(vec3 c, vec2 up, int n, float aspect) {
-    for (int i = 0; i < n; i++) {
-        vec4 s = ov.shape[i];
-        float id = floor(s.w * 0.25);
-        float a = s.w - id * 4.0;
-        vec2 v = vec2((up.x - s.x) * aspect, up.y - s.y);
-        float d = length(v);
-        if (d < s.z) {
-            c = mix(c, vec3(1.0), a);
-            uint g1 = uint(id) & 31u, g2 = uint(id) >> 5u;
-            if (g1 != 0u) {
-                vec2 q = v / (s.z * 0.1) + vec2(g2 != 0u ? 5.5 : 2.5, 3.5);
-                float k = a > 0.0 ? min(1.0, a * 3.5) : 1.0;
-                c = mix(c, vec3(0.0), 0.6 * k * label(g1, g2, q - vec2(0.35)));
-                c = mix(c, vec3(1.0), k * label(g1, g2, q));
-            }
-        } else if (d < s.z + 0.005) {
-            c = mix(c, vec3(1.0), min(1.0, a * 3.0));
+// Premultiplied source-over: src over dst.
+vec4 over(vec4 src, vec4 dst) {
+    return src + dst * (1.0 - src.a);
+}
+
+// The shape at local coordinates `v = ((up - centre) * vec2(aspect, 1))`, with radius `r` (fraction of the target
+// height), fill/outline opacity `a` and glyph label `id`. Returns premultiplied RGBA.
+vec4 overlay_shape(vec2 v, float r, float a, uint id) {
+    float lim = r + 0.005;
+    if (abs(v.x) >= lim || abs(v.y) >= lim) return vec4(0.0);
+    float z2 = r * r, d2 = dot(v, v);
+    vec4 c = vec4(0.0);
+    if (d2 < z2) {
+        if (a > 0.0) c = vec4(a, a, a, a);
+        uint g1 = id & 31u, g2 = id >> 5u;
+        if (g1 != 0u) {
+            vec2 q = v / (r * 0.1) + vec2(g2 != 0u ? 5.5 : 2.5, 3.5);
+            float k = a > 0.0 ? min(1.0, a * 3.5) : 1.0;
+            float sa = 0.6 * k * label(g1, g2, q - vec2(0.35));
+            if (sa > 0.0) c = over(vec4(0.0, 0.0, 0.0, sa), c);
+            float la = k * label(g1, g2, q);
+            if (la > 0.0) c = over(vec4(la, la, la, la), c);
         }
+    } else if (d2 < lim * lim) {
+        float ra = min(1.0, a * 3.0);
+        c = vec4(ra, ra, ra, ra);
     }
     return c;
 }

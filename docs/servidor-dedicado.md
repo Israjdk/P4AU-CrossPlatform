@@ -189,6 +189,8 @@ Las claves de red/archivos (`public_address`, `nex_port`, `nncs_ips`, `udp_dummy
   "max_datastore_objects": 2000,
   "max_connections_per_ip": 32,
   "banned_pids": [],
+  "nat_endpoints": {},
+  "probe_station_public": false,
   "admin_bind": "127.0.0.1",
   "admin_port": 8081,
   "admin_password": "",
@@ -203,6 +205,9 @@ Notas:
 - `require_accounts` exige que el PID del juego corresponda a una cuenta SQLite registrada.
 - `banned_pids` en config se mantiene por compatibilidad y se sincroniza con la tabla `bans`; los baneos nuevos
   llevan motivo/expiración en SQLite.
+- `nat_endpoints` (`{"<pid>": "ip:puerto"}`) fuerza el endpoint externo de un PID; `probe_station_public=true`
+  anuncia ese endpoint público también en las estaciones de los probes NAT. Son opciones de prueba por túnel
+  (`adb reverse` TCP + puente UDP↔TCP) cuando dos clientes no comparten LAN; en LAN/WAN normal se dejan vacío/false.
 - Los clientes entran con `NX_NET_DNS`; en local por ejemplo:
   `nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443`.
 

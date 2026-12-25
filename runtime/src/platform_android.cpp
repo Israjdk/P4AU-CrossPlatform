@@ -348,12 +348,12 @@ void window_size(uint32_t& w, uint32_t& h) {
     std::string r = setting("resolution");
 
     auto parse_target_h = [](const std::string& s) -> uint32_t {
-        if (s == "360p" || s == "360") return 360;
-        if (s == "480p" || s == "480") return 480;
-        if (s == "720p" || s == "720") return 720;
-        if (s == "1080p" || s == "1080") return 1080;
         unsigned cw = 0, ch = 0;
         if (!s.empty() && std::sscanf(s.c_str(), "%ux%u", &cw, &ch) == 2 && ch) return ch;
+        unsigned h = 0;
+        char p = 0;
+        if (!s.empty() && std::sscanf(s.c_str(), "%u%c", &h, &p) == 2 && p == 'p' && h >= 180) return h;
+        if (!s.empty() && std::sscanf(s.c_str(), "%u", &h) == 1 && h >= 180) return h;
         return 0;
     };
 

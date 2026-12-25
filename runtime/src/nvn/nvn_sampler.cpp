@@ -75,7 +75,28 @@ VkSampler sampler_for(const SamplerInfo& s, bool shadow, bool biased) {
 
 // ---- pitch-linear texture contents (moved from nvn_pipeline.cpp) ------------------------------------------------
 
-// Four independent lanes: one multiply chain ran at ~1 byte per cycle (Wonder's 16 MB glyph cache: ~5 ms).
+// Four independent lanes: one multiply chain ran at ~1 byte per cycle (Wonder's 16 MB glyph cache: ~5 ms). On
+// AArch64 with CRC32 (armv8-a+crc, every Android phone) the CRC instructions hash the vertex buffers at several GB/s
+// instead of ~2.5 GB/s (P4AU's buffer cache hashes ~5 MB per fight frame: 2.2 ms -> ~0.5 ms).
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+uint64_t hash_memory(const uint8_t* p, uint64_t size) {
+    uint32_t l[4] = {0x9E3779B9u, 1u, 2u, 3u};
+    const uint64_t* w = reinterpret_cast<const uint64_t*>(p);
+    uint64_t n = size / 8, k = 0;
+    for (; k + 4 <= n; k += 4) {
+        l[0] = __crc32cd(l[0], w[k + 0]);
+        l[1] = __crc32cd(l[1], w[k + 1]);
+        l[2] = __crc32cd(l[2], w[k + 2]);
+        l[3] = __crc32cd(l[3], w[k + 3]);
+    }
+    for (; k < n; k++) l[0] = __crc32cd(l[0], w[k]);
+    uint64_t h = (uint64_t(l[0]) << 32 | l[1]) ^ ((uint64_t(l[2]) << 32 | l[3]) * 0x9E3779B97F4A7C15ull);
+    for (uint64_t j = n * 8; j < size; j++)
+        h = (h ^ p[j]) * 0x100000001B3ull + (h >> 29);
+    return h;
+}
+#else
 uint64_t hash_memory(const uint8_t* p, uint64_t size) {
     uint64_t h[4] = {0x9E3779B97F4A7C15ull, 1, 2, 3}, n = size / 32;
     const uint64_t* w = reinterpret_cast<const uint64_t*>(p);
@@ -85,6 +106,7 @@ uint64_t hash_memory(const uint8_t* p, uint64_t size) {
     for (uint64_t k = n * 4; k < size / 8; k++) r = (r ^ w[k]) * 0x100000001B3ull + (r >> 29);
     return r;
 }
+#endif
 
 // A pitch-linear texture the GPU does not write: did the CPU change it since the last upload?
 // NX_TRACE_VIDEO: what the film's planes (pitch-linear, 640x360 and more) went through.

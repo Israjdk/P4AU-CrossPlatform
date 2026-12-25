@@ -52,6 +52,9 @@ by the Linux build (`NX_HEADLESS=1`, `NX_DUMP_FRAMES`). There is also an HTML ga
 - **Linux/PC:** runs at 60 fps and includes a graphical launcher that opens without compiling, guided ROM +
   `prod.keys` installation with the system file picker and dependency setup via `sudo`, recompilation from the GUI,
   and the game's own online (RED menu) through a private NEX server with web dashboard.
+- **Android (phone):** the same private NEX online works on-device; the launcher has performance mode (reversible
+  `NX_SCENE_SCALE` 3D scaling, 50% by default), 480p/540p/600p/720p/1080p resolutions, lightweight touch controls
+  drawn as per-button quads (~60 fps at 720p on a Helio G99 / Mali-G57), and stability fixes.
 - **Online / private server:** implemented and tested with two local clients through room creation/joining, NAT
   traversal, character/type/color select and battle start; it is still in testing phase for WAN/community hosting.
   Reports are welcome in [Issues](../../issues); include your Linux distribution/GPU, what happened, and the log
@@ -365,6 +368,9 @@ galería [`docs/media/p4au/index.html`](docs/media/p4au/index.html). Arriba se m
 - **Linux/PC:** funciona a 60 fps, con launcher gráfico que se abre sin compilar, instalación guiada desde ROM +
   `prod.keys` con el selector de archivos del sistema y dependencias con `sudo`, recompilación desde la interfaz y el
   online propio (menú RED) mediante un servidor NEX privado con panel web.
+- **Android (móvil):** el online propio (menú RED) funciona en el teléfono contra el servidor NEX privado; el
+  launcher incluye modo rendimiento reversible (`NX_SCENE_SCALE`, 50% por defecto), resoluciones de 480p a 1080p,
+  controles táctiles ligeros (quads por botón, ~60 fps a 720p en Helio G99 / Mali-G57) y correcciones de estabilidad.
 - **Online / servidor privado:** implementado y probado con dos clientes locales (sala, NAT traversal, selección y
   arranque de combate); sigue en **fase de prueba** para WAN/comunidad. Para reportar fallos usa
   [Issues](../../issues) con tu distribución de Linux/GPU, lo que pasó y el log `private/p4au/nx.log`.

@@ -6,12 +6,13 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Color;
-import android.graphics.Typeface;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 
 import android.net.Uri;
@@ -22,13 +23,18 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.system.Os;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -48,46 +54,45 @@ import java.util.Map;
 /**
  * The home screen in front of the game (a NativeActivity, libp4au.so): checks for the player's data in Internal
  * storage/Persona 4 Arena Ultimax, shows options, allows on-device shader compilation directly from the NSP (zero PC
- * required, like P5R), and writes config.txt:
- *   resolution  720p (NX_HANDHELD=1, default) or 1080p (NX_HANDHELD=0)
- *   textures    high (default: the game's own), medium or low (NX_LOD_BIAS 0.5 / 1)
- *   FPS counter off (default) or on (NX_SHOW_FPS)
- *   on-screen controls on (default) or off (NX_TOUCH_SHOW), their size (NX_TOUCH_SIZE) and opacity (NX_TOUCH_OPACITY),
- *               and where they are (NX_TOUCH_LAYOUT, written by ControlsEditor)
- *   gamepad     physical controller buttons by position, Nintendo (NX_GAMEPAD_LAYOUT=0, default: the bottom button is
- *               B) or Xbox/PC (NX_GAMEPAD_LAYOUT=1: the bottom button is A)
- * The frame rate is always the game's 60 fps (NX_FPS_CAP=60): a fighting game's logic counts frames.
+ * required), and writes config.txt.
+ *
+ * Performance mode (NX_PERF_MODE) can be switched on and off in one tap: on lowers the 3D scene render scale
+ * (NX_SCENE_SCALE, default 0.5) while keeping the UI at the selected screen resolution; off restores the original
+ * 1280x768 3D picture (NX_SCENE_SCALE=1.0). Screen resolution can be 480p, 540p, 600p, 720p or 1080p.
  * Other lines of config.txt are kept as they were. A private build for the owner of the game: never published.
  */
 public class Launcher extends Activity {
     static final String DATA = "Persona 4 Arena Ultimax";
     static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5;
 
-    static final class Option {
-        final String key, es, en;
-        final String[] values, labelsEs, labelsEn;
-        int pick;
+    static final int BG = Color.rgb(12, 14, 20);
+    static final int CARD = Color.rgb(24, 27, 36);
+    static final int CARD_STROKE = Color.rgb(42, 47, 62);
+    static final int CHIP = Color.rgb(38, 43, 56);
+    static final int ACCENT = Color.rgb(255, 205, 0);
+    static final int TEXT = Color.rgb(242, 244, 248);
+    static final int MUTED = Color.rgb(155, 164, 180);
 
-        Option(String key, String es, String en, String[] values, String[] labelsEs, String[] labelsEn, int pick) {
-            this.key = key;
-            this.es = es;
-            this.en = en;
-            this.values = values;
-            this.labelsEs = labelsEs;
-            this.labelsEn = labelsEn;
-            this.pick = pick;
-        }
-    }
+    static final String[] RES_VALUES = {"480p", "540p", "600p", "720p", "1080p"};
+    static final String[] RES_LABELS = {"480p", "540p", "600p", "720p", "1080p"};
+    static final String[] SCENE_VALUES = {"0.5", "0.6", "0.75", "1.0"};
+    static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
+
+    final boolean es = isSpanish();
+    final Map<String, String> config = new LinkedHashMap<>();
+    final List<SwitchRow> switchRows = new ArrayList<>();
+    boolean updatingUi = false;
+
+    TextView status;
+    Button play;
+    TextView gameSummary, keysSummary, onlineSummary, perfNote, driverName;
+    Switch perfSwitch;
+    LinearLayout sceneScaleBlock;
+    View touchOptions;
 
     public static boolean isSpanish() {
         return Locale.getDefault().getLanguage().equals("es");
     }
-
-    final boolean es = isSpanish();
-    final List<Option> options = new ArrayList<>();
-    final Map<String, String> config = new LinkedHashMap<>();
-    TextView status;
-    Button play;
 
     String t(String spanish, String english) { return es ? spanish : english; }
 
@@ -170,6 +175,78 @@ public class Launcher extends Activity {
         }
     }
 
+    // Private/dedicated NEX server for the game's own online (RED menu): NX_NET_DNS points the game's nsd lookups at
+    // the server and its two NNCS NAT-check addresses. Empty: left unset, so offline modes are unaffected.
+    void setOnlineEnv() {
+        String server = prefs().getString("nex_server", "").trim();
+        String nncs1 = prefs().getString("nex_nncs1", "").trim();
+        String nncs2 = prefs().getString("nex_nncs2", "").trim();
+        String pid = prefs().getString("nex_pid", "").trim();
+        try {
+            if (!server.isEmpty()) {
+                if (nncs1.isEmpty()) nncs1 = server;
+                if (nncs2.isEmpty()) nncs2 = nncs1;
+                Os.setenv("NX_NET_DNS", "nncs1-%.n.n.srv.nintendo.net=" + nncs1
+                        + ",nncs2-%.n.n.srv.nintendo.net=" + nncs2 + ",*=" + server, true);
+            } else {
+                Os.unsetenv("NX_NET_DNS");
+            }
+            if (!pid.isEmpty()) Os.setenv("NX_NEX_PID", pid, true);
+            else Os.unsetenv("NX_NEX_PID");
+        } catch (Exception ignored) {
+        }
+    }
+
+    void configureOnline() {
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, pad, pad, pad);
+        final EditText server = new EditText(this);
+        server.setHint("192.168.1.50:8443");
+        server.setText(prefs().getString("nex_server", ""));
+        box.addView(labelView(t("Servidor NEX (ip:puerto)", "NEX server (ip:port)"), 14, MUTED));
+        box.addView(server);
+        final EditText n1 = new EditText(this);
+        n1.setHint("192.168.1.50:8443");
+        n1.setText(prefs().getString("nex_nncs1", ""));
+        box.addView(labelView(t("NNCS 1 (ip:puerto)", "NNCS 1 (ip:port)"), 14, MUTED));
+        box.addView(n1);
+        final EditText n2 = new EditText(this);
+        n2.setHint("192.168.1.51:8443");
+        n2.setText(prefs().getString("nex_nncs2", ""));
+        box.addView(labelView(t("NNCS 2 (ip:puerto)", "NNCS 2 (ip:port)"), 14, MUTED));
+        box.addView(n2);
+        final EditText pid = new EditText(this);
+        pid.setHint(t("opcional (cuenta del servidor)", "optional (server account)"));
+        pid.setText(prefs().getString("nex_pid", ""));
+        box.addView(labelView(t("PID de cuenta (opcional)", "Account PID (optional)"), 14, MUTED));
+        box.addView(pid);
+        new AlertDialog.Builder(this)
+                .setTitle(t("Online privado (servidor NEX)", "Private online (NEX server)"))
+                .setMessage(t("Déjalo vacío para jugar solo offline. NNCS 1 y NNCS 2 deben ser dos direcciones "
+                                + "distintas para el NAT check.",
+                        "Leave empty to play offline only. NNCS 1 and NNCS 2 must be two distinct addresses for the "
+                                + "NAT check."))
+                .setView(box)
+                .setPositiveButton(t("Guardar", "Save"), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        prefs().edit()
+                                .putString("nex_server", server.getText().toString().trim())
+                                .putString("nex_nncs1", n1.getText().toString().trim())
+                                .putString("nex_nncs2", n2.getText().toString().trim())
+                                .putString("nex_pid", pid.getText().toString().trim())
+                                .apply();
+                        syncUi();
+                        Toast.makeText(Launcher.this, t("Servidor online guardado", "Online server saved"),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(t("Cancelar", "Cancel"), null)
+                .show();
+    }
+
     void onGamePicked(Uri uri) {
         try {
             getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -250,8 +327,6 @@ public class Launcher extends Activity {
     }
 
     // ---- custom GPU driver ------------------------------------------------------------------------------------
-    TextView driverName;
-
     File driverDir() {
         File d = new File(getFilesDir(), "gpu_driver");
         if (!d.exists()) d.mkdirs();
@@ -405,41 +480,551 @@ public class Launcher extends Activity {
         }
     }
 
+    // ---- UI helpers -------------------------------------------------------------------------------------------
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    static GradientDrawable rounded(int color, float radiusPx) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(radiusPx);
+        return d;
+    }
+
+    GradientDrawable cardBg() {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(CARD);
+        d.setCornerRadius(dp(18));
+        d.setStroke(dp(1), CARD_STROKE);
+        return d;
+    }
+
+    TextView labelView(String text, int sizeSp, int color) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(sizeSp);
+        v.setTextColor(color);
+        return v;
+    }
+
+    Button button(String text, boolean primary) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(primary ? Color.BLACK : TEXT);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(dp(16), dp(8), dp(16), dp(8));
+        GradientDrawable bg = rounded(primary ? ACCENT : CHIP, dp(14));
+        b.setBackground(bg);
+        b.setTag(bg);
+        return b;
+    }
+
+    void styleChip(Button b, boolean selected) {
+        b.setBackground(rounded(selected ? ACCENT : CHIP, dp(14)));
+        b.setTextColor(selected ? Color.BLACK : TEXT);
+    }
+
+    TextView sectionTitle(String text) {
+        TextView v = labelView(text.toUpperCase(Locale.ROOT), 12, ACCENT);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setLetterSpacing(0.08f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), dp(10), dp(4), dp(6));
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(cardBg());
+        c.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    LinearLayout textColumn(String title, String desc) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t = labelView(title, 16, TEXT);
+        col.addView(t);
+        if (desc != null && !desc.isEmpty()) {
+            TextView d = labelView(desc, 12, MUTED);
+            d.setPadding(0, dp(2), dp(8), 0);
+            col.addView(d);
+        }
+        return col;
+    }
+
+    void addRow(LinearLayout parent, String title, String desc, View right) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        LinearLayout col = textColumn(title, desc);
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (right != null) row.addView(right);
+        parent.addView(row);
+    }
+
+    void addSummaryRow(LinearLayout parent, String title, TextView summary, String buttonText, View.OnClickListener click) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(labelView(title, 14, MUTED));
+        summary.setTextSize(16);
+        summary.setTextColor(TEXT);
+        summary.setPadding(0, dp(2), dp(8), 0);
+        col.addView(summary);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(6));
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button b = button(buttonText, false);
+        b.setOnClickListener(click);
+        row.addView(b);
+        parent.addView(row);
+    }
+
+    static final class ChoiceRow {
+        final String key;
+        final String[] values;
+        final List<Button> buttons = new ArrayList<>();
+        ChoiceRow(String key, String[] values) { this.key = key; this.values = values; }
+    }
+
+    static final class SwitchRow {
+        final String key, onValue, offValue, defaultValue;
+        final Switch view;
+        SwitchRow(String key, String onValue, String offValue, String defaultValue, Switch view) {
+            this.key = key; this.onValue = onValue; this.offValue = offValue; this.defaultValue = defaultValue;
+            this.view = view;
+        }
+        boolean isOn(Map<String, String> cfg) {
+            String v = cfg.containsKey(key) ? cfg.get(key) : defaultValue;
+            return onValue.equals(v);
+        }
+    }
+
+    void addSwitch(LinearLayout parent, String title, String desc, final String key, String onValue, String offValue,
+                   String defaultValue, boolean rightAligned) {
+        final Switch sw = new Switch(this);
+        sw.setText("");
+        sw.setShowText(false);
+        sw.setChecked((config.containsKey(key) ? config.get(key) : defaultValue).equals(onValue));
+        sw.setTextColor(TEXT);
+        sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean checked) {
+                if (updatingUi) return;
+                config.put(key, checked ? onValue : offValue);
+                save();
+                syncUi();
+            }
+        });
+        switchRows.add(new SwitchRow(key, onValue, offValue, defaultValue, sw));
+        if (rightAligned) {
+            addRow(parent, title, desc, sw);
+        } else {
+            LinearLayout col = textColumn(title, desc);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+            row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            row.addView(sw);
+            parent.addView(row);
+        }
+    }
+
+    void addChoice(LinearLayout parent, final String key, String title, String desc, final String[] values, String[] labels) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(0, dp(6), 0, dp(6));
+        block.addView(textColumn(title, desc));
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(6), 0, 0);
+        final ChoiceRow choice = new ChoiceRow(key, values);
+        for (int i = 0; i < values.length; i++) {
+            final int idx = i;
+            final Button b = button(labels[i], false);
+            styleChip(b, false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, dp(6), 0);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (updatingUi) return;
+                    if ("__resolution".equals(key)) setResolution(values[idx]);
+                    else if ("__scene_scale".equals(key)) setSceneScale(values[idx]);
+                    else config.put(key, values[idx]);
+                    save();
+                    syncUi();
+                }
+            });
+            choice.buttons.add(b);
+            row.addView(b);
+        }
+        hs.addView(row);
+        block.addView(hs, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        choiceBlocks.add(choice);
+        parent.addView(block);
+    }
+
+    final List<ChoiceRow> choiceBlocks = new ArrayList<>();
+
+    // ---- configuration helpers --------------------------------------------------------------------------------
+    String screenResolution() {
+        String r = config.get("resolution");
+        if (r == null || r.isEmpty()) r = config.get("NX_RES");
+        if (r != null) {
+            for (String v : RES_VALUES) if (v.equals(r)) return v;
+            unsignedParse:
+            {
+                int h = 0;
+                if (r.endsWith("p")) {
+                    try { h = Integer.parseInt(r.substring(0, r.length() - 1)); } catch (Exception ignored) { h = 0; }
+                } else if (r.contains("x")) {
+                    try { h = Integer.parseInt(r.substring(r.indexOf('x') + 1)); } catch (Exception ignored) { h = 0; }
+                }
+                if (h > 0) {
+                    if (h <= 500) return "480p";
+                    if (h <= 570) return "540p";
+                    if (h <= 660) return "600p";
+                    if (h <= 800) return "720p";
+                    return "1080p";
+                }
+            }
+        }
+        return "0".equals(config.get("NX_HANDHELD")) ? "1080p" : "720p";
+    }
+
+    static String renderResolution(String res) {
+        switch (res) {
+            case "480p": return "854x480";
+            case "540p": return "960x540";
+            case "600p": return "1066x600";
+            case "1080p": return "1920x1080";
+            default: return "1280x720";
+        }
+    }
+
+    void setResolution(String res) {
+        config.put("resolution", res);
+        config.put("NX_RES", res);
+        config.put("NX_RENDER_RES", renderResolution(res));
+        config.put("NX_HANDHELD", "1080p".equals(res) ? "0" : "1");
+    }
+
+    String sceneScalePref() {
+        String v = config.get("scene_scale_pref");
+        if ("1".equals(v)) return "1.0";
+        if (isSceneValue(v)) return v;
+        v = config.get("NX_SCENE_SCALE");
+        if ("1".equals(v)) return "1.0";
+        if (isSceneValue(v) && !"1.0".equals(v)) return v;
+        return "0.5";
+    }
+
+    static boolean isSceneValue(String v) {
+        if (v == null) return false;
+        for (String s : SCENE_VALUES) if (s.equals(v)) return true;
+        return "1".equals(v);
+    }
+
+    boolean perfModeOn() {
+        String pm = config.get("NX_PERF_MODE");
+        if (pm != null) return "1".equals(pm);
+        String sc = config.get("NX_SCENE_SCALE");
+        if (sc != null) {
+            try { return Float.parseFloat(sc) < 0.999f; } catch (Exception ignored) {}
+        }
+        return true;
+    }
+
+    void setPerfMode(boolean on) {
+        config.put("NX_PERF_MODE", on ? "1" : "0");
+        config.put("NX_SCENE_SCALE", on ? sceneScalePref() : "1.0");
+    }
+
+    void setSceneScale(String v) {
+        config.put("scene_scale_pref", v);
+        config.put("NX_SCENE_SCALE", perfModeOn() ? v : "1.0");
+    }
+
+    String choiceCurrent(String key) {
+        if ("__resolution".equals(key)) return screenResolution();
+        if ("__scene_scale".equals(key)) return sceneScalePref();
+        return config.get(key);
+    }
+
+    void setDefault(Map<String, String> cfg, String key, String value) {
+        if (!cfg.containsKey(key) || cfg.get(key).isEmpty()) cfg.put(key, value);
+    }
+
+    void hideSystemBars() {
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN);
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        options.add(new Option("NX_HANDHELD", "Resolución", "Resolution", new String[] {"1", "0"},
-                new String[] {"720p", "1080p"}, new String[] {"720p", "1080p"}, 0));
-        // NX_STRETCH (nvn_present.cpp): bars on the sides of a wide phone, or the picture stretched over the whole
-        // screen. (2, enlarged to cover it, cuts the health bars and the clock in P4AU: not offered.)
-        options.add(new Option("NX_STRETCH", "Pantalla completa", "Fullscreen",
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        load();
+        buildUi();
+        refresh();
+        hideSystemBars();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    void buildUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+
+        // Fixed header: title/status on the left, Play on the right.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(12), dp(16), dp(10));
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView title = labelView("PERSONA 4 ARENA ULTIMAX", 22, ACCENT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        titles.addView(title);
+        TextView subtitle = labelView(t("Launcher Android · Recomp", "Android launcher · Recomp"), 12, MUTED);
+        titles.addView(subtitle);
+        status = labelView("", 13, TEXT);
+        status.setPadding(0, dp(4), dp(10), 0);
+        status.setMaxLines(1);
+        status.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        titles.addView(status);
+        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        play = button(t("Jugar", "Play"), true);
+        play.setTextSize(17);
+        header.addView(play, new LinearLayout.LayoutParams(dp(190), dp(54)));
+        play.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (readyToPlay()) launch();
+            }
+        });
+        root.addView(header);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(CARD_STROKE);
+        root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(14), dp(4), dp(14), dp(20));
+        scroll.addView(content);
+
+        // ---- Juego ----
+        content.addView(sectionTitle(t("Juego", "Game")));
+        LinearLayout gameCard = card();
+        gameSummary = new TextView(this);
+        addSummaryRow(gameCard, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), gameSummary,
+                t("Elegir", "Choose"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { pick(PICK_GAME, "*/*", false); }
+                });
+        keysSummary = new TextView(this);
+        addSummaryRow(gameCard, t("Claves (prod.keys)", "Keys (prod.keys)"), keysSummary,
+                t("Elegir", "Choose"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { pick(PICK_KEYS, "*/*", true); }
+                });
+        content.addView(gameCard);
+
+        // ---- Rendimiento ----
+        content.addView(sectionTitle(t("Rendimiento", "Performance")));
+        LinearLayout perfCard = card();
+        final Switch psw = new Switch(this);
+        psw.setText("");
+        psw.setShowText(false);
+        perfSwitch = psw;
+        psw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton b, boolean checked) {
+                if (updatingUi) return;
+                setPerfMode(checked);
+                save();
+                syncUi();
+            }
+        });
+        addRow(perfCard, t("Modo rendimiento", "Performance mode"),
+                t("Actívalo para 60 fps (render 3D reducido). Desactívalo para volver a la calidad original.",
+                        "Turn on for 60 fps (reduced 3D render). Turn off to restore the original quality."), psw);
+        perfNote = labelView("", 13, ACCENT);
+        perfNote.setPadding(dp(4), 0, dp(4), dp(8));
+        perfCard.addView(perfNote);
+
+        addChoice(perfCard, "__resolution", t("Resolución de pantalla", "Screen resolution"),
+                t("Baja el tamaño de la imagen y de la interfaz. 480p es la mínima.",
+                        "Lowers the picture and UI size. 480p is the lowest."), RES_VALUES, RES_LABELS);
+
+        sceneScaleBlock = new LinearLayout(this);
+        sceneScaleBlock.setOrientation(LinearLayout.VERTICAL);
+        addChoice(sceneScaleBlock, "__scene_scale", t("Calidad 3D (modo rendimiento)", "3D quality (performance mode)"),
+                t("Escala de los gráficos del combate. 50% es el ajuste recomendado en este móvil.",
+                        "Combat graphics scale. 50% is the recommended setting on this phone."), SCENE_VALUES, SCENE_LABELS);
+        perfCard.addView(sceneScaleBlock);
+
+        addSwitch(perfCard, t("Saltar cuadros si va lento", "Skip frames when slow"),
+                t("Solo si no llega a 60 fps; con el modo rendimiento no debería hacer falta.",
+                        "Only if it cannot reach 60 fps; with performance mode it should not be needed."),
+                "NX_FRAMESKIP", "1", "0", "0", true);
+        addChoice(perfCard, "GRAPHICS", t("Calidad de texturas", "Texture quality"),
+                t("Filtrado de texturas del juego.", "Game texture filtering."),
+                new String[] {"high", "medium", "low"},
+                new String[] {t("Altas", "High"), t("Medias", "Medium"), t("Bajas", "Low")});
+        content.addView(perfCard);
+
+        // ---- Pantalla y controles ----
+        content.addView(sectionTitle(t("Pantalla y controles", "Display and controls")));
+        LinearLayout ctlCard = card();
+        addSwitch(ctlCard, t("Pantalla completa", "Fullscreen"),
+                t("Estirar la imagen o dejar bordes negros.", "Stretch the picture or keep black bars."),
+                "NX_STRETCH", "1", "0", "0", true);
+        addSwitch(ctlCard, t("Controles táctiles", "On-screen controls"),
+                t("Botones en pantalla para jugar sin mando.", "Buttons on screen to play without a gamepad."),
+                "NX_TOUCH_SHOW", "1", "0", "1", true);
+
+        LinearLayout touchBox = new LinearLayout(this);
+        touchBox.setOrientation(LinearLayout.VERTICAL);
+        touchOptions = touchBox;
+        addSwitch(touchBox, t("Ocultar botones (táctil invisible)", "Hide buttons (touch still works)"),
+                t("Los toques siguen funcionando, pero los botones no se dibujan.",
+                        "Touches still work, but buttons are not drawn."),
+                "NX_TOUCH_HIDE", "1", "0", "0", true);
+        addChoice(touchBox, "NX_TOUCH_SIZE", t("Tamaño de los botones", "Button size"), null,
+                new String[] {"80", "100", "125"},
+                new String[] {t("Pequeño", "Small"), t("Normal", "Normal"), t("Grande", "Large")});
+        addChoice(touchBox, "NX_TOUCH_OPACITY", t("Opacidad de los botones", "Button opacity"), null,
+                new String[] {"50", "85", "100"},
+                new String[] {t("Baja", "Low"), t("Normal", "Normal"), t("Alta", "High")});
+        ctlCard.addView(touchBox);
+
+        Button moveBtn = button(t("Mover botones", "Move buttons"), false);
+        moveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!hasAccess()) { askAccess(); return; }
+                save();
+                startActivity(new Intent(Launcher.this, ControlsEditor.class));
+            }
+        });
+        addRow(ctlCard, t("Posición de los controles", "Controls position"),
+                t("Coloca cada botón donde te resulte cómodo.", "Place each button where it feels comfortable."), moveBtn);
+
+        addSwitch(ctlCard, t("Contador de FPS", "FPS counter"),
+                t("Muestra los fps arriba a la izquierda.", "Shows fps in the top-left corner."),
+                "NX_SHOW_FPS", "1", "0", "0", true);
+        addChoice(ctlCard, "NX_GAMEPAD_LAYOUT", t("Botones del mando físico", "Physical gamepad buttons"),
+                t("Disposición de los botones del mando.", "Gamepad face button layout."),
                 new String[] {"0", "1"},
-                new String[] {"No (bordes negros)", "Sí (estirar)"},
-                new String[] {"No (black bars)", "Yes (stretch)"}, 0));
-        options.add(new Option("GRAPHICS", "Texturas", "Textures", new String[] {"high", "medium", "low"},
-                new String[] {"Altas", "Medias", "Bajas"}, new String[] {"High", "Medium", "Low"}, 0));
-        // NX_FRAMESKIP (nvn_queue.cpp): on a phone too slow to draw every frame of a fight, every other picture is
-        // skipped so the game itself keeps its speed; fast phones never skip.
-        options.add(new Option("NX_FRAMESKIP", "Saltar cuadros si va lento", "Skip frames when slow",
-                new String[] {"1", "0"}, new String[] {"Automático", "Nunca"}, new String[] {"Auto", "Never"}, 0));
-        options.add(new Option("NX_SHOW_FPS", "Contador de FPS", "FPS counter", new String[] {"0", "1"},
-                new String[] {"Desactivado", "Activado"}, new String[] {"Off", "On"}, 0));
-        options.add(new Option("NX_TOUCH_SHOW", "Controles táctiles", "On-screen controls", new String[] {"1", "0"},
-                new String[] {"Activados", "Desactivados"}, new String[] {"On", "Off"}, 0));
-        options.add(new Option("NX_TOUCH_HIDE", "Ocultar controles", "Hide controls", new String[] {"0", "1"},
-                new String[] {"No (visibles)", "Sí (invisibles)"}, new String[] {"No (visible)", "Yes (invisible)"}, 0));
-        options.add(new Option("NX_TOUCH_SIZE", "Tamaño de los botones", "Button size",
-                new String[] {"80", "100", "125"}, new String[] {"Pequeño", "Normal", "Grande"},
-                new String[] {"Small", "Normal", "Large"}, 1));
-        options.add(new Option("NX_TOUCH_OPACITY", "Opacidad de los botones", "Button opacity",
-                new String[] {"50", "85", "100"}, new String[] {"Baja", "Normal", "Alta"},
-                new String[] {"Low", "Normal", "High"}, 1));
-        options.add(new Option("NX_GAMEPAD_LAYOUT", "Botones del mando físico", "Physical gamepad buttons",
-                new String[] {"0", "1"},
-                new String[] {"Nintendo (A dcha, B abajo)", "Xbox / PC (A abajo, B dcha)"},
-                new String[] {"Nintendo (A right, B down)", "Xbox / PC (A down, B right)"}, 0));
-        build();
+                new String[] {t("Nintendo", "Nintendo"), t("Xbox / PC", "Xbox / PC")});
+        content.addView(ctlCard);
+
+        // ---- Online ----
+        content.addView(sectionTitle(t("Online privado", "Private online")));
+        LinearLayout onlineCard = card();
+        onlineSummary = new TextView(this);
+        addSummaryRow(onlineCard, t("Servidor NEX del juego (menú RED)", "Game NEX server (RED menu)"), onlineSummary,
+                t("Configurar", "Configure"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { configureOnline(); }
+                });
+        content.addView(onlineCard);
+
+        // ---- Sistema ----
+        content.addView(sectionTitle(t("Sistema", "System")));
+        LinearLayout sysCard = card();
+        driverName = labelView("", 12, MUTED);
+        LinearLayout drvRight = new LinearLayout(this);
+        drvRight.setOrientation(LinearLayout.HORIZONTAL);
+        drvRight.setGravity(Gravity.CENTER_VERTICAL);
+        Button drvImport = button(t("Importar", "Import"), false);
+        Button drvRemove = button(t("Quitar", "Remove"), false);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(dp(4), 0, 0, 0);
+        drvRight.addView(drvImport, blp);
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp2.setMargins(dp(4), 0, 0, 0);
+        drvRight.addView(drvRemove, blp2);
+        drvImport.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pick(PICK_DRIVER, "*/*", false); }
+        });
+        drvRemove.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { removeDriver(); }
+        });
+        LinearLayout drvRow = new LinearLayout(this);
+        drvRow.setOrientation(LinearLayout.HORIZONTAL);
+        drvRow.setGravity(Gravity.CENTER_VERTICAL);
+        drvRow.setPadding(0, dp(8), 0, dp(8));
+        LinearLayout drvText = textColumn(t("Driver de GPU", "GPU driver"),
+                t("Usa el driver del sistema o importa uno personalizado (p. ej. Turnip).",
+                        "Use the system driver or import a custom one (e.g. Turnip)."));
+        drvText.addView(driverName);
+        drvRow.addView(drvText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        drvRow.addView(drvRight);
+        sysCard.addView(drvRow);
+        showDriver();
+
+        Button iconBtn = button(t("Elegir imagen", "Choose picture"), false);
+        iconBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pick(PICK_ICON, "image/*", false); }
+        });
+        addRow(sysCard, t("Icono de acceso directo", "Home shortcut icon"),
+                t("Crea un acceso directo en la pantalla de inicio con tu imagen.", "Make a home screen shortcut with your picture."),
+                iconBtn);
+
+        Button logBtn = button(t("Exportar registros", "Export logs"), false);
+        logBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { exportLogs(); }
+        });
+        addRow(sysCard, t("Registros de errores", "Debug logs"),
+                t("Guarda logcat + nx.log en Descargas.", "Saves logcat + nx.log to Downloads."), logBtn);
+        content.addView(sysCard);
+
+        TextView footer = labelView(t("Build privada · datos del juego en el teléfono, nada se publica.",
+                        "Private build · game data stays on the phone, nothing is published."), 11, MUTED);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, dp(4), 0, dp(4));
+        content.addView(footer);
+
+        LinearLayout rootWrap = new LinearLayout(this);
+        rootWrap.setOrientation(LinearLayout.VERTICAL);
+        rootWrap.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        root.addView(rootWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        setContentView(root);
     }
 
     boolean autoplayDone = false;
@@ -447,6 +1032,7 @@ public class Launcher extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        hideSystemBars();
         refresh();
         // Debug/test helper: `am start ... --ez autoplay true` starts the game with the current data/config
         // (used by adb test runs when the device blocks `input tap` injection).
@@ -484,197 +1070,8 @@ public class Launcher extends Activity {
             return;
         }
         save();
+        setOnlineEnv();
         startActivity(new Intent(Launcher.this, android.app.NativeActivity.class));
-    }
-
-    void addRow(LinearLayout root, String label, String button, View.OnClickListener click) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(4), 0, dp(4));
-        TextView name = new TextView(this);
-        name.setText(label);
-        name.setTextColor(Color.WHITE);
-        name.setTextSize(17);
-        row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button b = new Button(this);
-        b.setAllCaps(false);
-        b.setMinWidth(dp(180));
-        b.setText(button);
-        b.setOnClickListener(click);
-        row.addView(b);
-        root.addView(row);
-    }
-
-    void build() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(16, 14, 4));
-        int pad = dp(24);
-        root.setPadding(pad, pad, pad, pad);
-
-        TextView title = new TextView(this);
-        title.setText("PERSONA 4 ARENA ULTIMAX");
-        title.setTextColor(Color.rgb(255, 205, 0));
-        title.setTextSize(30);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-
-        status = new TextView(this);
-        status.setTextColor(Color.rgb(220, 220, 220));
-        status.setTextSize(14);
-        status.setPadding(0, dp(6), 0, dp(14));
-        root.addView(status);
-
-        // Game dump selection (on-device preparation without PC)
-        addRow(root, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), t("Elegir", "Choose"),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        pick(PICK_GAME, "*/*", false);
-                    }
-                });
-        addRow(root, t("Claves (prod.keys)", "Keys (prod.keys)"), t("Elegir", "Choose"), new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pick(PICK_KEYS, "*/*", true);
-            }
-        });
-        addRow(root, t("Icono", "Icon"), t("Elegir imagen", "Choose a picture"), new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pick(PICK_ICON, "image/*", false);
-            }
-        });
-
-        for (final Option o : options) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(4), 0, dp(4));
-            TextView name = new TextView(this);
-            name.setText(t(o.es, o.en));
-            name.setTextColor(Color.WHITE);
-            name.setTextSize(17);
-            row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            final Button value = new Button(this);
-            value.setAllCaps(false);
-            value.setMinWidth(dp(180));
-            row.addView(value);
-            value.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    o.pick = (o.pick + 1) % o.values.length;
-                    value.setText((es ? o.labelsEs : o.labelsEn)[o.pick]);
-                    save();
-                }
-            });
-            value.setTag(o);
-            root.addView(row);
-        }
-
-        LinearLayout edit = new LinearLayout(this);
-        edit.setOrientation(LinearLayout.HORIZONTAL);
-        edit.setGravity(Gravity.CENTER_VERTICAL);
-        edit.setPadding(0, dp(4), 0, dp(4));
-        TextView editName = new TextView(this);
-        editName.setText(t("Posición de los controles", "Controls position"));
-        editName.setTextColor(Color.WHITE);
-        editName.setTextSize(17);
-        edit.addView(editName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button editButton = new Button(this);
-        editButton.setAllCaps(false);
-        editButton.setMinWidth(dp(180));
-        editButton.setText(t("Mover", "Move"));
-        edit.addView(editButton);
-        editButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!hasAccess()) {
-                    askAccess();
-                    return;
-                }
-                save();
-                startActivity(new Intent(Launcher.this, ControlsEditor.class));
-            }
-        });
-        root.addView(edit);
-
-        // Custom GPU driver (e.g. Mesa Turnip for Adreno)
-        LinearLayout drvRow = new LinearLayout(this);
-        drvRow.setOrientation(LinearLayout.HORIZONTAL);
-        drvRow.setGravity(Gravity.CENTER_VERTICAL);
-        drvRow.setPadding(0, dp(4), 0, dp(4));
-        driverName = new TextView(this);
-        driverName.setTextColor(Color.WHITE);
-        driverName.setTextSize(17);
-        drvRow.addView(driverName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button drvImport = new Button(this);
-        drvImport.setAllCaps(false);
-        drvImport.setMinWidth(dp(88));
-        drvImport.setText(t("Importar", "Import"));
-        drvRow.addView(drvImport);
-        Button drvRemove = new Button(this);
-        drvRemove.setAllCaps(false);
-        drvRemove.setMinWidth(dp(88));
-        drvRemove.setText(t("Quitar", "Remove"));
-        drvRow.addView(drvRemove);
-        drvImport.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pick(PICK_DRIVER, "*/*", false);
-            }
-        });
-        drvRemove.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                removeDriver();
-            }
-        });
-        root.addView(drvRow);
-        showDriver();
-
-        // Debug logs export
-        LinearLayout logsRow = new LinearLayout(this);
-        logsRow.setOrientation(LinearLayout.HORIZONTAL);
-        logsRow.setGravity(Gravity.CENTER_VERTICAL);
-        logsRow.setPadding(0, dp(4), 0, dp(4));
-        TextView logsName = new TextView(this);
-        logsName.setText(t("Registros de errores", "Debug logs"));
-        logsName.setTextColor(Color.WHITE);
-        logsName.setTextSize(17);
-        logsRow.addView(logsName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button logsButton = new Button(this);
-        logsButton.setAllCaps(false);
-        logsButton.setMinWidth(dp(180));
-        logsButton.setText(t("Exportar registros", "Export logs"));
-        logsButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                exportLogs();
-            }
-        });
-        logsRow.addView(logsButton);
-        root.addView(logsRow);
-
-        play = new Button(this);
-        play.setTextSize(20);
-        play.setAllCaps(false);
-        play.setBackgroundColor(Color.rgb(255, 205, 0));
-        play.setTextColor(Color.BLACK);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64));
-        lp.topMargin = dp(18);
-        root.addView(play, lp);
-        play.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (readyToPlay()) launch();
-            }
-        });
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        setContentView(scroll);
     }
 
     String displayName(Uri uri) {
@@ -689,14 +1086,53 @@ public class Launcher extends Activity {
         return last == null ? "game.nsp" : last.substring(last.lastIndexOf('/') + 1);
     }
 
+    void syncUi() {
+        updatingUi = true;
+        try {
+            boolean perf = perfModeOn();
+            if (perfSwitch != null) perfSwitch.setChecked(perf);
+            if (sceneScaleBlock != null) sceneScaleBlock.setVisibility(perf ? View.VISIBLE : View.GONE);
+            if (perfNote != null) {
+                String scaleLabel = sceneScalePref().equals("0.5") ? "50%"
+                        : sceneScalePref().equals("0.6") ? "60%"
+                        : sceneScalePref().equals("0.75") ? "75%" : "100%";
+                perfNote.setText(perf
+                        ? t("Activo · 3D " + scaleLabel + " · pantalla " + screenResolution(),
+                            "On · 3D " + scaleLabel + " · screen " + screenResolution())
+                        : t("Desactivado · calidad original (3D 100%) · pantalla " + screenResolution(),
+                            "Off · original quality (3D 100%) · screen " + screenResolution()));
+            }
+            for (SwitchRow r : switchRows) r.view.setChecked(r.isOn(config));
+            if (touchOptions != null) {
+                String ts = config.containsKey("NX_TOUCH_SHOW") ? config.get("NX_TOUCH_SHOW") : "1";
+                touchOptions.setVisibility("1".equals(ts) ? View.VISIBLE : View.GONE);
+            }
+            for (ChoiceRow cr : choiceBlocks) {
+                String cur = choiceCurrent(cr.key);
+                for (int i = 0; i < cr.buttons.size(); i++)
+                    styleChip(cr.buttons.get(i), cr.values[i].equals(cur));
+            }
+            if (gameSummary != null) {
+                String gn = gameName();
+                gameSummary.setText(gn == null || gn.isEmpty() ? t("Sin archivo seleccionado", "No file selected") : gn);
+            }
+            if (keysSummary != null)
+                keysSummary.setText(hasKeys() ? t("prod.keys cargado", "prod.keys loaded") : t("Falta prod.keys", "prod.keys missing"));
+            if (onlineSummary != null) {
+                String srv = prefs().getString("nex_server", "").trim();
+                onlineSummary.setText(srv.isEmpty()
+                        ? t("Offline (sin servidor configurado)", "Offline (no server configured)")
+                        : t("Servidor: ", "Server: ") + srv);
+            }
+            showDriver();
+        } finally {
+            updatingUi = false;
+        }
+    }
+
     void refresh() {
         load();
-        for (Option o : options) {
-            String v = config.get(o.key);
-            for (int k = 0; v != null && k < o.values.length; k++)
-                if (o.values[k].equals(v)) o.pick = k;
-        }
-        updateButtons(getWindow().getDecorView());
+        syncUi();
         if (!hasAccess()) {
             status.setText(t("Hace falta el permiso de acceso a todos los archivos para leer los datos del juego.",
                     "All-files access is needed to read the game data."));
@@ -722,16 +1158,6 @@ public class Launcher extends Activity {
         } else {
             status.setText(t("Datos listos: ", "Data ready: ") + (gameUri() != null ? gameName() : dataDir().getPath()));
             play.setText(t("Jugar", "Play"));
-        }
-    }
-
-    void updateButtons(View v) {
-        if (v instanceof Button && v.getTag() instanceof Option) {
-            Option o = (Option) v.getTag();
-            ((Button) v).setText((es ? o.labelsEs : o.labelsEn)[o.pick]);
-        } else if (v instanceof android.view.ViewGroup) {
-            android.view.ViewGroup g = (android.view.ViewGroup) v;
-            for (int k = 0; k < g.getChildCount(); k++) updateButtons(g.getChildAt(k));
         }
     }
 
@@ -818,29 +1244,40 @@ public class Launcher extends Activity {
     // config.txt for the next start.
     void save() {
         if (!hasAccess() || !dataDir().isDirectory()) return;
-        load();
-        // lines an earlier build with online play may have left
+        // Lines an earlier build with online play may have left.
         for (String k : new String[] {"net_host", "net_join", "net_wait_s", "net_port", "net_route", "net_delay"})
             config.remove(k);
-        for (Option o : options) config.put(o.key, o.values[o.pick]);
-        final String hh = config.get("NX_HANDHELD");
-        if ("0".equals(hh)) {
-            config.put("resolution", "1080p");
-            config.put("NX_RENDER_RES", "1080p");
-            config.put("NX_RES", "1080p");
-        } else {
-            config.put("resolution", "720p");
-            config.put("NX_RENDER_RES", "720p");
-            config.put("NX_RES", "720p");
-        }
-        for (String k : new String[] {"RENDER_SCALE", "NX_ANISO_MAX", "NX_LOD_BIAS", "NX_SHADOWS"}) config.remove(k);
-        // P4AU's logic counts frames (a fighting game): always its own 60 fps, never capped lower.
-        config.put("NX_FPS_CAP", "60");
+        setDefault(config, "GRAPHICS", "high");
+        setDefault(config, "NX_STRETCH", "0");
+        setDefault(config, "NX_FRAMESKIP", "0");
+        setDefault(config, "NX_SHOW_FPS", "0");
+        setDefault(config, "NX_TOUCH_SHOW", "1");
+        setDefault(config, "NX_TOUCH_HIDE", "0");
+        setDefault(config, "NX_TOUCH_SIZE", "100");
+        setDefault(config, "NX_TOUCH_OPACITY", "85");
+        setDefault(config, "NX_GAMEPAD_LAYOUT", "0");
+        setDefault(config, "scene_scale_pref", "0.5");
+        setDefault(config, "NX_PERF_MODE", perfModeOn() ? "1" : "0");
+
+        final String prefScale = sceneScalePref();
+        final boolean perf = perfModeOn();
+        config.put("scene_scale_pref", prefScale);
+        config.put("NX_PERF_MODE", perf ? "1" : "0");
+        config.put("NX_SCENE_SCALE", perf ? prefScale : "1.0");
+
+        final String res = screenResolution();
+        config.put("resolution", res);
+        config.put("NX_RES", res);
+        config.put("NX_RENDER_RES", renderResolution(res));
+        config.put("NX_HANDHELD", "1080p".equals(res) ? "0" : "1");
+
+        for (String k : new String[] {"RENDER_SCALE", "NX_ANISO_MAX", "NX_LOD_BIAS", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+            config.remove(k);
         final String preset = config.get("GRAPHICS");
         if ("low".equals(preset)) config.put("NX_LOD_BIAS", "1");
         else if ("medium".equals(preset)) config.put("NX_LOD_BIAS", "0.5");
+        // P4AU's logic counts frames (a fighting game): always its own 60 fps, never capped lower.
+        config.put("NX_FPS_CAP", "60");
         writeConfig(new File(dataDir(), "config.txt"), config);
     }
-
-    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }

@@ -9,6 +9,7 @@
 // the regions do not overlap; overlapping ones are dropped (G10). NX_COPY_NO_SAME_IMAGE=1: all dropped, the old way.
 // P5R also fills textures from buffers and clears them outside passes (CopyBufferToTexture, ClearTexture, below).
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -117,6 +118,33 @@ void general_barrier(VkCommandBuffer cb, const GpuImage& img) {
 // Half-open ranges [a0, a0 + an) and [b0, b0 + bn) intersect.
 bool ranges_meet(int64_t a0, int64_t an, int64_t b0, int64_t bn) { return a0 < b0 + bn && b0 < a0 + an; }
 
+// NX_SCENE_SCALE: a scaled render target image is smaller than its guest texture dimensions. Copies, blits and
+// clears use guest pixel coordinates, so map every rectangle to the real image dimensions (and let a copy between
+// different scales become a blit, not an out-of-bounds copy that reads/writes past the smaller image).
+struct ScaledRect {
+    int32_t x = 0, y = 0, w = 0, h = 0;
+};
+double image_scale_factor(const GpuImage& img, const Texture* t, bool x_axis, uint32_t level) {
+    if (!t || !t->width || !t->height) return 1.0;
+    uint32_t idim = std::max(1u, (x_axis ? img.width : img.height) >> level);
+    uint32_t gdim = std::max(1u, (x_axis ? t->width : t->height) >> level);
+    return double(idim) / double(gdim);
+}
+ScaledRect scale_copy_rect(const GpuImage& img, const Texture* t, uint32_t level, int32_t x, int32_t y,
+                           int32_t w, int32_t h) {
+    double sx = image_scale_factor(img, t, true, level), sy = image_scale_factor(img, t, false, level);
+    int64_t lw = std::max(1u, img.width >> level), lh = std::max(1u, img.height >> level);
+    int64_t x0 = std::llround(double(x) * sx), y0 = std::llround(double(y) * sy);
+    int64_t x1 = std::llround(double(x + w) * sx), y1 = std::llround(double(y + h) * sy);
+    x0 = std::clamp<int64_t>(x0, 0, lw), y0 = std::clamp<int64_t>(y0, 0, lh);
+    x1 = std::clamp<int64_t>(x1, 0, lw), y1 = std::clamp<int64_t>(y1, 0, lh);
+    if (x0 >= lw) x0 = lw - 1;
+    if (y0 >= lh) y0 = lh - 1;
+    if (x1 <= x0) x1 = std::min<int64_t>(lw, x0 + 1);
+    if (y1 <= y0) y1 = std::min<int64_t>(lh, y0 + 1);
+    return {int32_t(x0), int32_t(y0), int32_t(x1 - x0), int32_t(y1 - y0)};
+}
+
 uint64_t g_same_image = 0, g_same_overlap = 0;
 
 }  // namespace
@@ -145,11 +173,13 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     VkImageSubresourceLayers ds = sub(*dst, dl, info.dst[2], info.dst[5], info.dst_view.min_layer, d3d);
     int32_t sw = std::max(info.src[3], 1), sh = std::max(info.src[4], 1);
     int32_t dw = std::max(info.dst[3], 1), dh = std::max(info.dst[4], 1);
+    ScaledRect sr = scale_copy_rect(*src, get<Texture>(c.a[0]), sl, info.src[0], info.src[1], sw, sh);
+    ScaledRect dr = scale_copy_rect(*dst, get<Texture>(c.a[1]), dl, info.dst[0], info.dst[1], dw, dh);
     if (same) {
         // One subresource and layer range, and the rectangles (and 3D slices) meet: Vulkan forbids it, dropped.
         bool overlap = ss.mipLevel == ds.mipLevel &&
                        ranges_meet(ss.baseArrayLayer, ss.layerCount, ds.baseArrayLayer, ds.layerCount) &&
-                       ranges_meet(info.src[0], sw, info.dst[0], dw) && ranges_meet(info.src[1], sh, info.dst[1], dh) &&
+                       ranges_meet(sr.x, sr.w, dr.x, dr.w) && ranges_meet(sr.y, sr.h, dr.y, dr.h) &&
                        (!s3d || ranges_meet(info.src[2], std::max(info.src[5], 1), info.dst[2],
                                             std::max(info.dst[5], 1)));
         g_same_image++, g_same_overlap += overlap;
@@ -173,22 +203,22 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     transition(cb, *dst, dly);
     if (same) general_barrier(cb, *src);
     bool mirror = info.flags & (4 | 8 | 16);
-    if (src->format == dst->format && sw == dw && sh == dh && !mirror && ss.layerCount == ds.layerCount) {
+    if (src->format == dst->format && sr.w == dr.w && sr.h == dr.h && !mirror && ss.layerCount == ds.layerCount) {
         VkImageCopy r{};
         r.srcSubresource = ss, r.dstSubresource = ds;
-        r.srcOffset = {info.src[0], info.src[1], s3d ? info.src[2] : 0};
-        r.dstOffset = {info.dst[0], info.dst[1], d3d ? info.dst[2] : 0};
-        r.extent = {uint32_t(sw), uint32_t(sh), s3d ? uint32_t(std::max(info.src[5], 1)) : 1u};
+        r.srcOffset = {sr.x, sr.y, s3d ? info.src[2] : 0};
+        r.dstOffset = {dr.x, dr.y, d3d ? info.dst[2] : 0};
+        r.extent = {uint32_t(sr.w), uint32_t(sr.h), s3d ? uint32_t(std::max(info.src[5], 1)) : 1u};
         p_vkCmdCopyImage(cb, src->image, sly, dst->image, dly, 1, &r);
     } else if (!compressed(src->format) && !compressed(dst->format) && src->aspect == dst->aspect) {
         VkImageBlit b{};
         b.srcSubresource = ss, b.dstSubresource = ds;
         ds.layerCount = ss.layerCount = std::min(ss.layerCount, ds.layerCount);
         b.srcSubresource.layerCount = b.dstSubresource.layerCount = ss.layerCount;
-        b.srcOffsets[0] = {info.src[0], info.src[1], 0};
-        b.srcOffsets[1] = {info.src[0] + sw, info.src[1] + sh, 1};
-        b.dstOffsets[0] = {info.dst[0], info.dst[1], 0};
-        b.dstOffsets[1] = {info.dst[0] + dw, info.dst[1] + dh, 1};
+        b.srcOffsets[0] = {sr.x, sr.y, 0};
+        b.srcOffsets[1] = {sr.x + sr.w, sr.y + sr.h, 1};
+        b.dstOffsets[0] = {dr.x, dr.y, 0};
+        b.dstOffsets[1] = {dr.x + dr.w, dr.y + dr.h, 1};
         if (info.flags & 4) std::swap(b.dstOffsets[0].x, b.dstOffsets[1].x);
         if (info.flags & 8) std::swap(b.dstOffsets[0].y, b.dstOffsets[1].y);
         bool linear = (info.flags & 1) && src->aspect == VK_IMAGE_ASPECT_COLOR_BIT;
@@ -197,7 +227,7 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
         static int logged = 0;
         if (logged++ < 5)
             log("nvn: copy %llx -> %llx not replayed (formats %d -> %d, %dx%d -> %dx%d)", (unsigned long long)c.a[0],
-                (unsigned long long)c.a[1], int(src->format), int(dst->format), sw, sh, dw, dh);
+                (unsigned long long)c.a[1], int(src->format), int(dst->format), sr.w, sr.h, dr.w, dr.h);
         return;
     }
     if (same) general_barrier(cb, *dst);
@@ -236,7 +266,10 @@ void replay_clear_texture(VkCommandBuffer cb, const Cmd& c, const CmdList& list)
     uint32_t level = std::min(info.view.base_level, img->levels - 1);
     uint32_t lw = std::max(1u, img->width >> level), lh = std::max(1u, img->height >> level);
     const int32_t* r = info.region;
-    bool whole = r[0] <= 0 && r[1] <= 0 && r[0] + r[3] >= int32_t(lw) && r[1] + r[4] >= int32_t(lh);
+    double sx = image_scale_factor(*img, t, true, level), sy = image_scale_factor(*img, t, false, level);
+    int64_t rx0 = std::llround(double(r[0]) * sx), ry0 = std::llround(double(r[1]) * sy);
+    int64_t rx1 = std::llround(double(r[0] + r[3]) * sx), ry1 = std::llround(double(r[1] + r[4]) * sy);
+    bool whole = rx0 <= 0 && ry0 <= 0 && rx1 >= int64_t(lw) && ry1 >= int64_t(lh);
     static int logged = 0;
     if (img->aspect != VK_IMAGE_ASPECT_COLOR_BIT || compressed(img->format) || !whole || (c.mask & 15) != 15) {
         if (logged++ < 10)

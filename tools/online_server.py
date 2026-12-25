@@ -76,6 +76,11 @@ SERVER_CONFIG = {
     "max_rooms": 100,
     "allow_new_rooms": True,
     "banned_pids": [],
+    # Optional per-PID external endpoint override ("pid": "ip:port"), for tests through a tunnel/relay.
+    "nat_endpoints": {},
+    # Relay/tunnel tests: advertise each client's public/overridden endpoint in NAT-probe stations too, instead of
+    # its LAN address from Register (keeps P2P probes on the tunnel/loopback path).
+    "probe_station_public": False,
     "require_accounts": False,
     "max_datastore_object_bytes": 16 * 1024 * 1024,
     "max_datastore_objects": 2000,
@@ -1865,6 +1870,21 @@ def _friends(self, req):
     self.send_result(req, out.get())
 
 
+def _nat_endpoint_override(pid):
+    """Manual external endpoint for a PID (config nat_endpoints: {"<pid>": "ip:port"}), or None."""
+    table = SERVER_CONFIG.get("nat_endpoints") or {}
+    if not isinstance(table, dict) or pid is None:
+        return None
+    value = table.get(str(pid))
+    if not value:
+        return None
+    try:
+        host, port = str(value).rsplit(":", 1)
+        return host.strip(), int(port)
+    except Exception:
+        return None
+
+
 def _nattraversal(self, req):
     s, method, body = self.settings, req["method"], req["body"]
     st = nex_streams.StreamIn(body, s)
@@ -1873,15 +1893,19 @@ def _nattraversal(self, req):
         try:
             natm, natf, rtt = st.u32(), st.u32(), st.u32()
             self.natm, self.natf = natm, natf
-            now_m = time.monotonic()
-            with NAT_OUT_LOCK:
-                # associate this NEX connection with the most recent NNCS probe source endpoint (same peer IP)
-                for i in range(len(NAT_PENDING_ENDPOINTS) - 1, -1, -1):
-                    t, ip, port = NAT_PENDING_ENDPOINTS[i]
-                    if ip == self.peer_ip and now_m - t < 5.0:
-                        self.public_ip, self.public_port = ip, port
-                        del NAT_PENDING_ENDPOINTS[:i + 1]
-                        break
+            override = _nat_endpoint_override(self.pid)
+            if override:
+                self.public_ip, self.public_port = override
+            else:
+                now_m = time.monotonic()
+                with NAT_OUT_LOCK:
+                    # associate this NEX connection with the most recent NNCS probe source endpoint (same peer IP)
+                    for i in range(len(NAT_PENDING_ENDPOINTS) - 1, -1, -1):
+                        t, ip, port = NAT_PENDING_ENDPOINTS[i]
+                        if ip == self.peer_ip and now_m - t < 5.0:
+                            self.public_ip, self.public_port = ip, port
+                            del NAT_PENDING_ENDPOINTS[:i + 1]
+                            break
             emit(f"{now()} NAT   report properties natm={natm} natf={natf} rtt={rtt} "
                  f"endpoint={self.public_ip}:{self.public_port}")
         except Exception as e:
@@ -1889,6 +1913,9 @@ def _nattraversal(self, req):
     elif method in (1, 3):  # RequestProbeInitiation / Ext
         targets = st.list(st.stationurl)
         station_to_probe = st.stationurl() if method == 3 else None
+        override = _nat_endpoint_override(self.pid)
+        if override and not (self.public_ip and self.public_port):
+            self.public_ip, self.public_port = override
         if station_to_probe is None:
             ip = self.public_ip or self.peer_ip
             port = self.public_port or 0
@@ -1898,22 +1925,31 @@ def _nattraversal(self, req):
         # Fill in the private probe endpoint and allow the target to initiate its probe: the game expects
         # the server-forwarded station to carry Ntrpa/Ntrpp and probeinit=1 (its own request sometimes omits them).
         try:
-            private_ip = self.peer_ip
-            for u in getattr(self, "urls", []) or []:
-                su = str(u)
-                for part in su.split(":/", 1)[-1].split(";"):
-                    if part.startswith("address="):
-                        private_ip = part.split("=", 1)[1]
-                        break
-            port_str = station_to_probe["port"]
-            try:
-                pport = int(port_str)
-            except Exception:
-                pport = self.public_port or 0
-            if not station_to_probe["Ntrpa"]:
-                station_to_probe["Ntrpa"] = private_ip
-            if not station_to_probe["Ntrpp"]:
-                station_to_probe["Ntrpp"] = pport
+            force_public = bool(SERVER_CONFIG.get("probe_station_public"))
+            public_ip = self.public_ip or (override[0] if override else None)
+            public_port = self.public_port or (override[1] if override else None)
+            if force_public and public_ip and public_port:
+                station_to_probe["address"] = public_ip
+                station_to_probe["port"] = str(public_port)
+                station_to_probe["Ntrpa"] = public_ip
+                station_to_probe["Ntrpp"] = str(public_port)
+            else:
+                private_ip = self.peer_ip
+                for u in getattr(self, "urls", []) or []:
+                    su = str(u)
+                    for part in su.split(":/", 1)[-1].split(";"):
+                        if part.startswith("address="):
+                            private_ip = part.split("=", 1)[1]
+                            break
+                port_str = station_to_probe["port"]
+                try:
+                    pport = int(port_str)
+                except Exception:
+                    pport = self.public_port or 0
+                if not station_to_probe["Ntrpa"]:
+                    station_to_probe["Ntrpa"] = private_ip
+                if not station_to_probe["Ntrpp"]:
+                    station_to_probe["Ntrpp"] = pport
             station_to_probe["probeinit"] = 1
         except Exception as e:
             emit(f"{now()} NAT   probe URL augment warning: {e}")

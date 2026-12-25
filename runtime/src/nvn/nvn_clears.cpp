@@ -10,6 +10,7 @@
 // rectangle, or, masked, a fullscreen draw with that write mask (nvn_mask_clear.cpp). NX_CLEARS_SCISSOR=1 (off: it broke the course) and
 // NX_CLEARS_NO_MASK=1: whole-target and all-channel clears, the old way (bisecting).
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -226,9 +227,15 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
     VkRect2D rect{{0, 0}, full};
     if (!no_scissor && replay::g_state.has_scissor) {
         const int32_t* s = replay::g_state.scissor;
-        int64_t x0 = std::max(0, s[0]), y0 = std::max(0, s[1]);
-        int64_t x1 = std::min<int64_t>(int64_t(s[0]) + std::max(0, s[2]), full.width);
-        int64_t y1 = std::min<int64_t>(int64_t(s[1]) + std::max(0, s[3]), full.height);
+        const Texture* gt = get<Texture>(guest);
+        double sx = gt && gt->width ? double(full.width) / double(std::max(1u, gt->width >> level)) : 1.0;
+        double sy = gt && gt->height ? double(full.height) / double(std::max(1u, gt->height >> level)) : 1.0;
+        int64_t x0 = std::llround(double(std::max(0, s[0])) * sx);
+        int64_t y0 = std::llround(double(std::max(0, s[1])) * sy);
+        int64_t x1 = std::llround(double(int64_t(s[0]) + std::max(0, s[2])) * sx);
+        int64_t y1 = std::llround(double(int64_t(s[1]) + std::max(0, s[3])) * sy);
+        x0 = std::clamp<int64_t>(x0, 0, full.width), y0 = std::clamp<int64_t>(y0, 0, full.height);
+        x1 = std::clamp<int64_t>(x1, 0, full.width), y1 = std::clamp<int64_t>(y1, 0, full.height);
         if (x1 <= x0 || y1 <= y0) return;  // nothing of the target inside the scissor
         rect = {{int32_t(x0), int32_t(y0)}, {uint32_t(x1 - x0), uint32_t(y1 - y0)}};
         if (img->uw) {  // NX_ULTRAWIDE

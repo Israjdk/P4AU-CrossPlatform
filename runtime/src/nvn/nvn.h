@@ -288,6 +288,9 @@ bool astc_decoded(uint32_t format);  // an ASTC format this device gets as RGBA8
 // combined depth/stencil formats, whose NVN size (format_block) is the host's. Differs from the NVN size where a
 // format is stored wider than the game's: 0x3f R11G11B10F is 4 bytes in NVN, RGBA16F (8) here.
 uint32_t vk_block_bytes(VkFormat format);
+// NX_SCENE_SCALE: render targets and window textures at a fraction of their size (nvn_image.cpp). 1 when off.
+float scene_render_scale();
+float texture_render_scale(const Texture& t);
 
 // NVN enums -> Vulkan (nvn_enums.cpp).
 VkBlendFactor vk_blend_factor(uint32_t f);

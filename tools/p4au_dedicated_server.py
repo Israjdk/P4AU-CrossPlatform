@@ -55,6 +55,8 @@ DEFAULT_CONFIG = {
     "max_datastore_objects": 2000,
     "max_connections_per_ip": 32,
     "banned_pids": [],
+    "nat_endpoints": {},
+    "probe_station_public": False,
     "admin_bind": "127.0.0.1",
     "admin_port": 8081,
     "admin_password": "",
@@ -117,6 +119,8 @@ def apply_runtime_config():
         "max_datastore_objects": int(cfg.get("max_datastore_objects", 2000)),
         "max_connections_per_ip": int(cfg.get("max_connections_per_ip", 32)),
         "banned_pids": list(cfg["banned_pids"]),
+        "nat_endpoints": dict(cfg.get("nat_endpoints") or {}),
+        "probe_station_public": bool(cfg.get("probe_station_public", False)),
         "nex_port": cfg["nex_port"],
         "public_address": cfg["public_address"],
         "database_file": cfg.get("database_file", "private/p4au/dedicated.db"),
@@ -155,6 +159,8 @@ def load_config(path, overrides):
     if not isinstance(cfg.get("banned_pids"), list):
         cfg["banned_pids"] = []
     cfg["banned_pids"] = sorted({int(x) for x in cfg["banned_pids"] if str(x).lstrip("-").isdigit()})
+    if not isinstance(cfg.get("nat_endpoints"), dict):
+        cfg["nat_endpoints"] = {}
     cfg["admin_password"] = str(cfg.get("admin_password", "") or "")
     cfg["admin_password_hash"] = str(cfg.get("admin_password_hash", "") or "")
     _write_config_file(path, cfg)

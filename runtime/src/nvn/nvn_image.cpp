@@ -77,6 +77,24 @@ struct StorageKey {
 };
 std::map<StorageKey, std::weak_ptr<GpuImage>> g_live_images;
 
+float scene_render_scale() {
+    static const float scale = [] {
+        const char* e = std::getenv("NX_SCENE_SCALE");
+        float v = e ? float(std::atof(e)) : 1.0f;
+        return v > 0.2f && v < 1.0f ? v : 1.0f;
+    }();
+    return scale;
+}
+
+float texture_render_scale(const Texture& t) {
+    const float scale = scene_render_scale();
+    if (scale >= 1.0f) return 1.0f;
+    // Only P4AU's 1280x768 (5:3) scene colour/depth targets: other render targets (menu layers, bloom chain, window
+    // textures) keep their size so the menus and post chain keep rendering.
+    if (t.target != 1 || (t.flags & 1) || !(t.flags & 8) || t.width != 1280 || t.height != 768) return 1.0f;
+    return scale;
+}
+
 GpuImage* image_of(uint64_t guest) {
     Texture* t = get<Texture>(guest);
     if (!t) return nullptr;
@@ -122,8 +140,11 @@ GpuImage* image_of(uint64_t guest) {
                   : aspect == 2 ? VK_IMAGE_ASPECT_STENCIL_BIT
                                 : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     bool one_d = vk_1d_images() && (t->target == 0 || t->target == 3);  // else 2D images of height 1 (G8)
-    img->width = std::max(1u, t->width);
-    img->height = (t->target == 0 || t->target == 3) && !one_d ? 1u : std::max(1u, t->height);
+    const float rscale = texture_render_scale(*t);
+    img->width = std::max(1u, uint32_t(float(t->width) * rscale + 0.5f));
+    img->height = (t->target == 0 || t->target == 3) && !one_d
+                      ? 1u
+                      : std::max(1u, uint32_t(float(t->height) * rscale + 0.5f));
     img->levels = std::max(1u, t->levels);
     uint32_t depth = std::max(1u, t->target == 3 && !one_d && t->depth <= 1 ? t->height : t->depth);  // GL-style layers
     bool is3d = t->target == 2, cube = t->target == 8 || t->target == 9;

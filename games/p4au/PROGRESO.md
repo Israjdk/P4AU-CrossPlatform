@@ -1,6 +1,6 @@
 # Port nativo de Persona 4 Arena Ultimax a Android — progreso
 
-Última actualización: 2026-12-25 (online único del juego con servidor privado NEX + dedicado/panel web, cuentas SQLite, Ranking2/Referee, launcher Python sin compilar y documentación/despliegue)
+Última actualización: 2026-12-25 (Android: 60 fps, controles táctiles ligeros, launcher nuevo, resoluciones hasta 480p, modo rendimiento reversible, estabilidad y online PC–móvil por túnel ADB)
 
 > **Nota (2026-12-25):** el único modo online es el menú RED (`nn::nex`) del juego contra
 > `tools/online_server.py` / `tools/p4au_dedicated_server.py` (ver `docs/servidor-dedicado.md` y
@@ -483,3 +483,29 @@ compilan; en PC arranca a 60 fps (`runs/p5rfix1`). Sin probar en la tablet.
 - **Verificación**: launcher Python `--check` OK; probado bajo Xvfb con zenity: menú principal, configurar servidor,
   diálogo de prueba de conexión y selector de archivos; `ninja`/`ctest` y tests Python OK. Captura nueva en
   `docs/media/p4au/launcher_menu.png`.
+
+### 2026-12-25 (Android): rendimiento 60 fps, controles táctiles, launcher, 480p y estabilidad
+
+- **Controles táctiles sin coste**: el overlay de botones se dibujaba en el shader de presentación recorriendo ~15
+  círculos por cada píxel (~7 ms/frame en Mali-G57; 23,3 ms de GPU y ~43 fps en combate). Ahora es un pipeline
+  propio (`tools/shaders/overlay/overlay.vert|frag`) con un quad por botón y mezcla premultiplicada; sólo se
+  rasteriza la zona de cada botón. Medido con controles visibles a 720p y `NX_SCENE_SCALE=0.5`:
+  **~60 fps, ~16,2 ms/frame de GPU, present ~1,2 ms**.
+- **Modo rendimiento reversible y resoluciones**: `NX_SCENE_SCALE` (0.5 por defecto en modo rendimiento, 1.0 al
+  desactivarlo) escala los targets 3D de 1280x768; `parse_target_h` acepta cualquier `NNNp` y el launcher ofrece
+  480p, 540p, 600p, 720p y 1080p. Probado 480p en combate a ~60 fps (`replay` ~7,6 ms).
+- **Bug gráfico de escalado corregido**: con la escena a media resolución, las copias/blits/clears entre targets
+  usaban coordenadas de invitado (1280x768) sobre imágenes de 640x384, provocando lecturas/escrituras fuera de
+  rango (parpadeo de fondo y personajes y bloques de colores en combate). `nvn_copy.cpp` traduce ahora cada
+  rectángulo al tamaño real de cada imagen y usa blit si origen/destino tienen escalas distintas; `nvn_clears.cpp`
+  escala también el scissor de clears. Las texturas que comparten memoria siguen compartiendo la misma imagen.
+- **Estabilidad**: sin crashes en pruebas limpias a escala 0.5 y 1.0; `game.cpp` evita hooks sobre ejecución nativa
+  (NCE); `NX_FRAMESKIP=0` por defecto en el launcher; revertidos los experimentos de bloom/menús.
+- **Rendimiento**: CRC32 AArch64 en `hash_memory` (buffer cache), `NX_SCENE_SCALE` + present pass; la APK es
+  `0.4.0` (`versionCode 13`) con permiso `INTERNET`.
+- **Launcher Android**: UI por tarjetas y secciones, interruptores y chips, pantalla completa inmersiva, modo
+  rendimiento, resolución, escala 3D, controles táctiles, online privado, driver GPU, icono y exportación de logs.
+- **Online PC–móvil**: `tools/online_server.py` admite `nat_endpoints` (endpoint externo por PID) y
+  `probe_station_public` para pruebas por túnel ADB (`adb reverse` TCP NEX y túnel UDP↔TCP); probado PC y móvil
+  autenticando, creando/unéndose a la misma sala y intercambiando probes NAT a través del túnel. El adaptador USB
+  del disco externo falló durante la sesión; el proyecto se movió al SSD principal.

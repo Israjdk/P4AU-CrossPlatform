@@ -62,13 +62,19 @@ const uint32_t kVertex[] = {
     0x0000002d, 0x0000002b, 0x000100fd, 0x00010038,
 };
 
-// The picture and the touch controls: tools/shaders/present/present.frag (+ overlay.glsl), kFragment.
+// The picture: tools/shaders/present/present.frag, kFragment.
 #include "nvn_present_spirv.inc"
+// The touch controls: tools/shaders/overlay/overlay.vert + overlay.frag (one small quad per shape).
+#include "nvn_overlay_spirv.inc"
 
-constexpr size_t kOverlayMax = 32;  // Overlay.shape[32] in tools/shaders/present/overlay.glsl
+constexpr size_t kOverlayMax = 32;  // OverlayShape count per frame
 
 struct Push {
     float rot[4], off[4], box[4], crop[4];
+};
+
+struct OverlayVert {
+    float pos[2], local[2], info[4];
 };
 
 #include "nvn_fsr_spirv.inc"
@@ -79,6 +85,8 @@ struct Pass {
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout overlay_layout = VK_NULL_HANDLE;
+    VkPipeline overlay = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     std::vector<VkImageView> views;
     std::vector<VkFramebuffer> framebuffers;
@@ -205,6 +213,60 @@ bool build_pipeline(VkRenderPass pass, const uint32_t* code, size_t bytes, VkPip
     return r == VK_SUCCESS;
 }
 
+// The touch-control overlay: per-shape quads in one vertex buffer, premultiplied alpha over the picture. The fragment
+// shader only runs inside the small quads, not on every screen pixel.
+bool build_overlay_pipeline(VkRenderPass pass, VkPipeline* out) {
+    VkDevice d = vk_device();
+    if (!g.overlay_layout) {
+        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        if (p_vkCreatePipelineLayout(d, &pli, nullptr, &g.overlay_layout) != VK_SUCCESS) return false;
+    }
+    VkShaderModule vs = module(kOverlayVert, sizeof kOverlayVert), fs = module(kOverlayFrag, sizeof kOverlayFrag);
+    VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
+                                                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT, stages[0].module = vs, stages[0].pName = "main";
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT, stages[1].module = fs, stages[1].pName = "main";
+    VkVertexInputBindingDescription bind{0, sizeof(OverlayVert), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attr[3] = {
+        {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
+        {1, 0, VK_FORMAT_R32G32_SFLOAT, 8},
+        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}};
+    VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vin.vertexBindingDescriptionCount = 1, vin.pVertexBindingDescriptions = &bind;
+    vin.vertexAttributeDescriptionCount = 3, vin.pVertexAttributeDescriptions = attr;
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL, rs.cullMode = VK_CULL_MODE_NONE, rs.lineWidth = 1;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    blend.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1, cb.pAttachments = &blend;
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    ds.dynamicStateCount = 2, ds.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.stageCount = 2, gp.pStages = stages;
+    gp.pVertexInputState = &vin, gp.pInputAssemblyState = &ia, gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs, gp.pMultisampleState = &ms, gp.pColorBlendState = &cb, gp.pDynamicState = &ds;
+    gp.layout = g.overlay_layout, gp.renderPass = pass;
+    VkResult r = p_vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &gp, nullptr, out);
+    p_vkDestroyShaderModule(d, vs, nullptr);
+    p_vkDestroyShaderModule(d, fs, nullptr);
+    return r == VK_SUCCESS;
+}
+
 // FSR's render pass (RGBA16F, left readable by the main pass) and the two pipelines.
 bool make_fsr() {
     VkDevice d = vk_device();
@@ -272,11 +334,10 @@ bool make_pipeline(VkFormat format) {
     si.magFilter = si.minFilter = VK_FILTER_LINEAR;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (p_vkCreateSampler(d, &si, nullptr, &g.sampler) != VK_SUCCESS) return false;
-    VkDescriptorSetLayoutBinding b[2] = {
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &g.sampler},
-        {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                                      VK_SHADER_STAGE_FRAGMENT_BIT, &g.sampler};
     VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dli.bindingCount = 2, dli.pBindings = b;
+    dli.bindingCount = 1, dli.pBindings = &b;
     if (p_vkCreateDescriptorSetLayout(d, &dli, nullptr, &g.set_layout) != VK_SUCCESS) return false;
     VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -285,6 +346,10 @@ bool make_pipeline(VkFormat format) {
     if (p_vkCreatePipelineLayout(d, &pli, nullptr, &g.layout) != VK_SUCCESS) return false;
 
     VkResult ok = build_pipeline(g.render_pass, kFragment, sizeof kFragment, &g.pipeline) ? VK_SUCCESS : VK_ERROR_UNKNOWN;
+    if (ok == VK_SUCCESS && !build_overlay_pipeline(g.render_pass, &g.overlay)) {
+        log("nvn/vk: overlay pipeline unavailable: touch controls hidden");
+        g.overlay = VK_NULL_HANDLE;
+    }
     if (ok == VK_SUCCESS && fsr_on() && !make_fsr()) log("nvn/vk: FSR unavailable: plain scaling");
     g.format = format;
     return ok == VK_SUCCESS;
@@ -329,8 +394,9 @@ bool present_pass_targets(VkFormat format, const std::vector<VkImage>& images, V
     if (g.format != format && g.pipeline) {  // a new swapchain format: a new render pass and pipeline
         VkDevice d = vk_device();
         p_vkDestroyPipeline(d, g.pipeline, nullptr);
+        if (g.overlay) p_vkDestroyPipeline(d, g.overlay, nullptr);
         p_vkDestroyRenderPass(d, g.render_pass, nullptr);
-        g.pipeline = VK_NULL_HANDLE, g.render_pass = VK_NULL_HANDLE;
+        g.pipeline = VK_NULL_HANDLE, g.overlay = VK_NULL_HANDLE, g.render_pass = VK_NULL_HANDLE;
         if (g.easu) p_vkDestroyPipeline(d, g.easu, nullptr);
         if (g.rcas) p_vkDestroyPipeline(d, g.rcas, nullptr);
         if (g.easu_pass) p_vkDestroyRenderPass(d, g.easu_pass, nullptr);
@@ -365,20 +431,15 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         src.view_type != VK_IMAGE_VIEW_TYPE_2D || !(src.aspect & VK_IMAGE_ASPECT_COLOR_BIT))
         return false;
     transition(cb, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    // The set and the circles' uniform data come from this submit's slot (descriptor pool and upload ring, reset when
-    // the slot is retired): nothing a frame still in flight reads is written. Per swapchain image they were not safe
+    // The set and the overlay vertices come from this submit's slot (descriptor pool and upload ring, reset when the
+    // slot is retired): nothing a frame still in flight reads is written. Per swapchain image they were not safe
     // (MAILBOX can hand an image back before the frame that last drew into it finished; review of DEBUG-2.md #88).
     VkDescriptorSet set = descriptor_set(g.set_layout);
-    Upload ubo = upload_alloc(sizeof(float) * 4 * kOverlayMax, 256);
-    std::memset(ubo.ptr, 0, sizeof(float) * 4 * kOverlayMax);
     VkDescriptorImageInfo ii{g.sampler, src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorBufferInfo bi{ubo.buffer, ubo.offset, sizeof(float) * 4 * kOverlayMax};
-    VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-    w[0].dstSet = set, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w[0].pImageInfo = &ii;
-    w[1].dstSet = set, w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    w[1].pBufferInfo = &bi;
-    p_vkUpdateDescriptorSets(vk_device(), 2, w, 0, nullptr);
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = set, w.dstBinding = 0, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    p_vkUpdateDescriptorSets(vk_device(), 1, &w, 0, nullptr);
 
     Push p{};
     // Host uv -> upright uv, undoing the clockwise turn the display applies (as vk_present.cpp).
@@ -428,11 +489,34 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         uint32_t label = (plat::kGlyphDigit0 + v / 10) | (plat::kGlyphDigit0 + v % 10) << 5;
         shapes[count++] = {0.20f, 0.05f, 0.035f, 0.0f, label};
     }
-    auto* dst = reinterpret_cast<float*>(ubo.ptr);
-    for (size_t k = 0; k < count; k++)
-        dst[4 * k] = shapes[k].x, dst[4 * k + 1] = shapes[k].y, dst[4 * k + 2] = shapes[k].r,
-        dst[4 * k + 3] = std::clamp(shapes[k].alpha, 0.0f, 1.0f) + 4.0f * float(shapes[k].label);  // overlay.glsl
-    p.off[2] = float(count), p.off[3] = tw / th;
+    // One quad per shape in framebuffer space (rotation undone), with local coordinates for the shape fragment shader.
+    std::vector<OverlayVert> overlay_verts;
+    if (count && g.overlay) {
+        overlay_verts.reserve(count * 6);
+        const float aspect = tw / th;
+        auto host_uv = [r](float ux, float uy, float& ox, float& oy) {
+            switch (r) {
+                case 1: ox = 1.0f - uy; oy = ux; break;
+                case 2: ox = 1.0f - ux; oy = 1.0f - uy; break;
+                case 3: ox = uy; oy = 1.0f - ux; break;
+                default: ox = ux; oy = uy; break;
+            }
+        };
+        for (size_t k = 0; k < count; k++) {
+            const plat::OverlayShape& s = shapes[k];
+            if (s.r <= 0.0f) continue;
+            const float lim = s.r + 0.005f, hx = lim / aspect, hy = lim;
+            const float alpha = std::clamp(s.alpha, 0.0f, 1.0f), id = float(s.label);
+            auto vertex = [&](float sx, float sy) {
+                float ux, uy;
+                host_uv(s.x + sx * hx, s.y + sy * hy, ux, uy);
+                return OverlayVert{{ux * 2.0f - 1.0f, uy * 2.0f - 1.0f}, {sx * lim, sy * lim}, {s.r, alpha, id, 0.0f}};
+            };
+            OverlayVert a = vertex(-1, -1), b = vertex(1, -1), c = vertex(1, 1), d = vertex(-1, 1);
+            overlay_verts.push_back(a), overlay_verts.push_back(b), overlay_verts.push_back(c);
+            overlay_verts.push_back(a), overlay_verts.push_back(c), overlay_verts.push_back(d);
+        }
+    }
 
     // FSR 1: upscale the shown part into `inter` (the picture's size on the target), then sharpen it in the main pass.
     uint32_t out_w = uint32_t(bw * tw + 0.5f), out_h = uint32_t(bh * th + 0.5f);
@@ -459,10 +543,9 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         p_vkCmdEndRenderPass(cb);
         rcas_set = descriptor_set(g.set_layout);
         VkDescriptorImageInfo ri{g.sampler, g.inter_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet rw[2] = {w[0], w[1]};
-        rw[0].dstSet = rcas_set, rw[0].pImageInfo = &ri;
-        rw[1].dstSet = rcas_set;
-        p_vkUpdateDescriptorSets(vk_device(), 2, rw, 0, nullptr);
+        VkWriteDescriptorSet rw = w;
+        rw.dstSet = rcas_set, rw.pImageInfo = &ri;
+        p_vkUpdateDescriptorSets(vk_device(), 1, &rw, 0, nullptr);
         p.crop[0] = float(out_w), p.crop[1] = float(out_h), p.crop[2] = std::exp2(-fsr_sharpness()), p.crop[3] = 0;
     }
 
@@ -478,6 +561,13 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
     p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &main_set, 0, nullptr);
     p_vkCmdPushConstants(cb, g.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
     p_vkCmdDraw(cb, 3, 1, 0, 0);
+    if (!overlay_verts.empty()) {
+        Upload vb = upload_alloc(overlay_verts.size() * sizeof(OverlayVert), 64);
+        std::memcpy(vb.ptr, overlay_verts.data(), overlay_verts.size() * sizeof(OverlayVert));
+        p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.overlay);
+        p_vkCmdBindVertexBuffers(cb, 0, 1, &vb.buffer, &vb.offset);
+        p_vkCmdDraw(cb, uint32_t(overlay_verts.size()), 1, 0, 0);
+    }
     p_vkCmdEndRenderPass(cb);
     return true;
 }

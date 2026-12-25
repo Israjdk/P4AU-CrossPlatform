@@ -584,6 +584,29 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             sc.offset.x = x, sc.extent.width = uint32_t(w);
         }
     }
+    // NX_SCENE_SCALE: the render target is smaller than the guest's resolution; scale its viewport and scissor.
+    float rscale_x = 1.0f, rscale_y = 1.0f;
+    {
+        uint64_t th = t.color_count && t.colors[0] ? t.colors[0] : t.depth;
+        const Texture* txt = th ? get<Texture>(th) : nullptr;
+        GpuImage* img = th ? image_of(th) : nullptr;
+        if (txt && img && txt->width && txt->height) {
+            rscale_x = float(img->width) / float(txt->width);
+            rscale_y = float(img->height) / float(txt->height);
+        }
+    }
+    if (rscale_x != 1.0f || rscale_y != 1.0f) {
+        if (g_state.has_viewport) {
+            vp.x *= rscale_x, vp.y *= rscale_y;
+            vp.width *= rscale_x, vp.height *= rscale_y;
+        }
+        if (g_state.has_scissor) {
+            sc.offset.x = int32_t(std::lround(sc.offset.x * rscale_x));
+            sc.offset.y = int32_t(std::lround(sc.offset.y * rscale_y));
+            sc.extent.width = uint32_t(std::max(0l, std::lround(sc.extent.width * rscale_x)));
+            sc.extent.height = uint32_t(std::max(0l, std::lround(sc.extent.height * rscale_y)));
+        }
+    }
     if (!origin_lower_left()) vp.y += vp.height, vp.height = -vp.height;  // lower-left: Vulkan's own mapping
     set_dynamic(cb, vp, sc);
 

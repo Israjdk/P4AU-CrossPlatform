@@ -76,6 +76,13 @@ void hook_563c(CPU& c) {
 }
 
 void hook(const LoadedModule* m, uint32_t off, Fn& orig, Fn fn) {
+    // Native execution (NX_NCE, Android) has no recompiled function table: these debugging hooks are for the
+    // recompiler builds only. Do not dereference m->table there (a stale NX_P4AU_FOCUS=1 in config.txt crashed boot).
+    if (!m || !m->table || off >= m->info->text_size) {
+        orig = nullptr;
+        log("p4au: hook main+%x skipped (no function table in this build)", off);
+        return;
+    }
     orig = m->table[off / 4];
     if (orig) m->table[off / 4] = fn;
     else log("p4au: no function at main+%x to hook", off);
