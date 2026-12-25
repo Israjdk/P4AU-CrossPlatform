@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DASHBOARD_PATH = Path(__file__).with_name("dashboard.html")
+ASSETS_DIR = Path(__file__).with_name("assets")
 ALLOWED_ACTIONS = {"play", "install", "build", "deps", "quit"}
 
 
@@ -73,8 +74,13 @@ class DashboardServer:
                     if path in ("/", "/index.html"):
                         html = DASHBOARD_PATH.read_bytes()
                         return self._send(200, html, "text/html; charset=utf-8")
-                    if path == "/favicon.ico":
-                        return self._send(204, b"", "image/x-icon")
+                    if path in ("/assets/aigis_icon.png", "/assets/aigis_hero.jpg", "/favicon.ico"):
+                        name = "aigis_icon.png" if path == "/favicon.ico" else path.rsplit("/", 1)[-1]
+                        asset = ASSETS_DIR / name
+                        if asset.is_file():
+                            ctype = "image/png" if name.endswith(".png") else "image/jpeg"
+                            return self._send(200, asset.read_bytes(), ctype)
+                        return self._send(404, b"", "image/png")
                     if path == "/api/state":
                         with lock:
                             state = callbacks["state"]()

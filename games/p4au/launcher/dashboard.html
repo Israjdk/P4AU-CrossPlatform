@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>P4AU Launcher</title>
+<link rel="icon" href="/assets/aigis_icon.png">
 <style>
 :root{
   --bg:#0a0a11; --panel:#131321; --panel2:#18182b; --line:#292940; --line2:#393956;
@@ -17,7 +18,8 @@ button{cursor:pointer}
 #app{display:flex;height:100%;min-height:100%}
 .sidebar{width:228px;flex:0 0 228px;background:linear-gradient(180deg,#121220 0%,#0d0d18 100%);border-right:1px solid var(--line);padding:22px 16px;display:flex;flex-direction:column}
 .brand{display:flex;align-items:center;gap:12px;padding:2px 6px 22px}
-.logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#15151d;font-weight:900;font-size:16px;display:flex;align-items:center;justify-content:center;letter-spacing:-1px;box-shadow:0 6px 22px rgba(255,210,74,.18)}
+.logo{width:46px;height:46px;border-radius:13px;overflow:hidden;background:#181828;border:1px solid rgba(255,210,74,.45);box-shadow:0 6px 22px rgba(255,210,74,.16)}
+.logo img{width:100%;height:100%;object-fit:cover;display:block}
 .brand-title{font-size:19px;font-weight:900;letter-spacing:.06em;line-height:1}
 .brand-sub{font-size:10px;color:var(--dim);letter-spacing:.22em;margin-top:5px}
 .nav{display:flex;flex-direction:column;gap:5px;margin-top:4px}
@@ -59,7 +61,8 @@ button{cursor:pointer}
 .card + .card{margin-top:16px}
 .eyebrow{color:var(--accent);font-size:10.5px;letter-spacing:.2em;font-weight:800;text-transform:uppercase}
 .hero{position:relative;overflow:hidden;padding:26px 26px 24px;min-height:240px;background:radial-gradient(circle at 95% 10%,rgba(255,210,74,.14),transparent 34%),linear-gradient(135deg,#19192d 0%,#11111f 70%)}
-.hero:after{content:"P4";position:absolute;right:12px;bottom:-54px;font-size:190px;font-weight:900;font-style:italic;letter-spacing:-14px;color:rgba(255,255,255,.035);pointer-events:none}
+.hero > *{position:relative;z-index:1}
+.hero:after{content:"";position:absolute;z-index:0;right:-26px;top:-30px;bottom:-30px;width:46%;min-width:330px;background:url('/assets/aigis_hero.jpg') center 38%/cover no-repeat;filter:blur(3px) saturate(.9) brightness(.82);opacity:.34;pointer-events:none;-webkit-mask-image:linear-gradient(to left,rgba(0,0,0,1) 0%,rgba(0,0,0,.72) 48%,rgba(0,0,0,0) 100%);mask-image:linear-gradient(to left,rgba(0,0,0,1) 0%,rgba(0,0,0,.72) 48%,rgba(0,0,0,0) 100%)}
 .hero h1{margin:9px 0 8px;font-size:38px;line-height:1.02;letter-spacing:-1.2px;font-weight:900;max-width:560px}
 .hero p{margin:0;color:#b9b9d2;max-width:520px;line-height:1.55;font-size:13px}
 .hero-actions{display:flex;gap:10px;align-items:center;margin-top:21px;position:relative;z-index:1}
@@ -122,7 +125,7 @@ button{cursor:pointer}
 <div id="app">
   <aside class="sidebar">
     <div class="brand">
-      <div class="logo">P4</div>
+      <div class="logo"><img src="/assets/aigis_icon.png" alt="Aigis"></div>
       <div><div class="brand-title">P4AU</div><div class="brand-sub">LAUNCHER</div></div>
     </div>
     <nav class="nav" id="nav">
