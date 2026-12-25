@@ -282,6 +282,41 @@ class RmcTests(unittest.TestCase):
         self.assertEqual(stats.total_win, 1)
         self.assertEqual(stats.rating_value, 1520)
 
+    def test_unregister_gathering_notifies_owner(self):
+        from nintendo.nex import notification, streams
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        gid = 4242
+        try:
+            srv.MATCH_SESSIONS[gid] = type("Sess", (), {"owner": self.pid})()
+            srv.MATCH_PARTICIPANTS[gid] = [self.pid]
+            req = {"request": True, "protocol": 0x15, "call_id": 33, "method": 2,
+                   "body": struct.pack("<I", gid)}
+            self.session.dispatch_nex(req)
+            self.assertEqual(len(self.sent), 2)
+            ok, call_id, method, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(call_id, 33)
+            self.assertEqual(method, 2)
+            self.assertEqual(body, b"\x01")
+            self.assertNotIn(gid, srv.MATCH_SESSIONS)
+            self.assertNotIn(gid, srv.MATCH_PARTICIPANTS)
+            raw = self.sent.pop(0)
+            self.assertEqual(raw[4] & 0x80, 0x80)
+            self.assertEqual(raw[4] & 0x7F, 0x0E)
+            _, rmc_method = struct.unpack_from("<II", raw, 5)
+            self.assertEqual(rmc_method, 1)
+            st = streams.StreamIn(raw[13:], self.session.settings)
+            ev = st.extract(notification.NotificationEvent)
+            self.assertEqual(ev.type, 109000)
+            self.assertEqual(ev.pid, self.pid)
+            self.assertEqual(ev.param1, gid)
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

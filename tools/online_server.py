@@ -19,8 +19,8 @@ This script completes the WebSocket upgrade and the PRUDPLite handshake, ACKs re
 packets, and logs each DATA payload for the next protocol layer (NEX RMC).
 
 Usage:
-    python3 tools/online_server.py --tcp 8443 --log private/p4au/online_server.log
-    NX_NET_DNS="*=127.0.0.1:8443" ...   (or NX_NET_DNS="*=127.0.0.1" with root on 443)
+    python3 tools/online_server.py --tcp 8080 --log private/p4au/online_server.log
+    NX_NET_DNS="*=127.0.0.1:8080" ...   (or NX_NET_DNS="*=127.0.0.1" with root on 443)
 """
 import argparse
 import base64
@@ -67,7 +67,7 @@ SERVER_CONFIG = {
     "server_name": "p4au-private",
     "motd": "",
     "public_address": "127.0.0.1",
-    "nex_port": 8443,
+    "nex_port": 8080,
     "nncs_ips": ["127.0.0.1", "127.0.0.2"],
     "udp_dummy_ip": "127.0.0.1",
     # Bind all UDP listeners (NNCS NAT check + dummy probes) on this address instead of each nncs IP. "0.0.0.0" makes
@@ -93,7 +93,7 @@ SERVER_CONFIG = {
     "max_fragments_bytes": 1024 * 1024,
 }
 
-SERVER_PORT = 8443
+SERVER_PORT = 8080
 SERVER_ADDRESS = "127.0.0.1"
 STORE = None
 STORE_PATH = "private/p4au/dedicated.db"
@@ -1575,18 +1575,52 @@ def _matchmaking(self, req):
     elif method == 2:  # UnregisterGathering(gid) -> bool
         gid = st.u32()
         with LOCK:
-            MATCH_SESSIONS.pop(gid, None)
-            MATCH_PARTICIPANTS.pop(gid, None)
+            sess = MATCH_SESSIONS.pop(gid, None)
+            parts = list(MATCH_PARTICIPANTS.pop(gid, []))
+        owner = int(getattr(sess, "owner", 0) or 0) if sess is not None else 0
+        if not owner:
+            owner = self.pid or 0
+        if self.pid and self.pid not in parts:
+            parts.append(self.pid)
         emit(f"{now()} MM    unregister_gathering gid={gid}")
         out.bool(True)
+        self.send_result(req, out.get())
+        # NEX Notification 109000 (Gathering unregistered) is sent to every participant, including
+        # the owner: the game's room screen waits for it before leaving the room (without it the
+        # "dissolve room" confirmation closes but the UI stays stuck on the room).
+        for target_pid in parts:
+            conn = CONNECTIONS.get(target_pid) or (self if target_pid == self.pid else None)
+            if conn is not None:
+                try:
+                    conn.send_notification(109000, owner, gid, 0, "", 0)
+                except Exception as e:
+                    emit(f"{now()} MM    unregister notification to pid={target_pid} failed: {e}")
+        return
     elif method == 3:  # UnregisterGatherings(list<gid>) -> bool
         gids = st.list(st.u32)
+        targets = []
         with LOCK:
             for gid in gids:
-                MATCH_SESSIONS.pop(gid, None)
-                MATCH_PARTICIPANTS.pop(gid, None)
+                sess = MATCH_SESSIONS.pop(gid, None)
+                parts = list(MATCH_PARTICIPANTS.pop(gid, []))
+                owner = int(getattr(sess, "owner", 0) or 0) if sess is not None else 0
+                if not owner:
+                    owner = self.pid or 0
+                if self.pid and self.pid not in parts:
+                    parts.append(self.pid)
+                targets.append((gid, owner, parts))
         emit(f"{now()} MM    unregister_gatherings gids={gids}")
         out.bool(True)
+        self.send_result(req, out.get())
+        for gid, owner, parts in targets:
+            for target_pid in parts:
+                conn = CONNECTIONS.get(target_pid) or (self if target_pid == self.pid else None)
+                if conn is not None:
+                    try:
+                        conn.send_notification(109000, owner, gid, 0, "", 0)
+                    except Exception as e:
+                        emit(f"{now()} MM    unregister notification gid={gid} to pid={target_pid} failed: {e}")
+        return
     elif method == 12:  # CancelParticipation(gid, message)
         gid = st.u32()
         msg = st.string()
@@ -2607,7 +2641,7 @@ def start_server(tcp_ports=None, log_path=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--tcp", default="8443", help="comma/range TCP ports (default 8443)")
+    ap.add_argument("--tcp", default="8080", help="comma/range TCP ports (default 8080)")
     ap.add_argument("--log", default="private/p4au/online_server.log",
                     help="log file (default private/p4au/online_server.log)")
     args = ap.parse_args()

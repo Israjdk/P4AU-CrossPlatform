@@ -13,7 +13,7 @@ services:
       - ./data:/data
     environment:
       P4AU_PUBLIC_ADDRESS: "203.0.113.10"   # CHANGE: public IP announced in StationURLs
-      P4AU_NEX_PORT: "8443"
+      P4AU_NEX_PORT: "8080"
       P4AU_ADMIN_BIND: "127.0.0.1"
       P4AU_ADMIN_PORT: "8081"
     # The NNCS IPs (two distinct public IPs) live in /data/dedicated_server.json:

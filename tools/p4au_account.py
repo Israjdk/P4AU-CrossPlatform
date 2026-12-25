@@ -2,8 +2,8 @@
 """Small CLI for the P4AU private server account API (register/login/me/logout).
 
 Used by launcher.sh and useful for scripts/CI:
-    private/venv/bin/python tools/p4au_account.py --server 127.0.0.1:8443 register usuario clave
-    private/venv/bin/python tools/p4au_account.py --server 127.0.0.1:8443 login usuario clave
+    private/venv/bin/python tools/p4au_account.py --server 127.0.0.1:8080 register usuario clave
+    private/venv/bin/python tools/p4au_account.py --server 127.0.0.1:8080 login usuario clave
 """
 import argparse
 import json
@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 
-def split_server(value, default_port=8443):
+def split_server(value, default_port=8080):
     value = (value or "").strip().rstrip("/")
     if value.startswith("http://"):
         value = value[7:]
@@ -55,7 +55,7 @@ def call(server, method, path, payload=None, token=""):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--server", default="127.0.0.1:8443", help="servidor NEX ip:puerto")
+    ap.add_argument("--server", default="127.0.0.1:8080", help="servidor NEX ip:puerto")
     ap.add_argument("--json", action="store_true", help="salida JSON")
     sub = ap.add_subparsers(dest="command", required=True)
     for name in ("register", "login"):

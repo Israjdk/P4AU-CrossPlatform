@@ -36,9 +36,9 @@ BUILD_SCRIPT = ROOT / "games" / "p4au" / "tools" / "build_pc.sh"
 GAME_EXE = DATA_ROOT / "build" / "p4au"
 
 DEFAULT_CONFIG = {
-    "server": "127.0.0.1:8443",
-    "nncs1": "127.0.0.1:8443",
-    "nncs2": "127.0.0.2:8443",
+    "server": "127.0.0.1:8080",
+    "nncs1": "127.0.0.1:10025",
+    "nncs2": "127.0.0.2:10025",
     "user_index": 0,
     "account": {},
     "last_motd": "",
@@ -428,7 +428,7 @@ def run_progress(ui, title, text, cmd, privileged=False, password=None):
     return rc
 
 
-def split_host_port(addr, default_port=8443):
+def split_host_port(addr, default_port=8080):
     s = (addr or "").strip().rstrip("/")
     if s.startswith("http://"):
         s = s[7:]
@@ -639,9 +639,9 @@ def play_game(ui, cfg):
         "NX_HANDHELD": "1",
         "NX_LOG": str(DATA_ROOT / "nx.log"),
     })
-    server = cfg.get("server") or "127.0.0.1:8443"
-    nncs1 = cfg.get("nncs1") or "127.0.0.1:8443"
-    nncs2 = cfg.get("nncs2") or "127.0.0.2:8443"
+    server = cfg.get("server") or "127.0.0.1:8080"
+    nncs1 = cfg.get("nncs1") or "127.0.0.1:10025"
+    nncs2 = cfg.get("nncs2") or "127.0.0.2:10025"
     env["NX_NET_DNS"] = (f"nncs1-%.n.n.srv.nintendo.net={nncs1},"
                          f"nncs2-%.n.n.srv.nintendo.net={nncs2},*={server}")
     acct = cfg.get("account") or {}
@@ -660,13 +660,13 @@ def play_game(ui, cfg):
 
 
 def configure_server(ui, cfg):
-    server = ui.entry("Servidor NEX", "Dirección del servidor NEX (ip:puerto):", cfg.get("server", "127.0.0.1:8443"))
+    server = ui.entry("Servidor NEX", "Dirección del servidor NEX (ip:puerto):", cfg.get("server", "127.0.0.1:8080"))
     if server is None:
         return
-    nncs1 = ui.entry("NNCS 1", "Dirección NNCS 1 (ip:puerto) para el NAT check:", cfg.get("nncs1", "127.0.0.1:8443"))
+    nncs1 = ui.entry("NNCS 1", "Dirección NNCS 1 (ip:puerto) para el NAT check:", cfg.get("nncs1", "127.0.0.1:10025"))
     if nncs1 is None:
         return
-    nncs2 = ui.entry("NNCS 2", "Dirección NNCS 2 (ip:puerto) para el NAT check:", cfg.get("nncs2", "127.0.0.2:8443"))
+    nncs2 = ui.entry("NNCS 2", "Dirección NNCS 2 (ip:puerto) para el NAT check:", cfg.get("nncs2", "127.0.0.2:10025"))
     if nncs2 is None:
         return
     server, nncs1, nncs2 = server.strip(), nncs1.strip(), nncs2.strip()
@@ -701,7 +701,7 @@ def account_show_status(ui, cfg):
     text = f"Usuario: {acct.get('username', '')}\nNickname: {acct.get('nickname', '')}\nPID: {acct['pid']}"
     token = acct.get("token", "")
     if token:
-        status, obj = http_json(cfg.get("server", "127.0.0.1:8443"), "GET", "/api/account/me", token=token)
+        status, obj = http_json(cfg.get("server", "127.0.0.1:8080"), "GET", "/api/account/me", token=token)
         if status == 200 and obj.get("ok"):
             text += "\nSesión: válida en el servidor"
         elif status == 401:
@@ -712,7 +712,7 @@ def account_show_status(ui, cfg):
 
 
 def account_action(ui, cfg, register=False):
-    server = cfg.get("server", "127.0.0.1:8443")
+    server = cfg.get("server", "127.0.0.1:8080")
     username = ui.entry("Cuenta del servidor", "Usuario de la cuenta:", "")
     if not username:
         return
@@ -751,7 +751,7 @@ def account_logout(ui, cfg):
         ui.info("Cuenta del servidor", "No hay cuenta iniciada.")
         return
     if acct.get("token"):
-        http_json(cfg.get("server", "127.0.0.1:8443"), "POST", "/api/account/logout", {}, token=acct["token"])
+        http_json(cfg.get("server", "127.0.0.1:8080"), "POST", "/api/account/logout", {}, token=acct["token"])
     cfg["account"] = {}
     save_config(cfg)
     ui.info("Cuenta del servidor", "Sesión cerrada y cuenta olvidada en este launcher.")
@@ -781,15 +781,15 @@ def account_menu(ui, cfg):
 
 
 def probe_connection(ui, cfg):
-    server = cfg.get("server", "127.0.0.1:8443")
+    server = cfg.get("server", "127.0.0.1:8080")
     host, port = split_host_port(server)
     status, obj = http_json(server, "GET", "/api/community", timeout=4)
     nex_ok = status == 200 and obj.get("ok")
     if nex_ok:
         cfg["last_motd"] = str(obj.get("motd", "") or "")
         save_config(cfg)
-    h1, _ = split_host_port(cfg.get("nncs1", "127.0.0.1:8443"))
-    h2, _ = split_host_port(cfg.get("nncs2", "127.0.0.2:8443"))
+    h1, _ = split_host_port(cfg.get("nncs1", "127.0.0.1:10025"))
+    h2, _ = split_host_port(cfg.get("nncs2", "127.0.0.2:10025"))
     n1_ok = udp_probe(h1, 10025)
     n2_ok = udp_probe(h2, 10025)
     distinct = bool(h1) and h1 != h2

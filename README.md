@@ -99,7 +99,7 @@ bash games/p4au/tools/install_launcher_desktop.sh
 Main actions:
 
 - **Jugar:** launches the game (if it is not installed yet, offers the install wizard). It configures the private
-  server fields (`NEX server`, `NNCS 1`, `NNCS 2`, defaults `127.0.0.1:8443`, `127.0.0.1:8443`, `127.0.0.2:8443`)
+  server fields (`NEX server`, `NNCS 1`, `NNCS 2`, defaults `127.0.0.1:8080`, `127.0.0.1:10025`, `127.0.0.2:10025`)
   and builds `NX_NET_DNS`; the optional server account sets `NX_NEX_PID`. There is no separate offline mode: if the
   server is unreachable, Arcade and Story are still playable in-game.
 - **Instalar juego (ROM + prod.keys):** asks only for your **ROM** (`.nsp`/`.xci`) and **prod.keys** using the
@@ -134,7 +134,7 @@ unhandled-RMC counter.
 
 How it works, in short:
 
-1. **Control plane (`tools/online_server.py`, TCP `8443`)**: the game's RED menu authenticates and makes rooms,
+1. **Control plane (`tools/online_server.py`, TCP `8080`)**: the game's RED menu authenticates and makes rooms,
    matchmaking, Ranking2/Referee, DataStore, account API and NAT-traversal signaling here.
 2. **NAT check (`NNCS`, UDP `10025/10125` on two distinct IPs; `33334/33335` probes)**: both clients discover their
    public UDP endpoint; the server forwards `InitiateProbe` messages.
@@ -146,7 +146,7 @@ How it works, in short:
 ### Run your own server (community / VPS)
 
 Requirements for Internet play: a Linux host with a public IP, ideally **two distinct public IPs** for NNCS (the NAT
-check requires two different NNCS addresses), plus TCP `8443` and UDP `10025,10125,33334,33335` reachable. For local
+check requires two different NNCS addresses), plus TCP `8080` and UDP `10025,10125,33334,33335` reachable. For local
 testing, loopback `127.0.0.1` / `127.0.0.2` works out of the box.
 
 ```bash
@@ -168,20 +168,20 @@ private/venv/bin/python tools/p4au_dedicated_server.py \
   --config /opt/P4AU/private/p4au/dedicated_server.json --check-config
 private/venv/bin/python tools/p4au_dedicated_server.py --print-firewall
 
-# 4) Service runs NEX on :8443, panel on 127.0.0.1:8081 (keep it local / SSH / Cloudflare Access),
+# 4) Service runs NEX on :8080, panel on 127.0.0.1:8081 (keep it local / SSH / Cloudflare Access),
 #    public status at http://SERVER:8081/status (or reverse proxy it)
 ```
 
 Then in the launcher **Configurar servidor** set:
 
-- `Servidor NEX`: `PUBLIC_IP:8443`
-- `NNCS 1`: `PUBLIC_IP_1:8443`
-- `NNCS 2`: `PUBLIC_IP_2:8443`
+- `Servidor NEX`: `PUBLIC_IP:8080`
+- `NNCS 1`: `PUBLIC_IP_1:10025`
+- `NNCS 2`: `PUBLIC_IP_2:10025`
 
 or launch manually with:
 
 ```bash
-NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=PUBLIC_IP_1:8443,nncs2-%.n.n.srv.nintendo.net=PUBLIC_IP_2:8443,*=PUBLIC_IP:8443" \
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=PUBLIC_IP_1:10025,nncs2-%.n.n.srv.nintendo.net=PUBLIC_IP_2:10025,*=PUBLIC_IP:8080" \
 NX_USER=1 private/p4au/build/p4au
 ```
 
@@ -190,11 +190,11 @@ panel, Docker/systemd, firewall, security and Cloudflare notes) and
 [docs/online-privado.md](docs/online-privado.md) (NEX/RMC protocol details).
 
 ```bash
-# Server + dashboard (default NEX TCP 8443, panel 127.0.0.1:8081)
+# Server + dashboard (default NEX TCP 8080, panel 127.0.0.1:8081)
 private/venv/bin/python tools/p4au_dedicated_server.py
 
 # Clients: use the launcher, or set NX_NET_DNS manually:
-NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443" \
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:10025,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:10025,*=127.0.0.1:8080" \
 NX_USER=1 private/p4au/build/p4au
 ```
 
@@ -234,13 +234,13 @@ implements that whole surface over host sockets:
 Run the private server from the repository root:
 
 ```bash
-private/venv/bin/python tools/online_server.py --tcp 8443 --log private/p4au/online_server.log
-NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443" \
+private/venv/bin/python tools/online_server.py --tcp 8080 --log private/p4au/online_server.log
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:10025,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:10025,*=127.0.0.1:8080" \
   bash games/p4au/tools/run_pc.sh capture 60   # enter RED; launch a second client with NX_USER=2
 ```
 
 Use `python3` instead of `private/venv/bin/python` if the NintendoClients/crypto dependencies are installed. The
-server binds TCP 8443 and UDP 10025/10125 on both `127.0.0.1` and `127.0.0.2` (the NAT check needs two distinct NNCS
+server binds TCP 8080 and UDP 10025/10125 on both `127.0.0.1` and `127.0.0.2` (the NAT check needs two distinct NNCS
 IPs) plus UDP 33334/33335 on `127.0.0.1`; `private/` (dump-derived data and test saves) must not be published.
 The default addresses are loopback for local tests; for remote/Internet hosting set `public_address` and two public
 `nncs_ips` (the launcher probes both NNCS endpoints and reads the server MOTD/community info). Full protocol notes
@@ -411,7 +411,7 @@ bash games/p4au/tools/install_launcher_desktop.sh
 Acciones principales:
 
 - **Jugar:** lanza el juego (si aún no está instalado, ofrece instalarlo). Configura el servidor privado con
-  **Servidor NEX**, **NNCS 1** y **NNCS 2** (por defecto `127.0.0.1:8443`, `127.0.0.1:8443`, `127.0.0.2:8443`) y
+  **Servidor NEX**, **NNCS 1** y **NNCS 2** (por defecto `127.0.0.1:8080`, `127.0.0.1:10025`, `127.0.0.2:10025`) y
   construye `NX_NET_DNS`. La cuenta del servidor es opcional y fija `NX_NEX_PID`. No hay un modo offline separado: si
   el servidor no responde, Arcade e Historia siguen disponibles dentro del juego.
 - **Instalar juego (ROM + prod.keys):** pide solo la **ROM** (`.nsp`/`.xci`) y **prod.keys** con el selector de
@@ -447,7 +447,7 @@ manejar.
 
 Cómo funciona, en resumen:
 
-1. **Plano de control (`tools/online_server.py`, TCP `8443`)**: login del menú RED, salas, matchmaking,
+1. **Plano de control (`tools/online_server.py`, TCP `8080`)**: login del menú RED, salas, matchmaking,
    Ranking2/Referee, DataStore, API de cuentas y señalización NAT.
 2. **NAT check (`NNCS`, UDP `10025/10125` en dos IPs distintas; `33334/33335` probes)**: los clientes descubren su
    endpoint UDP público y el servidor reenvía los `InitiateProbe`.
@@ -459,7 +459,7 @@ Cómo funciona, en resumen:
 #### Abre tu propio servidor (comunidad / VPS)
 
 Para Internet necesitas un host Linux con IP pública, idealmente **dos IPs públicas distintas** para NNCS (el NAT
-check exige dos direcciones NNCS diferentes), y TCP `8443` + UDP `10025,10125,33334,33335` accesibles. En local
+check exige dos direcciones NNCS diferentes), y TCP `8080` + UDP `10025,10125,33334,33335` accesibles. En local
 funciona directamente con `127.0.0.1` / `127.0.0.2`.
 
 ```bash
@@ -481,18 +481,18 @@ private/venv/bin/python tools/p4au_dedicated_server.py \
   --config /opt/P4AU/private/p4au/dedicated_server.json --check-config
 private/venv/bin/python tools/p4au_dedicated_server.py --print-firewall
 
-# 4) El servicio escucha NEX en :8443 y el panel en 127.0.0.1:8081
+# 4) El servicio escucha NEX en :8080 y el panel en 127.0.0.1:8081
 #    (mantenlo local / SSH / Cloudflare Access); estado público en /status
 ```
 
-En el launcher **Configurar servidor** pon `Servidor NEX = IP_PUBLICA:8443`, `NNCS 1 = IP_PUBLICA_1:8443` y
-`NNCS 2 = IP_PUBLICA_2:8443`, o exporta `NX_NET_DNS` a mano:
+En el launcher **Configurar servidor** pon `Servidor NEX = IP_PUBLICA:8080`, `NNCS 1 = IP_PUBLICA_1:10025` y
+`NNCS 2 = IP_PUBLICA_2:10025`, o exporta `NX_NET_DNS` a mano:
 
 ```bash
 # Local (servidor + panel en el mismo equipo)
 private/venv/bin/python tools/p4au_dedicated_server.py
 
-NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443" \
+NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:10025,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:10025,*=127.0.0.1:8080" \
 NX_USER=1 private/p4au/build/p4au
 ```
 

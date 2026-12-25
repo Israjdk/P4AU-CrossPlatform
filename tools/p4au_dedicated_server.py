@@ -4,7 +4,7 @@
 Runs the NEX protocol server from tools/online_server.py plus a browser dashboard (default
 http://127.0.0.1:8081) to watch players/rooms/logs, manage accounts and bans, browse rankings,
 edit community settings, close rooms and manage DataStore objects. The game-side protocol server
-listens on --nex-port (default 8443) and the UDP NNCS/NAT-traversal ports. Persistent data
+listens on --nex-port (default 8080) and the UDP NNCS/NAT-traversal ports. Persistent data
 (accounts, DataStore, rankings, referee stats, audit) lives in SQLite (database_file).
 
 Usage (from the repository root):
@@ -41,7 +41,7 @@ DEFAULT_CONFIG = {
     "server_name": "P4AU Community Server",
     "motd": "Bienvenido al servidor privado de la comunidad. Entra en RED > Combate contra jugador.",
     "public_address": "127.0.0.1",
-    "nex_port": 8443,
+    "nex_port": 8080,
     "nncs_ips": ["127.0.0.1", "127.0.0.2"],
     "udp_dummy_ip": "127.0.0.1",
     "udp_bind_address": "",
@@ -916,7 +916,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default="private/p4au/dedicated_server.json",
                     help="archivo JSON de configuración (default private/p4au/dedicated_server.json)")
-    ap.add_argument("--nex-port", type=int, default=None, help="puerto TCP del servidor NEX (default 8443)")
+    ap.add_argument("--nex-port", type=int, default=None, help="puerto TCP del servidor NEX (default 8080)")
     ap.add_argument("--public-address", default=None,
                     help="IP pública/anunciada en las StationURL (default 127.0.0.1)")
     ap.add_argument("--log", default=None, help="archivo de log del protocolo")

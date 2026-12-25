@@ -62,7 +62,7 @@ if [ ! -f "$ROOT/private/p4au/dedicated_server.json" ]; then
   "server_name": "P4AU Community Server",
   "motd": "Bienvenido al servidor privado de la comunidad. Entra en RED > Combate contra jugador.",
   "public_address": "127.0.0.1",
-  "nex_port": 8443,
+  "nex_port": 8080,
   "nncs_ips": ["127.0.0.1", "127.0.0.2"],
   "udp_dummy_ip": "127.0.0.1",
   "datastore_dir": "private/p4au/online_datastore",

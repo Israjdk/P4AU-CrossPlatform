@@ -14,7 +14,7 @@ Desde la raíz del repo:
 private/venv/bin/python tools/p4au_dedicated_server.py
 ```
 
-- Servidor NEX: TCP `8443` (y UDP `10025/10125/33334/33335` para NAT check/probes).
+- Servidor NEX: TCP `8080` (y UDP `10025/10125/33334/33335` para NAT check/probes).
 - Panel web: `http://127.0.0.1:8081/` · estado público: `http://127.0.0.1:8081/status`.
 - Configuración: `private/p4au/dedicated_server.json` (se crea/actualiza al arrancar).
 - SQLite: `private/p4au/dedicated.db` (cuentas, sesiones, baneos, DataStore, rankings, referee y auditoría).
@@ -22,7 +22,7 @@ private/venv/bin/python tools/p4au_dedicated_server.py
 
 El **launcher gráfico** (`games/p4au/launcher/launcher.py`, lanzado con `games/p4au/tools/launcher_gui.sh`) es un
 script Python que se abre sin compilar y usa los diálogos/selector de archivos nativo del escritorio. Configura el
-servidor privado (Servidor NEX / NNCS 1 / NNCS 2, por defecto `127.0.0.1:8443`, `127.0.0.1:8443`, `127.0.0.2:8443`)
+servidor privado (Servidor NEX / NNCS 1 / NNCS 2, por defecto `127.0.0.1:8080`, `127.0.0.1:10025`, `127.0.0.2:10025`)
 y una **cuenta del servidor** opcional (iniciar sesión / crear cuenta / cerrar sesión). Al pulsar Jugar exporta
 `NX_NET_DNS` y, si hay cuenta iniciada, `NX_NEX_PID` (el runtime lo usa como NEX account id/PID). No hay un modo
 offline separado: si el servidor no está disponible, Arcade e Historia se juegan igualmente dentro del juego. La
@@ -45,7 +45,7 @@ Requisitos de red para que el online funcione fuera de localhost:
 - Firewall:
 
 ```text
-TCP 8443            servidor NEX/WebSocket y API de cuentas del juego
+TCP 8080            servidor NEX/WebSocket y API de cuentas del juego
 UDP 10025,10125     NAT check NNCS (en las dos IPs de nncs_ips)
 UDP 33334,33335     sinkholes/probes NNCS
 TCP 8081            panel web (sólo si se expone; preferible SSH/Cloudflare Access)
@@ -64,7 +64,7 @@ Opciones útiles:
 ```bash
 private/venv/bin/python tools/p4au_dedicated_server.py \
   --config private/p4au/dedicated_server.json \
-  --nex-port 8443 \
+  --nex-port 8080 \
   --public-address 203.0.113.10 \
   --admin-bind 127.0.0.1 \
   --admin-port 8081 \
@@ -175,7 +175,7 @@ Las claves de red/archivos (`public_address`, `nex_port`, `nncs_ips`, `udp_dummy
   "server_name": "P4AU Community Server",
   "motd": "Bienvenido al servidor privado de la comunidad.",
   "public_address": "127.0.0.1",
-  "nex_port": 8443,
+  "nex_port": 8080,
   "nncs_ips": ["127.0.0.1", "127.0.0.2"],
   "udp_dummy_ip": "127.0.0.1",
   "datastore_dir": "private/p4au/online_datastore",
@@ -209,7 +209,7 @@ Notas:
   anuncia ese endpoint público también en las estaciones de los probes NAT. Son opciones de prueba por túnel
   (`adb reverse` TCP + puente UDP↔TCP) cuando dos clientes no comparten LAN; en LAN/WAN normal se dejan vacío/false.
 - Los clientes entran con `NX_NET_DNS`; en local por ejemplo:
-  `nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443`.
+  `nncs1-%.n.n.srv.nintendo.net=127.0.0.1:10025,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:10025,*=127.0.0.1:8080`.
 
 ## RMC implementados y límites
 

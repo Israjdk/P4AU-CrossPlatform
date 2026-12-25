@@ -239,8 +239,8 @@ da un salto grande: ya no muere en el menú RED; llega a hablar con un servidor 
   responde al primer `ValidateAndRequestTicketWithParam` con un ticket falso; registra cada paquete y
   mensaje.
   ```bash
-  python3 tools/online_server.py --tcp 8443 --log private/p4au/online_server.log
-  # juego: NX_NET_DNS="*=127.0.0.1:8443" ...
+  python3 tools/online_server.py --tcp 8080 --log private/p4au/online_server.log
+  # juego: NX_NET_DNS="*=127.0.0.1:8080" ...
   ```
 
 ### Lo que falta para un servidor privado completo
@@ -278,7 +278,7 @@ conectar con la sala", error `0x42932`).
 ### Flujo verificado con dos clientes (2026-12-24)
 
 Con dos instancias (`NX_USER=1` y `NX_USER=2`) y
-`NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:8443,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:8443,*=127.0.0.1:8443"`:
+`NX_NET_DNS="nncs1-%.n.n.srv.nintendo.net=127.0.0.1:10025,nncs2-%.n.n.srv.nintendo.net=127.0.0.2:10025,*=127.0.0.1:8080"`:
 
 1. Host: RED -> Combate contra jugador -> Crear sala. Join: RED -> Combate contra jugador -> Buscar salas -> unirse.
 2. `GetParticipantsURLs` devuelve endpoints 127.0.0.1:32898 / :54797 con RVCID 1 / 2; ambos clientes
@@ -290,6 +290,18 @@ Con dos instancias (`NX_USER=1` y `NX_USER=2`) y
 Limitación de pruebas: el servidor usa direcciones locales fijas (127.0.0.1 / 127.0.0.2) pensadas para dos
 clientes en la misma máquina; para LAN/Internet harían falta direcciones/enlace configurables. En llvmpipe la
 película de apertura dura ~95 s y la carga de la escena de combate ~50 s (no es un cuelgue del servidor).
+
+### Notificaciones NEX (2026-12-25): disolver sala no debe colgar la UI
+
+Las notificaciones usan los tipos estándar de NEX (`NotificationEvent.type = categoría*1000 + subtipo`):
+
+- `3001` (nuevo participante): el cliente la espera tras crear/unirse a una sala; sin ella la UI se queda en
+  "Creando...".
+- `3002` (participación cancelada): aviso a los participantes restantes cuando alguien sale.
+- `109000` (gathering unregistered): debe enviarse a **todos** los participantes, incluido el dueño, al atender
+  `MatchMaking::UnregisterGathering`/`UnregisterGatherings`. Sin esta notificación la confirmación de "disolver
+  sala" desaparece pero la pantalla de la sala queda congelada indefinidamente (la UI espera el evento). El servidor
+  la envía después de la respuesta `bool true` con `pid=owner`, `param1=gid` (`tests/test_p4au_online.py` lo cubre).
 
 ## Limitaciones conocidas
 
