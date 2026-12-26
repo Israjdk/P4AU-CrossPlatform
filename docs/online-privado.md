@@ -348,6 +348,31 @@ El cliente envía `sender=0` y `sender_name=""`; el servidor rellena `sender` co
 `modified_message + sandbox_ids + participants` y el mismo reenvío. `tests/test_p4au_online.py` cubre ambos
 (`test_room_quick_message_relays_to_all_participants`, `test_messaging_deliver_message_response_and_push`).
 
+### Combate clasificatorio y NAT con dos dispositivos en la misma red (2026-12-25)
+
+`Combate clasificatorio` usa MatchmakeExtension (`0x6D`): primero `BrowseMatchmakeSessionNoHolderNoResultRange`
+(método 52) y luego `AutoMatchmakeWithParamPostpone` (método 40) con `AutoMatchmakeParam` (sesión plantilla
+`game_mode=0`, `attribs=[769,4,0,0,0,0]`, `flags=0x600`, y criterios de búsqueda
+`attribs=['769','4','0,3','','','']`, `max_participants='2,2'`). El servidor ahora:
+
+1. Busca una sesión abierta que cumpla los criterios y tenga hueco; si existe, mete al jugador en ella.
+2. Si no, crea la sesión ranked con el PID como owner/host.
+3. Devuelve el `MatchmakeSession` **antes** de enviar los `3001` (si el 3001 llega mientras el cliente aún
+   monta la pantalla de búsqueda se pierde el diálogo «Se ha encontrado un oponente»).
+4. Si el jugador ya está en una sesión (el cliente repite el método 40), le devuelve esa misma sesión.
+5. `WithdrawMatchmaking` (46/47) lo saca de las sesiones ranked pendientes.
+
+Con dos jugadores reales el flujo completo funciona: búsqueda → «Se ha encontrado un oponente» → Sí → VS/combate
+P2P. Si los dos dispositivos están en la misma red/NAT (móvil + PC), sus probes NNCS llegan con la misma IP
+pública pero puertos distintos: `_consume_nat_endpoint` ahora consume los bursts en **orden FIFO** y elimina solo
+el burst de ese puerto (antes tomaba el más reciente y le asignaba al primer cliente el puerto del segundo,
+dejando al otro sin endpoint y haciendo fallar el NAT/`EndParticipation`). El combate sigue siendo UDP P2P directo:
+el VPS solo interviene en login, salas, matchmaking y NAT; para bajar el lag de la pelea hay que optimizar la red
+entre los dos jugadores (Wi-Fi/5 GHz, misma región, sin VPN, port forwarding/UPnP), no el servidor NEX.
+
+En el servidor, el logging de cada paquete/RMC es asíncrono (hilo escritor con cola) para no bloquear los hilos de
+red con `flush` de archivo/stdout bajo el `LOCK` global; los sockets TCP usan `TCP_NODELAY` y keepalive.
+
 ## Limitaciones conocidas
 
 - El contrato de `nn::nsd::Resolve` ya se conoce de primera mano (desensamblado del call site + ejecución:

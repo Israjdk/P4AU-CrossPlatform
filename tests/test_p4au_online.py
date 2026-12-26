@@ -750,6 +750,125 @@ class RmcTests(unittest.TestCase):
             srv.CONNECTIONS.clear()
             srv.CONNECTIONS.update(old_conns)
 
+    def test_ranked_auto_matchmake_pairs_and_reuses_session(self):
+        from nintendo.nex import matchmaking as mm, notification, streams
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        old_conns = dict(srv.CONNECTIONS)
+        srv.MATCH_SESSIONS.clear()
+        srv.MATCH_PARTICIPANTS.clear()
+        srv.CONNECTIONS.clear()
+        other_pid = 987660
+        other = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23465))
+        other.pid = other_pid
+        other.client = {"type": 10, "port": 34, "srv_port": 30}
+        sent_other = []
+        other.send_nex = lambda data: sent_other.append(data)
+        srv.CONNECTIONS[self.pid] = self.session
+        srv.CONNECTIONS[other_pid] = other
+
+        def make_param():
+            p = mm.AutoMatchmakeParam()
+            s = p.session
+            s.min_participants, s.max_participants = 1, 2
+            s.game_mode = 0
+            s.attribs = [769, 4, 0, 0, 0, 0]
+            s.flags = 0x600
+            s.open_participation = True
+            s.matchmake_system = 1
+            s.application_data = b"P-card"
+            p.participants = []
+            p.gid_for_participation_check = 0
+            p.options = 0
+            p.join_message = ""
+            p.num_participants = 1
+            c = mm.MatchmakeSessionSearchCriteria()
+            c.game_mode = "0"
+            c.attribs = ["769", "4", "0,3", "", "", ""]
+            c.min_participants, c.max_participants = "1", "2"
+            c.matchmake_system = "1"
+            c.vacant_only = True
+            c.exclude_non_host_pid = True
+            c.selection_method = 1
+            p.search_criteria = [c]
+            p.target_gids = []
+            return p
+
+        def call_ranked(sock, sent, call_id, param):
+            out = streams.StreamOut(sock.settings)
+            out.add(param)
+            sock.dispatch_nex({"request": True, "protocol": 0x6D, "call_id": call_id, "method": 40,
+                               "body": out.get()})
+
+        try:
+            self.sent.clear()
+            call_ranked(self.session, self.sent, 60, make_param())
+            ok, cid, meth, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(cid, 60)
+            self.assertEqual(meth, 40)
+            st = streams.StreamIn(body, self.session.settings)
+            sess_a = st.extract(mm.MatchmakeSession)
+            gid = sess_a.id
+            self.assertGreater(gid, 0)
+            self.assertEqual(sess_a.owner, self.pid)
+            self.assertEqual(sess_a.num_participants, 1)
+            self.assertEqual(sess_a.game_mode, 0)
+            self.assertEqual(sess_a.attribs, [769, 4, 0, 0, 0, 0])
+            # Self notification about being registered, sent after the RMC response.
+            ev = self._notification(self.sent.pop(0))
+            self.assertEqual(ev.type, 3001)
+            self.assertEqual(ev.param1, gid)
+
+            call_ranked(other, sent_other, 61, make_param())
+            ok, cid, meth, body = _rmc_response_ok(sent_other.pop(0))
+            self.assertTrue(ok)
+            st = streams.StreamIn(body, other.settings)
+            sess_b = st.extract(mm.MatchmakeSession)
+            self.assertEqual(sess_b.id, gid)
+            self.assertEqual(sess_b.num_participants, 2)
+            # Broadcaster gets 3001 about guest; guest gets 3001 about itself + existing participant.
+            self.assertEqual(len(self.sent), 1)
+            ev = self._notification(self.sent.pop(0))
+            self.assertEqual((ev.type, ev.pid, ev.param1), (3001, other_pid, gid))
+            self.assertEqual(len(sent_other), 2)
+
+            # Polling again from the first player returns the same full session, without creating a new one.
+            call_ranked(self.session, self.sent, 62, make_param())
+            ok, cid, meth, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            st = streams.StreamIn(body, self.session.settings)
+            sess_a2 = st.extract(mm.MatchmakeSession)
+            self.assertEqual(sess_a2.id, gid)
+            self.assertEqual(sess_a2.num_participants, 2)
+            self.assertEqual(len(srv.MATCH_SESSIONS), 1)
+            self.assertEqual(sorted(srv.MATCH_PARTICIPANTS[gid]), sorted([self.pid, other_pid]))
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
+    def test_nat_endpoint_fifo_per_client_burst(self):
+        old = list(srv.NAT_PENDING_ENDPOINTS)
+        try:
+            now = time.monotonic()
+            srv.NAT_PENDING_ENDPOINTS[:] = (
+                [(now, "127.0.0.1", 33554)] * 3 + [(now, "127.0.0.1", 51338)] * 3
+            )
+            self.assertEqual(srv._consume_nat_endpoint("192.168.18.22"), ("192.168.18.22", 33554))
+            self.assertEqual(srv._consume_nat_endpoint("192.168.18.22"), ("192.168.18.22", 51338))
+            self.assertIsNone(srv._consume_nat_endpoint("192.168.18.22"))
+            srv.NAT_PENDING_ENDPOINTS[:] = (
+                [(now, "203.0.113.5", 40001)] * 2 + [(now, "203.0.113.5", 40002)] * 2
+            )
+            self.assertEqual(srv._consume_nat_endpoint("203.0.113.5"), ("203.0.113.5", 40001))
+            self.assertEqual(srv._consume_nat_endpoint("203.0.113.5"), ("203.0.113.5", 40002))
+        finally:
+            srv.NAT_PENDING_ENDPOINTS[:] = old
+
     def test_unregister_gathering_notifies_owner(self):
         from nintendo.nex import notification, streams
         old_sessions = dict(srv.MATCH_SESSIONS)

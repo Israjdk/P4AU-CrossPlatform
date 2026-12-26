@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import json
 import os
+import queue
 import secrets
 import socket
 import struct
@@ -71,6 +72,49 @@ SIG_KEY = bytes.fromhex("26c31f381e46d6eb38e1af6ab70d11")
 LOCK = threading.RLock()
 LOG = None
 LOG_LINES = collections.deque(maxlen=5000)  # recent lines for the dedicated-server web UI
+LOG_QUEUE = queue.Queue()
+_LOG_THREAD = None
+
+
+def _log_writer():
+    """Drain queued log lines off the packet/network threads (file/stdout flush used to hold the global
+    LOCK on every RMC line, adding latency and jitter when several packets/probes arrive together)."""
+    while True:
+        item = LOG_QUEUE.get()
+        if item is None:
+            return
+        lines = [item]
+        while len(lines) < 256:
+            try:
+                nxt = LOG_QUEUE.get_nowait()
+            except queue.Empty:
+                break
+            if nxt is None:
+                LOG_QUEUE.put(None)
+                break
+            lines.append(nxt)
+        text = "\n".join(lines) + "\n"
+        try:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        except Exception:
+            pass
+        logf = LOG
+        if logf is not None:
+            try:
+                logf.write(text)
+                logf.flush()
+            except Exception:
+                pass
+
+
+def _ensure_log_writer():
+    global _LOG_THREAD
+    if _LOG_THREAD is None or not _LOG_THREAD.is_alive():
+        _LOG_THREAD = threading.Thread(target=_log_writer, daemon=True, name="p4au-log")
+        _LOG_THREAD.start()
+
+
 SERVER_STARTED_AT = time.time()
 
 SERVER_CONFIG = {
@@ -424,12 +468,8 @@ def now():
 
 
 def emit(line):
-    with LOCK:
-        LOG_LINES.append(line)
-        print(line, flush=True)
-        if LOG:
-            LOG.write(line + "\n")
-            LOG.flush()
+    LOG_LINES.append(line)
+    LOG_QUEUE.put(line)
 
 
 def hexdump(tag, data, limit=256):
@@ -1410,6 +1450,49 @@ def _datastore(self, req):
     self.send_result(req, out.get())
 
 
+def _rule_fits(rule, value):
+    return rule is None or (rule[0] <= int(value) <= rule[1])
+
+
+def _parse_rule(text):
+    if text is None:
+        return None
+    s = str(text).strip()
+    if not s or len(s) > 40:
+        return None
+    lo, _, hi = s.partition(",")
+    try:
+        return int(lo), int(hi or lo)
+    except ValueError:
+        return None
+
+
+def _criteria_matches(crit, sess, parts, joining=1):
+    """True if an open matchmake session matches one MatchmakeSessionSearchCriteria."""
+    if not bool(getattr(sess, "open_participation", True)):
+        return False
+    if not _rule_fits(_parse_rule(getattr(crit, "game_mode", "")), int(getattr(sess, "game_mode", 0) or 0)):
+        return False
+    if not _rule_fits(_parse_rule(getattr(crit, "matchmake_system", "")),
+                      int(getattr(sess, "matchmake_system", 0) or 0)):
+        return False
+    if not _rule_fits(_parse_rule(getattr(crit, "min_participants", "")),
+                      int(getattr(sess, "min_participants", 0) or 0)):
+        return False
+    if not _rule_fits(_parse_rule(getattr(crit, "max_participants", "")),
+                      int(getattr(sess, "max_participants", 0) or 0)):
+        return False
+    s_attribs = list(getattr(sess, "attribs", []) or [])
+    for i, text in enumerate(getattr(crit, "attribs", []) or []):
+        rule = _parse_rule(text)
+        if not _rule_fits(rule, s_attribs[i] if i < len(s_attribs) else 0):
+            return False
+    max_p = int(getattr(sess, "max_participants", 0) or 0)
+    if max_p > 0 and len(parts) + max(int(joining), int(getattr(crit, "vacant_participants", 1) or 1)) > max_p:
+        return False
+    return True
+
+
 def _matchmake_ext(self, req):
     global NEXT_GID
     s, method, body = self.settings, req["method"], req["body"]
@@ -1689,8 +1772,123 @@ def _matchmake_ext(self, req):
     elif method in (46, 47):  # WithdrawMatchmaking / All
         if method == 46:
             st.u64()
-        emit(f"{now()} MMEXT withdraw_matchmaking method={method}")
-    elif method in (3, 15, 33, 36, 37, 40):  # postponed/auto-match/password helpers
+        pid = self.pid
+        removed = []
+        with LOCK:
+            for gid in list(MATCH_PARTICIPANTS.keys()):
+                parts = MATCH_PARTICIPANTS.get(gid) or []
+                sess = MATCH_SESSIONS.get(gid)
+                if pid in parts and sess is not None and int(getattr(sess, "game_mode", 0) or 0) == 0:
+                    removed.append(_remove_room_participant(gid, pid))
+        for info in removed:
+            if info.get("was_member"):
+                _notify_room_leave(self, info, kind=NOTIF_PARTICIPATION_CANCELLED,
+                                   include_leaver=False, include_leaver_for_dissolve=False)
+        emit(f"{now()} MMEXT withdraw_matchmaking method={method} removed={len(removed)}")
+    elif method == 40:  # AutoMatchmakeWithParamPostpone(AutoMatchmakeParam) -> MatchmakeSession
+        # P4AU's "Combate clasificatorio": find an open ranked session matching the search criteria
+        # (game_mode=0, attribs), join it and return it; otherwise open a new one owned by this player.
+        # The same call is repeated while searching, so a player already in a session gets that session back.
+        try:
+            param = st.extract(nex_matchmaking.AutoMatchmakeParam)
+        except Exception as e:
+            emit(f"{now()} MMEXT ranked parse failed: {e} body={body.hex()[:200]}")
+            self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80010002))
+            return
+        pid = self.pid or (SESSIONS[TARGET_PID][1] if TARGET_PID in SESSIONS else TARGET_PID)
+        tmpl = param.session
+        criteria = list(getattr(param, "search_criteria", []) or [])
+        targets = list(getattr(param, "target_gids", []) or [])
+        joining = max(int(getattr(param, "num_participants", 0) or 1),
+                      1 + len(getattr(param, "participants", []) or []))
+        join_msg = getattr(param, "join_message", "") or ""
+        notifications = []
+        action = "waiting"
+        with LOCK:
+            existing_gid = None
+            for gid, parts in MATCH_PARTICIPANTS.items():
+                if pid in parts:
+                    existing_gid = gid
+                    break
+            if existing_gid is not None and existing_gid not in MATCH_SESSIONS:
+                existing_gid = None
+            if existing_gid is not None:
+                gid = existing_gid
+                sess = MATCH_SESSIONS[gid]
+                parts = list(MATCH_PARTICIPANTS.get(gid, []))
+                sess.num_participants = len(parts)
+            else:
+                candidate_gid = None
+                for cgid, cand in list(MATCH_SESSIONS.items()):
+                    cparts = list(MATCH_PARTICIPANTS.get(cgid, []))
+                    if pid in cparts or not bool(getattr(cand, "open_participation", True)):
+                        continue
+                    cmax = int(getattr(cand, "max_participants", 0) or 0)
+                    if cmax > 0 and len(cparts) + joining > cmax:
+                        continue
+                    if targets and cgid not in targets:
+                        continue
+                    if criteria:
+                        if not any(_criteria_matches(c, cand, cparts, joining) for c in criteria):
+                            continue
+                    else:
+                        if int(getattr(cand, "game_mode", 0) or 0) != int(getattr(tmpl, "game_mode", 0) or 0):
+                            continue
+                    candidate_gid = cgid
+                    break
+                if candidate_gid is not None:
+                    gid = candidate_gid
+                    sess = MATCH_SESSIONS[gid]
+                    parts = MATCH_PARTICIPANTS.setdefault(gid, [])
+                    if pid not in parts:
+                        parts.append(pid)
+                    sess.num_participants = len(parts)
+                    action = "joined"
+                    count = len(parts)
+                    for target_pid in list(parts):
+                        notifications.append((target_pid, NOTIF_PARTICIPANT_JOINED, pid, gid, pid, join_msg, count))
+                    for other in list(parts):
+                        if other != pid:
+                            notifications.append((pid, NOTIF_PARTICIPANT_JOINED, other, gid, other, "", count))
+                else:
+                    sess = tmpl
+                    gid = NEXT_GID
+                    NEXT_GID += 1
+                    sess.id = gid
+                    sess.owner = pid
+                    sess.host = pid
+                    sess.num_participants = 1
+                    sess.started_time = nex_common.DateTime.now()
+                    sess.session_key = secrets.token_bytes(32)
+                    sess.progress_score = 100
+                    sess.open_participation = True
+                    if not int(getattr(sess, "min_participants", 0) or 0):
+                        sess.min_participants = 1
+                    if not int(getattr(sess, "max_participants", 0) or 0):
+                        sess.max_participants = 2
+                    MATCH_SESSIONS[gid] = sess
+                    MATCH_PARTICIPANTS[gid] = [pid]
+                    parts = [pid]
+                    action = "created"
+                    notifications.append((pid, NOTIF_PARTICIPANT_JOINED, pid, gid, pid, join_msg, 1))
+                    record_stat("rooms_created")
+        emit(f"{now()} MMEXT ranked pid={pid} action={action} gid={gid} parts={parts} "
+             f"mode={getattr(sess, 'game_mode', 0)} attribs={getattr(sess, 'attribs', [])}")
+        out.add(sess)
+        # Answer the matchmake request first, then tell the participants (as in Create/JoinMatchmakeSession):
+        # sending 3001 before the response can arrive while the client is still setting up its search UI.
+        self.send_result(req, out.get())
+        for target_pid, kind, source, ngid, p2, text, p3 in notifications:
+            target = CONNECTIONS.get(target_pid)
+            if target is None and target_pid == pid:
+                target = self
+            if target is not None:
+                try:
+                    target.send_notification(kind, source, ngid, p2, text, p3)
+                except Exception as e:
+                    emit(f"{now()} MMEXT ranked notify to pid={target_pid} failed: {e}")
+        return
+    elif method in (3, 15, 33, 36, 37):  # postponed/auto-match/password helpers (other variants)
         emit(f"{now()} MMEXT method={method} body={body.hex()[:200]}")
         if method in (3, 15, 33):
             try:
@@ -2258,22 +2456,30 @@ def _consume_nat_endpoint(peer_ip):
     now_m = time.monotonic()
     chosen = None
     with NAT_OUT_LOCK:
-        for i in range(len(NAT_PENDING_ENDPOINTS) - 1, -1, -1):
-            t, ip, port = NAT_PENDING_ENDPOINTS[i]
-            if ip == peer_ip and now_m - t < 5.0:
+        # Consume probe bursts in FIFO order (oldest first), not newest: two devices behind the same NAT (or
+        # two local test clients) send their NNCS bursts back-to-back and then ReportNatProperties in the
+        # same order. Taking the newest gave the first reporter the second device's port and left the other
+        # with no endpoint, breaking NAT traversal between phone and PC on the same network.
+        NAT_PENDING_ENDPOINTS[:] = [e for e in NAT_PENDING_ENDPOINTS if now_m - e[0] < 5.0]
+        for i, (t, ip, port) in enumerate(NAT_PENDING_ENDPOINTS):
+            if ip == peer_ip:
                 chosen = (i, ip, port)
                 break
         if chosen is None:
-            for i in range(len(NAT_PENDING_ENDPOINTS) - 1, -1, -1):
-                t, ip, port = NAT_PENDING_ENDPOINTS[i]
-                if ip.startswith("127.") and now_m - t < 5.0:
-                    if peer_ip and not peer_ip.startswith("127."):
-                        ip = peer_ip
+            for i, (t, ip, port) in enumerate(NAT_PENDING_ENDPOINTS):
+                if ip.startswith("127."):
                     chosen = (i, ip, port)
                     break
         if chosen is not None:
-            del NAT_PENDING_ENDPOINTS[:chosen[0] + 1]
-    return (chosen[1], chosen[2]) if chosen is not None else None
+            i, orig_ip, orig_port = chosen
+            # Remove the whole burst for that endpoint (the same probe arrives many times), leaving other
+            # clients' pending endpoints intact for their own ReportNatProperties.
+            NAT_PENDING_ENDPOINTS[:] = [e for e in NAT_PENDING_ENDPOINTS if not (e[1] == orig_ip and e[2] == orig_port)]
+            out_ip = orig_ip
+            if orig_ip.startswith("127.") and peer_ip and not peer_ip.startswith("127."):
+                out_ip = peer_ip
+            return out_ip, orig_port
+    return None
 
 
 def _nattraversal(self, req):
@@ -2890,6 +3096,15 @@ def tcp_handle(conn, addr):
     emit(f"{now()} TCP  {peer} connected")
     try:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for opt, val in ((getattr(socket, "TCP_KEEPIDLE", None), 30),
+                             (getattr(socket, "TCP_KEEPINTVL", None), 10),
+                             (getattr(socket, "TCP_KEEPCNT", None), 3)):
+                if opt is not None:
+                    conn.setsockopt(socket.IPPROTO_TCP, opt, val)
+        except OSError:
+            pass
         websocket_session(conn, addr)
     except (OSError, ValueError) as e:
         emit(f"{now()} TCP  {peer} error: {e}")
@@ -2942,6 +3157,7 @@ def start_server(tcp_ports=None, log_path=None):
         SERVER_PORT = tcp_ports[0]
         SERVER_CONFIG["nex_port"] = SERVER_PORT
     SERVER_STARTED_AT = time.time()
+    _ensure_log_writer()
     if log_path and log_path != "-":
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         LOG = open(log_path, "a", buffering=1)
