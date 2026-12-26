@@ -128,9 +128,9 @@ libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`
 ### 3. Identidad de jugador (PID y cuentas)
 
 - Los **usuarios locales** (perfiles de Switch, no cuentas del servidor) se guardan en `private/p4au/users.txt`;
-  no se incluyen nombres por defecto en el repositorio. Los launchers de Linux y Windows permiten crearlos y
-  eliminarlos desde **Online** (máximo 8, IDs `4e58485553455231...` compatibles con `runtime/src/users.cpp`); al
-  eliminar uno se borra también su carpeta de guardado. Si no hay ninguno, el runtime crea un perfil por defecto.
+  no se incluyen nombres por defecto en el repositorio. Los launchers de Linux, Windows y Android permiten crearlos,
+  elegirlos y eliminarlos (máximo 8, IDs `4e58485553455231...` compatibles con `runtime/src/users.cpp`); al eliminar
+  uno se borra también su carpeta de guardado. Si no hay ninguno, el runtime crea un perfil por defecto.
 - El PID integrado fijo del juego **no se usa nunca**. Sin cuenta, cada instalación genera una vez un PID genérico
   aleatorio de 62 bits (`0x4000000000000000 | 62 bits`) y lo guarda: en PC en `launcher.json:local_pid`, en Android
   en `SharedPreferences`, y en el runtime como `<data_root>/local_pid` si se lanza sin launcher.
@@ -151,6 +151,9 @@ libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`
   rendimiento con `NX_SCENE_SCALE` y exportación de `NX_NEX_PID`/`NX_NEX_TOKEN`. El launcher viene preconfigurado
   por defecto con el servidor público `189.49.111.202:8080` (NNCS `189.49.111.202:10025`); la configuración se
   puede cambiar en **Online**, con diálogo desplazable para pantallas apaisadas y teclado.
+- **Usuarios locales en Android:** el launcher permite crear, eliminar y elegir perfiles propios (hasta 8; el
+  perfil activo se exporta como `NX_USER` al lanzar el juego, con `users.txt` y carpetas de guardado compatibles con
+  el runtime). Al eliminar un perfil se borra también su partida guardada.
 - Los campos de texto del juego (tarjeta-P: apodo, título y comentario) abren el teclado nativo: diálogo del
   escritorio en PC y el teclado del sistema en Android.
 - Compilación (requiere SDK/NDK, JDK y Vulkan headers en `private/third_party`):

@@ -48,7 +48,9 @@ import java.io.FileWriter;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -94,7 +96,17 @@ public class Launcher extends Activity {
 
     TextView status;
     Button play;
-    TextView gameSummary, keysSummary, onlineSummary, accountSummary, perfNote, driverName;
+    TextView gameSummary, keysSummary, onlineSummary, localUsersSummary, accountSummary, perfNote, driverName;
+    static final long USER_UID_HI = 0x4e58485553455231L;
+    static final int MAX_LOCAL_USERS = 8;
+
+    static final class LocalUser {
+        long hi, lo;
+        String uid, nick;
+        String saveFolder() {
+            return (hi == USER_UID_HI && lo == 1) ? "save" : "save_" + uid;
+        }
+    }
     Switch perfSwitch;
     LinearLayout sceneScaleBlock;
     View touchOptions;
@@ -216,6 +228,143 @@ public class Launcher extends Activity {
 
     // Private/dedicated NEX server for the game's own online (RED menu): NX_NET_DNS points the game's nsd lookups at
     // the server and its two NNCS NAT-check addresses. Empty: left unset, so offline modes are unaffected.
+    static String truncateUtf8(String s, int maxBytes) {
+        byte[] b = s.getBytes(StandardCharsets.UTF_8);
+        if (b.length <= maxBytes) return s;
+        int cut = maxBytes;
+        while (cut > 0 && (b[cut] & 0xC0) == 0x80) cut--;
+        return new String(b, 0, cut, StandardCharsets.UTF_8);
+    }
+
+    static String formatLocalUid(long hi, long lo) {
+        return String.format(Locale.ROOT, "%016x%016x", hi, lo);
+    }
+
+    List<LocalUser> readLocalUsers() {
+        List<LocalUser> out = new ArrayList<>();
+        File f = new File(dataDir(), "users.txt");
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(new java.io.FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null && out.size() < MAX_LOCAL_USERS) {
+                if (line.length() < 33 || line.charAt(32) != ' ') continue;
+                String uid = line.substring(0, 32);
+                long hi, lo;
+                try {
+                    hi = Long.parseUnsignedLong(uid.substring(0, 16), 16);
+                    lo = Long.parseUnsignedLong(uid.substring(16, 32), 16);
+                } catch (Exception e) {
+                    continue;
+                }
+                if (hi == 0 && lo == 0) continue;
+                String nick = truncateUtf8(line.substring(33), 31);
+                if (nick.isEmpty()) continue;
+                LocalUser u = new LocalUser();
+                u.hi = hi;
+                u.lo = lo;
+                u.uid = uid.toLowerCase(Locale.ROOT);
+                u.nick = nick;
+                out.add(u);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    boolean writeLocalUsers(List<LocalUser> users) {
+        try {
+            File dir = dataDir();
+            if (!dir.isDirectory() && !dir.mkdirs()) return false;
+            File target = new File(dir, "users.txt");
+            File tmp = new File(dir, "users.txt.tmp");
+            try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
+                for (LocalUser u : users) w.write(u.uid + " " + u.nick + "\n");
+            }
+            if (target.exists()) target.delete();
+            if (!tmp.renameTo(target)) {
+                try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(target), StandardCharsets.UTF_8)) {
+                    for (LocalUser u : users) w.write(u.uid + " " + u.nick + "\n");
+                }
+                tmp.delete();
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    int selectedLocalUserIndex(List<LocalUser> users) {
+        if (users.isEmpty()) return 0;
+        String want = prefs().getString("nex_local_user_uid", "").trim();
+        for (int i = 0; i < users.size(); i++)
+            if (users.get(i).uid.equalsIgnoreCase(want)) return i;
+        return 0;
+    }
+
+    String addLocalUser(String rawName) {
+        String name = rawName == null ? "" : rawName.trim();
+        if (name.isEmpty()) return t("El nombre no puede estar vacío.", "Name cannot be empty.");
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < 32 || c == 127) return t("El nombre contiene caracteres no válidos.", "Name contains invalid characters.");
+        }
+        if (name.getBytes(StandardCharsets.UTF_8).length > 31)
+            return t("El nombre es demasiado largo (máx. 31 caracteres).", "Name is too long (max 31 characters).");
+        List<LocalUser> users = readLocalUsers();
+        if (users.size() >= MAX_LOCAL_USERS)
+            return t("Ya hay 8 usuarios locales (máximo).", "There are already 8 local users (maximum).");
+        for (LocalUser u : users)
+            if (u.nick.equalsIgnoreCase(name)) return t("Ya existe un usuario con ese nombre.", "A user with that name already exists.");
+        long lo = 1;
+        for (LocalUser u : users) {
+            if (Long.compareUnsigned(u.lo, lo) >= 0) {
+                if (u.lo == -1L) return t("No quedan identificadores disponibles.", "No user identifiers left.");
+                lo = u.lo + 1;
+            }
+        }
+        LocalUser nu = new LocalUser();
+        nu.hi = USER_UID_HI;
+        nu.lo = lo;
+        nu.uid = formatLocalUid(nu.hi, nu.lo);
+        nu.nick = name;
+        users.add(nu);
+        if (!writeLocalUsers(users)) return t("No se pudo guardar users.txt.", "Could not save users.txt.");
+        prefs().edit().putString("nex_local_user_uid", nu.uid).apply();
+        return null;
+    }
+
+    void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
+    }
+
+    String deleteLocalUser(String uid) {
+        List<LocalUser> users = readLocalUsers();
+        LocalUser removed = null;
+        for (int i = 0; i < users.size(); i++) {
+            if (users.get(i).uid.equalsIgnoreCase(uid)) {
+                removed = users.remove(i);
+                break;
+            }
+        }
+        if (removed == null) return t("Usuario no encontrado.", "User not found.");
+        if (!writeLocalUsers(users)) return t("No se pudo guardar users.txt.", "Could not save users.txt.");
+        try {
+            File base = new File(dataDir(), "user");
+            File target = new File(base, removed.saveFolder());
+            if (target.getCanonicalPath().startsWith(base.getCanonicalPath() + File.separator)) deleteTree(target);
+        } catch (Exception ignored) {
+        }
+        if (uid.equalsIgnoreCase(prefs().getString("nex_local_user_uid", ""))) {
+            SharedPreferences.Editor ed = prefs().edit();
+            if (!users.isEmpty()) ed.putString("nex_local_user_uid", users.get(0).uid);
+            else ed.remove("nex_local_user_uid");
+            ed.apply();
+        }
+        return null;
+    }
+
     void setOnlineEnv() {
         String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
         String nncs1 = prefs().getString("nex_nncs1", "").trim();
@@ -224,6 +373,11 @@ public class Launcher extends Activity {
         String accountToken = prefs().getString("nex_account_token", "").trim();
         String manualPid = prefs().getString("nex_pid", "").trim();
         try {
+            List<LocalUser> localUsers = readLocalUsers();
+            if (!localUsers.isEmpty())
+                Os.setenv("NX_USER", String.valueOf(selectedLocalUserIndex(localUsers) + 1), true);
+            else
+                Os.unsetenv("NX_USER");
             if (!server.isEmpty()) {
                 // NNCS probes go to the fixed UDP NAT-check port 10025, not to the NEX TCP port (8443/8080).
                 String host = server;
@@ -418,6 +572,93 @@ public class Launcher extends Activity {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
+    }
+
+    void configureUsers() {
+        if (!hasAccess()) { askAccess(); return; }
+        final AlertDialog[] holder = new AlertDialog[1];
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(6), dp(18), dp(6));
+        final TextView info = labelView("", 13, TEXT);
+        info.setPadding(0, 0, 0, dp(4));
+        final List<LocalUser> users = readLocalUsers();
+        final int active = selectedLocalUserIndex(users);
+        if (users.isEmpty()) {
+            info.setText(t("No hay perfiles locales. Añade uno con un nombre único para este dispositivo.",
+                    "No local profiles. Add one with a unique name for this device."));
+        } else {
+            info.setText(t("Perfil activo: ", "Active profile: ") + users.get(active).nick + " · " + (active + 1) + "/" + users.size());
+        }
+        box.addView(info);
+        TextView note = labelView(t("Cada perfil guarda su propia partida. Máximo 8; eliminar un perfil borra también su guardado.",
+                        "Each profile keeps its own save. Max 8; deleting a profile also removes its save data."),
+                12, MUTED);
+        note.setPadding(0, 0, 0, dp(6));
+        box.addView(note);
+        for (int i = 0; i < users.size(); i++) {
+            final LocalUser u = users.get(i);
+            final boolean isActive = i == active;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(3), 0, dp(3));
+            Button pick = button((isActive ? "✓ " : "") + (i + 1) + ". " + u.nick, isActive);
+            pick.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    prefs().edit().putString("nex_local_user_uid", u.uid).apply();
+                    syncUi();
+                    if (holder[0] != null) holder[0].dismiss();
+                    configureUsers();
+                }
+            });
+            Button del = button(t("Eliminar", "Delete"), false);
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    new AlertDialog.Builder(Launcher.this)
+                            .setTitle(t("Eliminar usuario", "Delete user"))
+                            .setMessage(t("¿Eliminar \"", "Delete \"") + u.nick
+                                    + t("\"?\nTambién se borrará su partida guardada.", "\"?\nIts save data will also be deleted."))
+                            .setPositiveButton(t("Eliminar", "Delete"), new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) {
+                                    String err = deleteLocalUser(u.uid);
+                                    if (err != null) Toast.makeText(Launcher.this, err, Toast.LENGTH_LONG).show();
+                                    syncUi();
+                                    if (holder[0] != null) holder[0].dismiss();
+                                    configureUsers();
+                                }
+                            })
+                            .setNegativeButton(t("Cancelar", "Cancel"), null)
+                            .show();
+                }
+            });
+            row.addView(pick, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.setMargins(dp(6), 0, 0, 0);
+            row.addView(del, dlp);
+            box.addView(row);
+        }
+        final EditText nameInput = formInput(t("Nombre del nuevo usuario", "New user name"), "");
+        addFormField(box, t("Añadir usuario", "Add user"), nameInput);
+        Button add = button(t("Añadir usuario", "Add user"), true);
+        add.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String err = addLocalUser(nameInput.getText().toString());
+                if (err != null) { info.setText(err); return; }
+                syncUi();
+                if (holder[0] != null) holder[0].dismiss();
+                configureUsers();
+            }
+        });
+        box.addView(add);
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(t("Usuarios locales", "Local users"))
+                .setView(formScroll(box))
+                .setNegativeButton(t("Cerrar", "Close"), null)
+                .create();
+        holder[0] = dialog;
+        showFormDialog(dialog);
     }
 
     void configureAccount() {
@@ -1302,6 +1543,11 @@ public class Launcher extends Activity {
                 t("Cuenta", "Account"), new View.OnClickListener() {
                     @Override public void onClick(View v) { configureAccount(); }
                 });
+        localUsersSummary = new TextView(this);
+        addSummaryRow(onlineCard, t("Usuarios locales", "Local users"), localUsersSummary,
+                t("Usuarios", "Users"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { configureUsers(); }
+                });
         content.addView(onlineCard);
 
         // ---- Sistema ----
@@ -1465,6 +1711,16 @@ public class Launcher extends Activity {
                 onlineSummary.setText(srv.isEmpty()
                         ? t("Offline (sin servidor configurado)", "Offline (no server configured)")
                         : t("Servidor: ", "Server: ") + srv);
+            }
+            if (localUsersSummary != null) {
+                List<LocalUser> localUsers = readLocalUsers();
+                if (localUsers.isEmpty()) {
+                    localUsersSummary.setText(t("Sin perfiles · se creará uno por defecto",
+                            "No profiles · a default one will be created"));
+                } else {
+                    int li = selectedLocalUserIndex(localUsers);
+                    localUsersSummary.setText((li + 1) + "/" + localUsers.size() + " · " + localUsers.get(li).nick);
+                }
             }
             if (accountSummary != null) {
                 String accPid = prefs().getString("nex_account_pid", "").trim();
