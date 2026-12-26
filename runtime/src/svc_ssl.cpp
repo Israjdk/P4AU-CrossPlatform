@@ -17,24 +17,31 @@
 //                   10 Read, 11 Write, 12 Pending, 13 Peek, 14 Poll, 15 GetVerifyCertError,
 //                   16 GetNeededServerCertBufferSize, 17 SetSessionCacheMode, 18 GetSessionCacheMode,
 //                   22 SetOption, 26 SetNextAlpnProto, 27 GetNextAlpnProto.
+#ifdef _WIN32
+#include "win_sock_compat.h"
+#endif
 #include "ipc.h"
 #include "net_bridge.h"
 #include "platform.h"
 
 #include <nx/runtime.h>
 
-#include <atomic>
-#include <cerrno>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <memory>
+#ifndef _WIN32
 #include <poll.h>
-#include <string>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#endif
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
 
 namespace nx {
 
@@ -48,11 +55,9 @@ constexpr uint32_t kSslWouldBlock = (204u << 9) | 123u;  // 0x1987B
 // start_thread takes a plain function pointer: the seconds travel in the argument.
 void dump_threads_after(void* arg) {
     const int seconds = int(std::intptr_t(arg));
-    // Busy-wait in small steps so the dump happens `seconds` after the call even if sleeps are coarse.
-    for (int i = 0; i < seconds * 10; i++) {
-        struct timespec ts {0, 100'000'000};  // 100 ms
-        nanosleep(&ts, nullptr);
-    }
+    // Sleep in small steps so the dump happens `seconds` after the call on every host.
+    for (int i = 0; i < seconds * 10; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     log("ssl: guest thread dump %d s after ISslService::Initialize (the online flow's wait):", seconds);
     log_guest_threads();
 }

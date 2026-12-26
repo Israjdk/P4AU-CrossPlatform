@@ -37,7 +37,9 @@ void fputs_logged(CPU& c) {
     static const uint64_t real = find_symbol("fputs");
     const char* s = reinterpret_cast<const char*>(c.x[0]);
     if (s) {
-        std::string line(s, strnlen(s, 1024));
+        size_t n = 0;
+        while (n < 1024 && s[n]) n++;
+        std::string line(s, n);
         while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
         log("[guest fputs] %s", line.c_str());
     }
@@ -149,7 +151,12 @@ Fn g_focus_orig = nullptr;
 
 void focus_check(CPU& c) {
     g_focus_orig(c);
-    auto str = [](uint64_t a) { return std::string(reinterpret_cast<const char*>(a), strnlen(reinterpret_cast<const char*>(a), 32)); };
+    auto str = [](uint64_t a) {
+        const char* p = reinterpret_cast<const char*>(a);
+        size_t n = 0;
+        while (n < 32 && p[n]) n++;
+        return std::string(p, n);
+    };
     int32_t idx = ld<int32_t>(g_main + 0x1ade500), flag = ld<int32_t>(g_main + 0x1ade504);
     std::string s = "index " + std::to_string(idx) + " override " + std::to_string(flag) + " [" + str(g_main + 0x1ade508) +
                     "] lock " + std::to_string(ld<int32_t>(g_main + 0x1ade8a8 + 0x30)) + " stack:";

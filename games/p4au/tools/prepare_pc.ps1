@@ -67,9 +67,9 @@ if (-not $SkipImport) {
         if ($vsPath) { $cmakeExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") }
         $cmake = Find-Tool "cmake" $cmakeExtra
         if (-not $cmake) { Fail "CMake no encontrado. Ejecuta setup_windows.ps1 o instala CMake." }
-        & $cmake -S android/importer -B private/build/importer -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+        & $cmake -S android/importer -B private/build/importer -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $cmake --build private/build/importer --config Release
+        & $cmake --build private/build/importer --config Release --target nximport
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $rel = Join-Path $root "private\build\importer\Release\nximport.exe"
         if (Test-Path $rel) {

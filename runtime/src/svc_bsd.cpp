@@ -8,9 +8,17 @@
 // This is a first cut meant to get the game through network init and into a real connection, with heavy logging:
 // the raw input of each call is dumped so the exact argument/buffer layout can be read off the log and refined,
 // and so the traffic a local test server must speak can be captured. Socket descriptors are mapped to host fds.
+#ifdef _WIN32
+#include "win_sock_compat.h"
+#endif
 #include "ipc.h"
 
+#ifndef _WIN32
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
@@ -18,9 +26,6 @@
 #include <cstring>
 #include <map>
 #include <mutex>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <nx/runtime.h>
 

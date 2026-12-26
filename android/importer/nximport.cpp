@@ -21,11 +21,6 @@
 //   NSO     "NSO0", three LZ4 segments (text, ro, data) with SHA-256 of each decompressed segment.
 #include "nximport.h"
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <sys/statvfs.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -33,6 +28,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -40,12 +36,113 @@
 #include <sstream>
 #include <stdexcept>
 
+#ifdef _WIN32
+#include <direct.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+typedef int ssize_t;
+#ifndef EROFS
+#define EROFS 30
+#endif
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "nxcrypto.h"
 #include "nxgame.h"
 
 #ifdef __APPLE__
 #define fdatasync fsync  // macOS (host test build) has no fdatasync
 #endif
+
+namespace {
+int open_read_raw(const std::string& path) {
+#ifdef _WIN32
+    return _open(path.c_str(), _O_RDONLY | _O_BINARY);
+#else
+    return ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
+}
+int open_write_raw(const std::string& path) {
+#ifdef _WIN32
+    return _open(path.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+    return ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0664);
+#endif
+}
+ssize_t read_raw(int fd, void* buf, size_t n) {
+#ifdef _WIN32
+    return _read(fd, buf, static_cast<unsigned int>(std::min<size_t>(n, 1u << 30)));
+#else
+    return ::read(fd, buf, n);
+#endif
+}
+ssize_t write_raw(int fd, const void* buf, size_t n) {
+#ifdef _WIN32
+    return _write(fd, buf, static_cast<unsigned int>(std::min<size_t>(n, 1u << 30)));
+#else
+    return ::write(fd, buf, n);
+#endif
+}
+long long pread_raw(int fd, void* buf, size_t n, uint64_t off) {
+#ifdef _WIN32
+    if (_lseeki64(fd, static_cast<long long>(off), SEEK_SET) < 0) return -1;
+    return _read(fd, buf, static_cast<unsigned int>(std::min<size_t>(n, 1u << 30)));
+#else
+    return static_cast<long long>(pread(fd, buf, n, static_cast<off_t>(off)));
+#endif
+}
+void close_raw(int fd) {
+#ifdef _WIN32
+    _close(fd);
+#else
+    ::close(fd);
+#endif
+}
+int sync_raw(int fd) {
+#ifdef _WIN32
+    return _commit(fd);
+#else
+    return fdatasync(fd);
+#endif
+}
+int unlink_raw(const char* path) {
+#ifdef _WIN32
+    return _unlink(path);
+#else
+    return ::unlink(path);
+#endif
+}
+int mkdir_raw(const std::string& path) {
+#ifdef _WIN32
+    return _mkdir(path.c_str());
+#else
+    return ::mkdir(path.c_str(), 0775);
+#endif
+}
+size_t strnlen_raw(const char* s, size_t max) {
+    size_t n = 0;
+    if (!s) return 0;
+    while (n < max && s[n]) n++;
+    return n;
+}
+bool fd_size_raw(int fd, uint64_t& out) {
+#ifdef _WIN32
+    struct _stat64 st{};
+    if (_fstat64(fd, &st) != 0) return false;
+    out = uint64_t(st.st_size);
+    return true;
+#else
+    struct stat st{};
+    if (fstat(fd, &st) != 0) return false;
+    out = uint64_t(st.st_size);
+    return true;
+#endif
+}
+}  // namespace
 
 namespace nxi {
 
@@ -107,15 +204,13 @@ struct FdStorage : Storage {
     int fd;
     std::string name;
     FdStorage(int f, std::string n) : fd(f), name(std::move(n)) {
-        struct stat st{};
-        if (fstat(fd, &st) != 0) fail("%s: cannot stat (%s)", name.c_str(), strerror(errno));
-        size = uint64_t(st.st_size);
+        if (!fd_size_raw(fd, size)) fail("%s: cannot stat (%s)", name.c_str(), strerror(errno));
     }
     void read(uint64_t off, void* dst, size_t n) override {
         if (off + n > size) fail("%s: read past the end (offset %llu)", name.c_str(), (unsigned long long)off);
         uint8_t* p = static_cast<uint8_t*>(dst);
         while (n) {
-            ssize_t r = pread(fd, p, n, off_t(off));
+            ssize_t r = static_cast<ssize_t>(pread_raw(fd, p, n, off));
             if (r < 0 && errno == EINTR) continue;
             if (r <= 0) fail("%s: read error at %llu (%s)", name.c_str(), (unsigned long long)off, r < 0 ? strerror(errno) : "end of file");
             p += r, off += uint64_t(r), n -= size_t(r);
@@ -838,7 +933,7 @@ std::vector<ContEntry> read_pfs(Storage* st, uint64_t base, bool hfs, const std:
         uint32_t so = rd32(e + 16);
         if (so >= strsz) fail("%s: bad name in the %s", label.c_str(), magic);
         const char* nm = reinterpret_cast<const char*>(tab.data() + count * esz + so);
-        out.push_back({std::string(nm, strnlen(nm, strsz - so)), data + rd64(e), rd64(e + 8)});
+        out.push_back({std::string(nm, strnlen_raw(nm, strsz - so)), data + rd64(e), rd64(e + 8)});
         if (out.back().off + out.back().size > st->size) fail("%s: %s entry %s lies outside the file (truncated?)", label.c_str(), magic, out.back().name.c_str());
     }
     return out;
@@ -878,7 +973,7 @@ void mkdirs(const std::string& path) {
         pos = path.find('/', pos + 1);
         cur = path.substr(0, pos);
         if (cur.empty()) continue;
-        if (mkdir(cur.c_str(), 0775) != 0 && errno != EEXIST) fail("cannot create folder %s (%s)", cur.c_str(), strerror(errno));
+        if (mkdir_raw(cur) != 0 && errno != EEXIST) fail("cannot create folder %s (%s)", cur.c_str(), strerror(errno));
     }
 }
 
@@ -888,36 +983,38 @@ struct Writer {
     uint32_t crc = 0;
     uint64_t written = 0;
     explicit Writer(const std::string& path) : final_path(path), part(path + ".part") {
-        fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0664);
+        fd = open_write_raw(part);
         if (fd < 0) fail("cannot write %s (%s)", part.c_str(), strerror(errno));
     }
     void write(const void* data, size_t n) {
         crc = crc32_update(crc, data, n);
         const uint8_t* p = static_cast<const uint8_t*>(data);
         while (n) {
-            ssize_t w = ::write(fd, p, n);
+            ssize_t w = write_raw(fd, p, n);
             if (w < 0 && errno == EINTR) continue;
             if (w <= 0) fail("write error on %s (%s)", final_path.c_str(), w < 0 ? strerror(errno) : "disk full?");
             p += w, n -= size_t(w), written += uint64_t(w);
         }
     }
     void commit() {
-        if (fdatasync(fd) != 0 && errno != EINVAL && errno != EROFS) fail("sync of %s failed (%s)", final_path.c_str(), strerror(errno));
-        ::close(fd);
+        if (sync_raw(fd) != 0 && errno != EINVAL && errno != EROFS) fail("sync of %s failed (%s)", final_path.c_str(), strerror(errno));
+        close_raw(fd);
         fd = -1;
         if (rename(part.c_str(), final_path.c_str()) != 0) fail("cannot rename %s (%s)", part.c_str(), strerror(errno));
     }
     ~Writer() {
         if (fd >= 0) {
-            ::close(fd);
-            unlink(part.c_str());
+            close_raw(fd);
+            unlink_raw(part.c_str());
         }
     }
 };
 
 uint64_t file_size(const std::string& p) {
-    struct stat st{};
-    return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) ? uint64_t(st.st_size) : ~0ull;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::u8path(p), ec)) return ~0ull;
+    uint64_t sz = std::filesystem::file_size(std::filesystem::u8path(p), ec);
+    return ec ? ~0ull : sz;
 }
 
 std::string read_small(Storage& s, uint64_t max) {
@@ -1018,9 +1115,10 @@ struct Run {
 };
 
 void check_space(const std::string& dir, uint64_t need) {
-    struct statvfs vs{};
-    if (statvfs(dir.c_str(), &vs) != 0) return;
-    uint64_t free_b = uint64_t(vs.f_bavail) * vs.f_frsize;
+    std::error_code ec;
+    auto sp = std::filesystem::space(std::filesystem::u8path(dir), ec);
+    if (ec) return;
+    uint64_t free_b = uint64_t(sp.available);
     uint64_t margin = 64ull << 20;
     if (free_b < need + margin)
         fail("not enough free space: %.2f GB needed, %.2f GB free on the data folder's storage", double(need + margin) / 1e9,
@@ -1057,18 +1155,18 @@ int verify_outputs(Run& run, const std::string& out, std::string& error) {
         run.pr.item = e.rel;
         run.report();
         std::string p = out + "/" + e.rel;
-        int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+        int fd = open_read_raw(p);
         uint32_t crc = 0;
         uint64_t got = 0;
         if (fd >= 0) {
             ssize_t r;
-            while ((r = ::read(fd, buf.data(), buf.size())) > 0) {
+            while ((r = read_raw(fd, buf.data(), buf.size())) > 0) {
                 crc = crc32_update(crc, buf.data(), size_t(r));
                 got += uint64_t(r);
                 run.pr.done += uint64_t(r);
                 run.report();
             }
-            ::close(fd);
+            close_raw(fd);
         }
         if (fd < 0 || got != e.size || crc != e.crc) {
             if (!bad++) first_bad = e.rel;
@@ -1258,8 +1356,8 @@ int import_main(Run& run, const std::vector<InputFile>& inputs, std::string& err
     }
     bool reset = old_ident != ident;
     if (reset) {
-        unlink((root + "/.import/index.tsv").c_str());
-        unlink((root + "/.import/complete").c_str());
+        unlink_raw((root + "/.import/index.tsv").c_str());
+        unlink_raw((root + "/.import/complete").c_str());
         std::ofstream f(root + "/.import/source.txt", std::ios::trunc);
         f << ident << "\n";
     }
@@ -1316,7 +1414,7 @@ int import_main(Run& run, const std::vector<InputFile>& inputs, std::string& err
             uint32_t so = rd32(e + 16);
             if (off + size > pfs.size() || so >= strsz) fail("ExeFS entry %u out of range", i);
             const char* nm = reinterpret_cast<const char*>(pfs.data() + 16 + count * 0x18 + so);
-            std::string name(nm, strnlen(nm, strsz - so));
+            std::string name(nm, strnlen_raw(nm, strsz - so));
             if (name.empty() || name.find('/') != std::string::npos || name[0] == '.') fail("ExeFS: unsafe file name");
             run.pr.item = name;
             run.report(true);

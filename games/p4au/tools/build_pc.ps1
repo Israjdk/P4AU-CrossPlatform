@@ -94,6 +94,8 @@ $clangDir = Split-Path $clang -Parent
 $pathParts = @($clangDir)
 if ($cmake) { $pathParts += (Split-Path $cmake -Parent) }
 if ($ninja) { $pathParts += (Split-Path $ninja -Parent) }
+$venvScripts = Join-Path $root "private\venv\Scripts"
+if (Test-Path $venvScripts) { $pathParts += $venvScripts }
 $pathPrefix = (($pathParts | Select-Object -Unique) -join ";")
 
 $ninjaArgsStr = ""

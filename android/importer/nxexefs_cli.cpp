@@ -1,8 +1,13 @@
 // Dump the decrypted exefs modules (main, sdk, subsdk*) of a game NSP/XCI into a directory — the inputs of
 // `python -m recomp`. Nothing else is imported: the same GameImage parse run_import uses, only the exefs map.
 //   nxexefs <out dir> <prod.keys> [title.keys] <x.nsp|x.xci>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -20,7 +25,11 @@ int main(int argc, char** argv) {
     }
     std::vector<nxi::InputFile> in;
     for (int i = 2; i < argc; i++) {
+#ifdef _WIN32
+        int fd = _open(argv[i], _O_RDONLY | _O_BINARY);
+#else
         int fd = open(argv[i], O_RDONLY);
+#endif
         if (fd < 0) {
             fprintf(stderr, "cannot open %s\n", argv[i]);
             return 2;
@@ -41,6 +50,12 @@ int main(int argc, char** argv) {
         f.write(reinterpret_cast<const char*>(v.data()), std::streamsize(v.size()));
         printf("  exefs/%s: %zu bytes\n", n.c_str(), v.size());
     }
-    for (auto& i : in) close(i.fd);
+    for (auto& i : in) {
+#ifdef _WIN32
+        _close(i.fd);
+#else
+        close(i.fd);
+#endif
+    }
     return 0;
 }

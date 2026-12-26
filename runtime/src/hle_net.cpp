@@ -24,13 +24,24 @@
 //
 // The goal of this first cut is to let the game's online menu get as far as it can and to RECORD everything it does:
 // which services it calls, with what arguments, to which address. From that log the next iteration is decided.
+#ifdef _WIN32
+#include "win_sock_compat.h"
+#endif
 #include <nx/cpu.h>
 #include <nx/runtime.h>
 
 #include "kernel.h"  // KEvent/EventState/handle_add: the pre-signaled event for the account flow below
 #include "net_bridge.h"
 
+#ifndef _WIN32
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -40,14 +51,8 @@
 #include <thread>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <map>
 #include <mutex>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <vector>
 
 namespace nx {

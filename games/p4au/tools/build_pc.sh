@@ -10,6 +10,10 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$root"
+if [ -z "$(find private/p4au/gen/main -maxdepth 1 -name '*.cpp' -print -quit 2>/dev/null)" ]; then
+    echo "No estan preparados los datos del juego (private/p4au/gen/main). Ejecuta primero: bash games/p4au/tools/prepare_pc.sh <prod.keys> <title.keys> <rom>" >&2
+    exit 1
+fi
 tp="$root/private/third_party"
 vk="${NX_VULKAN_INCLUDE:-$tp/Vulkan-Headers-1.4.357/include}"
 if [ ! -d "$vk/vulkan" ]; then

@@ -33,7 +33,10 @@ std::atomic<uint64_t> g_seq{0};
 
 std::string guest_str(uint64_t addr) {
     if (!addr) return "(null)";
-    return std::string(reinterpret_cast<const char*>(addr), strnlen(reinterpret_cast<const char*>(addr), 256));
+    const char* p = reinterpret_cast<const char*>(addr);
+    size_t n = 0;
+    while (n < 256 && p[n]) n++;
+    return std::string(p, n);
 }
 
 void write_line(const char* line) {  // g_lock held

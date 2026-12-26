@@ -18,8 +18,8 @@ title=010075A016A3A000   # P4AU US 1.0.0 (v0)
 
 if [ "$skipImport" = 0 ]; then
     if [ ! -x private/build/importer/nximport ]; then
-        cmake -S android/importer -B private/build/importer -G Ninja
-        ninja -C private/build/importer
+        CC=clang CXX=clang++ cmake -S android/importer -B private/build/importer -G Ninja
+        ninja -C private/build/importer nximport
     fi
     echo "== import (~2.5 min for the NSP, 9,061 files, ~15.5 GB)"
     private/build/importer/nximport --exefs --title "$title" --out private/p4au "$keys" "$tkeys" "$nsp"

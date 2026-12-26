@@ -1,8 +1,13 @@
 // PC test harness of the on-device importer: the same code the APK runs, fed with files from the command line.
 //   nximport --out <data folder> [--title 010015100B514000] [--verify] [--exefs] <prod.keys> [title.keys] <x.nsp|x.xci> ...
 // Prints progress and log lines (never key values).
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -28,7 +33,11 @@ int main(int argc, char** argv) {
         } else if (a == "--verify") {
             opt.verify_only = true;
         } else {
+#ifdef _WIN32
+            int fd = _open(argv[i], _O_RDONLY | _O_BINARY);
+#else
             int fd = open(argv[i], O_RDONLY | O_CLOEXEC);
+#endif
             if (fd < 0) {
                 fprintf(stderr, "cannot open %s\n", argv[i]);
                 return 2;
@@ -54,6 +63,12 @@ int main(int argc, char** argv) {
     int rc = nxi::run_import(inputs, opt, err);
     double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     fprintf(stderr, "\n%s after %.1f s%s%s\n", rc ? "FAILED" : "OK", s, rc ? ": " : "", err.c_str());
-    for (auto& in : inputs) close(in.fd);
+    for (auto& in : inputs) {
+#ifdef _WIN32
+        _close(in.fd);
+#else
+        close(in.fd);
+#endif
+    }
     return rc;
 }
