@@ -12,6 +12,9 @@ Linux, Windows y Android.
 Los issues se abren en:
 https://github.com/Israjdk/P4AU-CrossPlatform/issues
 
+Novedades, actualizaciones, tutoriales y vídeos de cómo funciona el proyecto en el canal de YouTube:
+https://www.youtube.com/@P4AUCROSSPLATFORM
+
 Para dudas rápidas, partidas, pruebas o hablar con la comunidad, también puedes entrar al Discord:
 https://discord.gg/W3YZJttT
 

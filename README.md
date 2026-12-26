@@ -35,6 +35,15 @@ claves, firmware ni datos del juego.**
 
 ## Comunidad
 
+### YouTube
+
+En el canal **P4AU CrossPlatform** se publican las **novedades y actualizaciones** del proyecto, **cómo funciona**
+(Linux, Windows, Android, online privado y compilación) y **tutoriales** paso a paso de instalación, uso y compilación:
+
+**https://www.youtube.com/@P4AUCROSSPLATFORM**
+
+### Discord
+
 ¿Dudas, partidas, pruebas, avisos o soporte? Entra al **Discord del proyecto**:
 
 **https://discord.gg/W3YZJttT**
