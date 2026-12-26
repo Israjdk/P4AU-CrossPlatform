@@ -24,7 +24,7 @@ El **launcher gráfico** (`games/p4au/launcher/launcher.py`, lanzado con `games/
 script Python que se abre sin compilar y muestra un panel oscuro moderno (`dashboard.html` en una ventana Yad WebKit
 o navegador por defecto) con las secciones Jugar, Online, Cuenta, Instalar y Compilar; los selectores de archivos y
 el progreso usan diálogos nativos del escritorio. Configura el servidor privado (Servidor NEX / NNCS 1 / NNCS 2, por
-defecto `127.0.0.1:8080`, `127.0.0.1:10025`, `127.0.0.2:10025`) y una **cuenta del servidor** opcional (iniciar
+defecto `189.49.111.202:8080`, `189.49.111.202:10025`, `189.49.111.202:10025`) y una **cuenta del servidor** opcional (iniciar
 sesión / crear cuenta / cerrar sesión). Al pulsar Jugar exporta `NX_NET_DNS` y siempre `NX_NEX_PID`: el PID de la
 cuenta si hay sesión, o un PID genérico aleatorio de 62 bits generado una vez por instalación (`local_pid`) para que
 PC y teléfono no se expulsen entre sí. **Probar conexión** comprueba HTTP `/api/community` y hace probes UDP reales a

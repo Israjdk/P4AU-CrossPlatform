@@ -55,8 +55,9 @@ Capturas reales del dashboard del launcher de escritorio (`games/p4au/launcher/d
 
 ### 2. Launcher PC
 
-El launcher es `games/p4au/launcher/launcher.py` (Python, no se compila). Abre un dashboard web local
-(`dashboard.html` + `webui.py` en `127.0.0.1`, dentro de una ventana Yad WebKit o el navegador) con:
+El launcher es `games/p4au/launcher/launcher.py` (Python, no se compila). Por defecto apunta al servidor público
+`189.49.111.202:8080` con NNCS `189.49.111.202:10025` en ambos campos (configurable en **Online**). Abre un dashboard
+web local (`dashboard.html` + `webui.py` en `127.0.0.1`, dentro de una ventana Yad WebKit o el navegador) con:
 
 - **Jugar:** lanza el juego; configura el servidor y el PID efectivo.
 - **Online:** edita servidor NEX, NNCS 1/2, usuario local, PID genérico, prueba conexión (HTTP + probes UDP) y abre

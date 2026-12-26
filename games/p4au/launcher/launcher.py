@@ -36,10 +36,14 @@ PREPARE_SCRIPT = ROOT / "games" / "p4au" / "tools" / "prepare_pc.sh"
 BUILD_SCRIPT = ROOT / "games" / "p4au" / "tools" / "build_pc.sh"
 GAME_EXE = DATA_ROOT / "build" / "p4au"
 
+DEFAULT_SERVER = "189.49.111.202:8080"
+DEFAULT_NNCS1 = "189.49.111.202:10025"
+DEFAULT_NNCS2 = "189.49.111.202:10025"
+
 DEFAULT_CONFIG = {
-    "server": "127.0.0.1:8080",
-    "nncs1": "127.0.0.1:10025",
-    "nncs2": "127.0.0.2:10025",
+    "server": DEFAULT_SERVER,
+    "nncs1": DEFAULT_NNCS1,
+    "nncs2": DEFAULT_NNCS2,
     "user_index": 0,
     "account": {},
     "local_pid": "",
@@ -98,8 +102,9 @@ def save_config(cfg):
         tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.chmod(tmp, 0o600)
         tmp.replace(CONFIG_PATH)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def read_users():
@@ -662,9 +667,9 @@ def play_game(ui, cfg):
         "NX_HANDHELD": "1",
         "NX_LOG": str(DATA_ROOT / "nx.log"),
     })
-    server = cfg.get("server") or "127.0.0.1:8080"
-    nncs1 = cfg.get("nncs1") or "127.0.0.1:10025"
-    nncs2 = cfg.get("nncs2") or "127.0.0.2:10025"
+    server = cfg.get("server") or DEFAULT_SERVER
+    nncs1 = cfg.get("nncs1") or DEFAULT_NNCS1
+    nncs2 = cfg.get("nncs2") or DEFAULT_NNCS2
     env["NX_NET_DNS"] = (f"nncs1-%.n.n.srv.nintendo.net={nncs1},"
                          f"nncs2-%.n.n.srv.nintendo.net={nncs2},*={server}")
     acct = cfg.get("account") or {}
@@ -688,13 +693,13 @@ def play_game(ui, cfg):
 
 
 def configure_server(ui, cfg):
-    server = ui.entry("Servidor NEX", "Dirección del servidor NEX (ip:puerto):", cfg.get("server", "127.0.0.1:8080"))
+    server = ui.entry("Servidor NEX", "Dirección del servidor NEX (ip:puerto):", cfg.get("server", DEFAULT_SERVER))
     if server is None:
         return
-    nncs1 = ui.entry("NNCS 1", "Dirección NNCS 1 (ip:puerto) para el NAT check:", cfg.get("nncs1", "127.0.0.1:10025"))
+    nncs1 = ui.entry("NNCS 1", "Dirección NNCS 1 (ip:puerto) para el NAT check:", cfg.get("nncs1", DEFAULT_NNCS1))
     if nncs1 is None:
         return
-    nncs2 = ui.entry("NNCS 2", "Dirección NNCS 2 (ip:puerto) para el NAT check:", cfg.get("nncs2", "127.0.0.2:10025"))
+    nncs2 = ui.entry("NNCS 2", "Dirección NNCS 2 (ip:puerto) para el NAT check:", cfg.get("nncs2", DEFAULT_NNCS2))
     if nncs2 is None:
         return
     server, nncs1, nncs2 = server.strip(), nncs1.strip(), nncs2.strip()
@@ -729,7 +734,7 @@ def account_show_status(ui, cfg):
     text = f"Usuario: {acct.get('username', '')}\nNickname: {acct.get('nickname', '')}\nPID: {acct['pid']}"
     token = acct.get("token", "")
     if token:
-        status, obj = http_json(cfg.get("server", "127.0.0.1:8080"), "GET", "/api/account/me", token=token)
+        status, obj = http_json(cfg.get("server", DEFAULT_SERVER), "GET", "/api/account/me", token=token)
         if status == 200 and obj.get("ok"):
             text += "\nSesión: válida en el servidor"
         elif status == 401:
@@ -740,7 +745,7 @@ def account_show_status(ui, cfg):
 
 
 def account_action(ui, cfg, register=False):
-    server = cfg.get("server", "127.0.0.1:8080")
+    server = cfg.get("server", DEFAULT_SERVER)
     username = ui.entry("Cuenta del servidor", "Usuario de la cuenta:", "")
     if not username:
         return
@@ -779,7 +784,7 @@ def account_logout(ui, cfg):
         ui.info("Cuenta del servidor", "No hay cuenta iniciada.")
         return
     if acct.get("token"):
-        http_json(cfg.get("server", "127.0.0.1:8080"), "POST", "/api/account/logout", {}, token=acct["token"])
+        http_json(cfg.get("server", DEFAULT_SERVER), "POST", "/api/account/logout", {}, token=acct["token"])
     cfg["account"] = {}
     save_config(cfg)
     ui.info("Cuenta del servidor", "Sesión cerrada y cuenta olvidada en este launcher.")
@@ -809,14 +814,14 @@ def account_menu(ui, cfg):
 
 
 def probe_connection_data(cfg):
-    server = cfg.get("server", "127.0.0.1:8080")
+    server = cfg.get("server", DEFAULT_SERVER)
     status, obj = http_json(server, "GET", "/api/community", timeout=4)
     nex_ok = status == 200 and obj.get("ok")
     if nex_ok:
         cfg["last_motd"] = str(obj.get("motd", "") or "")
         save_config(cfg)
-    h1, _ = split_host_port(cfg.get("nncs1", "127.0.0.1:10025"))
-    h2, _ = split_host_port(cfg.get("nncs2", "127.0.0.2:10025"))
+    h1, _ = split_host_port(cfg.get("nncs1", DEFAULT_NNCS1))
+    h2, _ = split_host_port(cfg.get("nncs2", DEFAULT_NNCS2))
     n1_ok = udp_probe(h1, 10025)
     n2_ok = udp_probe(h2, 10025)
     distinct = bool(h1) and bool(h2) and h1 != h2
@@ -870,9 +875,9 @@ def dashboard_state(cfg):
         "installed": GAME_EXE.is_file(),
         "game_exe": exe_display,
         "prepared": (DATA_ROOT / "gen" / "main").exists(),
-        "server": cfg.get("server", "127.0.0.1:8080"),
-        "nncs1": cfg.get("nncs1", "127.0.0.1:10025"),
-        "nncs2": cfg.get("nncs2", "127.0.0.2:10025"),
+        "server": cfg.get("server", DEFAULT_SERVER),
+        "nncs1": cfg.get("nncs1", DEFAULT_NNCS1),
+        "nncs2": cfg.get("nncs2", DEFAULT_NNCS2),
         "users": users,
         "user_index": idx,
         "user_name": nick,
@@ -896,8 +901,11 @@ def dashboard_save_settings(cfg, data):
     nncs2 = str(data.get("nncs2", "")).strip()
     if not server or not nncs1 or not nncs2:
         raise ValueError("Los tres campos (servidor NEX, NNCS 1 y NNCS 2) son obligatorios.")
+    old = cfg.get("server"), cfg.get("nncs1"), cfg.get("nncs2")
     cfg["server"], cfg["nncs1"], cfg["nncs2"] = server, nncs1, nncs2
-    save_config(cfg)
+    if not save_config(cfg):
+        cfg["server"], cfg["nncs1"], cfg["nncs2"] = old
+        raise ValueError(f"No se pudo guardar la configuración en {CONFIG_PATH}")
     return dashboard_state(cfg)
 
 
@@ -920,7 +928,7 @@ def dashboard_regenerate_pid(cfg):
 def dashboard_account(cfg, op, data):
     if op not in ("login", "register", "logout"):
         return {"ok": False, "error": "Operación no válida."}
-    server = cfg.get("server", "127.0.0.1:8080")
+    server = cfg.get("server", DEFAULT_SERVER)
     if op == "logout":
         acct = cfg.get("account") or {}
         if acct.get("token"):
