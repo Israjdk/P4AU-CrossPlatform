@@ -1041,7 +1041,7 @@ def make_ranking_chart(index=0):
     ci.bins_width = 0
     ci.attribute1 = 0
     ci.attribute2 = 0
-    ci.quantities = []
+    ci.quantities = [0] * max(1, int(ci.bins_size))
     return ci
 
 

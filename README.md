@@ -36,7 +36,8 @@ afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
 | --- |
 | ![Launcher PC — cuenta](docs/media/launcher_cuenta.png) |
 
-Capturas reales del dashboard del launcher de escritorio (`games/p4au/launcher/dashboard.html`).
+Capturas reales del dashboard del launcher de escritorio (`games/p4au/launcher/dashboard.html`) con la configuración
+del servidor público.
 
 ## Cómo funciona todo
 

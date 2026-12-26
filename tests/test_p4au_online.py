@@ -239,6 +239,58 @@ class RmcTests(unittest.TestCase):
         setting = st.extract(ranking2.Ranking2CategorySetting)
         self.assertTrue(setting.score_order)
 
+    def test_ranking2_by_pid_estimate_and_chart(self):
+        from nintendo.nex import ranking2, streams
+        s = self.session.settings
+        other_pid = 654321
+        srv.STORE.ranking_put_score(self.pid, 0, 22, 1200, 1)
+        srv.STORE.ranking_put_score(other_pid, 0, 22, 900, 2)
+        srv.STORE.ranking_set_common(other_pid, 0, "Rival", b"", b"x")
+
+        out = streams.StreamOut(s)
+        param = ranking2.Ranking2GetByListParam()
+        param.category = 22
+        param.offset = 0
+        param.length = 10
+        param.sort_flags = 0
+        param.option_flags = 0
+        param.seasons_to_go_back = 0
+        out.add(param)
+        out.list([self.pid, other_pid], out.pid)
+        ok, _, method, body = self.dispatch(0x7A, 6, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        info = st.extract(ranking2.Ranking2Info)
+        self.assertEqual([r.pid for r in info.data], [self.pid, other_pid])
+        self.assertEqual(info.data[0].rank, 1)
+        self.assertEqual(info.data[0].score, 1200)
+        self.assertEqual(info.num_entries, 2)
+
+        out = streams.StreamOut(s)
+        inp = ranking2.Ranking2EstimateScoreRankInput()
+        inp.category = 22
+        inp.seasons_to_go_back = 0
+        inp.score = 950
+        out.add(inp)
+        ok, _, method, body = self.dispatch(0x7A, 10, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        rank = st.extract(ranking2.Ranking2EstimateScoreRankOutput)
+        self.assertEqual(rank.rank, 2)
+        self.assertEqual(rank.length, 2)
+
+        out = streams.StreamOut(s)
+        cin = ranking2.Ranking2ChartInfoInput()
+        cin.chart_index = 3
+        cin.seasons_to_go_back = 0
+        out.add(cin)
+        ok, _, method, body = self.dispatch(0x7A, 8, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        chart = st.extract(ranking2.Ranking2ChartInfo)
+        self.assertEqual(chart.category, 3)
+        self.assertEqual(len(chart.quantities), 10)
+
     def test_referee_round_flow(self):
         from nintendo.nex import matchmaking, streams
         s = self.session.settings
