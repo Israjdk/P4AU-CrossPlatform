@@ -83,6 +83,8 @@ public class Launcher extends Activity {
     static final String[] RES_LABELS = {"480p", "540p", "600p", "720p", "1080p"};
     static final String[] SCENE_VALUES = {"0.5", "0.6", "0.75", "1.0"};
     static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
+    static final String DEFAULT_NEX_SERVER = "189.49.111.202:8080";
+    static final String DEFAULT_NEX_NNCS = "189.49.111.202:10025";
 
     final boolean es = isSpanish();
     final Map<String, String> config = new LinkedHashMap<>();
@@ -201,10 +203,20 @@ public class Launcher extends Activity {
         return pid;
     }
 
+    void ensureOnlineDefaults() {
+        SharedPreferences p = prefs();
+        SharedPreferences.Editor ed = p.edit();
+        boolean changed = false;
+        if (!p.contains("nex_server")) { ed.putString("nex_server", DEFAULT_NEX_SERVER); changed = true; }
+        if (!p.contains("nex_nncs1")) { ed.putString("nex_nncs1", DEFAULT_NEX_NNCS); changed = true; }
+        if (!p.contains("nex_nncs2")) { ed.putString("nex_nncs2", DEFAULT_NEX_NNCS); changed = true; }
+        if (changed) ed.apply();
+    }
+
     // Private/dedicated NEX server for the game's own online (RED menu): NX_NET_DNS points the game's nsd lookups at
     // the server and its two NNCS NAT-check addresses. Empty: left unset, so offline modes are unaffected.
     void setOnlineEnv() {
-        String server = prefs().getString("nex_server", "").trim();
+        String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
         String nncs1 = prefs().getString("nex_nncs1", "").trim();
         String nncs2 = prefs().getString("nex_nncs2", "").trim();
         String accountPid = prefs().getString("nex_account_pid", "").trim();
@@ -234,7 +246,7 @@ public class Launcher extends Activity {
     }
 
     String[] accountHttp(String op, String username, String password, String nickname) {
-        String server = prefs().getString("nex_server", "").trim();
+        String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
         if (server.isEmpty()) return new String[]{"0", t("Configura primero el servidor NEX.", "Configure the NEX server first.")};
         String base = server.startsWith("http://") || server.startsWith("https://") ? server : "http://" + server;
         if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
@@ -318,12 +330,44 @@ public class Launcher extends Activity {
         }
     }
 
+    EditText formInput(String hint, String value) {
+        EditText e = new EditText(this);
+        e.setSingleLine(true);
+        e.setTextSize(15);
+        e.setHint(hint);
+        if (value != null && !value.isEmpty()) e.setText(value);
+        return e;
+    }
+
+    ScrollView formScroll(LinearLayout box) {
+        ScrollView sc = new ScrollView(this);
+        sc.setFillViewport(true);
+        sc.addView(box, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sc;
+    }
+
+    void addFormField(LinearLayout parent, String label, View field) {
+        TextView l = labelView(label, 13, MUTED);
+        l.setPadding(0, dp(8), 0, 0);
+        parent.addView(l);
+        parent.addView(field, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    void showFormDialog(AlertDialog dialog) {
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+    }
+
     void configureAccount() {
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
-        box.setPadding(pad, pad, pad, pad);
+        box.setPadding(dp(18), dp(6), dp(18), dp(6));
         final TextView info = labelView("", 13, TEXT);
+        info.setPadding(0, 0, 0, dp(4));
         String accPid = prefs().getString("nex_account_pid", "").trim();
         String accNick = prefs().getString("nex_account_nickname", "").trim();
         if (accPid.isEmpty()) {
@@ -332,35 +376,33 @@ public class Launcher extends Activity {
             info.setText(t("Conectado como ", "Signed in as ") + accNick + " · PID " + accPid);
         }
         box.addView(info);
-        final EditText user = new EditText(this);
-        user.setHint(t("usuario", "username"));
-        user.setText(prefs().getString("nex_account_username", ""));
-        box.addView(labelView(t("Usuario", "Username"), 13, MUTED));
-        box.addView(user);
-        final EditText pass = new EditText(this);
-        pass.setHint(t("contraseña", "password"));
+        TextView note = labelView(t("Opcional. Guarda el token de sesión (nunca la contraseña) para usar tu PID genérico de cuenta.",
+                        "Optional. Stores the session token (never the password) to use your account's generic PID."),
+                12, MUTED);
+        note.setPadding(0, 0, 0, dp(2));
+        box.addView(note);
+        final EditText user = formInput(t("usuario", "username"), prefs().getString("nex_account_username", ""));
+        addFormField(box, t("Usuario", "Username"), user);
+        final EditText pass = formInput(t("contraseña", "password"), "");
         pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(labelView(t("Contraseña", "Password"), 13, MUTED));
-        box.addView(pass);
-        final EditText nick = new EditText(this);
-        nick.setHint(t("nickname (solo al crear cuenta)", "nickname (register only)"));
-        box.addView(labelView(t("Nickname", "Nickname"), 13, MUTED));
-        box.addView(nick);
+        addFormField(box, t("Contraseña", "Password"), pass);
+        final EditText nick = formInput(t("nickname (solo al crear cuenta)", "nickname (register only)"), "");
+        addFormField(box, t("Nickname", "Nickname"), nick);
         final Button login = button(t("Iniciar sesión", "Sign in"), true);
         final Button register = button(t("Crear cuenta", "Create account"), false);
         final Button logout = button(t("Cerrar sesión", "Sign out"), false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(10), 0, 0);
-        row.addView(login);
-        row.addView(register);
-        row.addView(logout);
+        row.setPadding(0, dp(12), 0, 0);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        blp.setMargins(dp(2), 0, dp(2), 0);
+        row.addView(login, blp);
+        row.addView(register, blp);
+        row.addView(logout, blp);
         box.addView(row);
         final AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(t("Cuenta del servidor", "Server account"))
-                .setMessage(t("Opcional. Guarda el token de sesión (nunca la contraseña) para usar tu PID genérico de cuenta.",
-                        "Optional. Stores the session token (never the password) to use your account's generic PID."))
-                .setView(box)
+                .setView(formScroll(box))
                 .setNegativeButton(t("Cerrar", "Close"), null)
                 .create();
         View.OnClickListener click = new View.OnClickListener() {
@@ -397,42 +439,48 @@ public class Launcher extends Activity {
         login.setOnClickListener(click);
         register.setOnClickListener(click);
         logout.setOnClickListener(click);
-        dialog.show();
+        showFormDialog(dialog);
     }
 
     void configureOnline() {
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
-        box.setPadding(pad, pad, pad, pad);
-        final EditText server = new EditText(this);
-        server.setHint("192.168.1.50:8080");
-        server.setText(prefs().getString("nex_server", ""));
-        box.addView(labelView(t("Servidor NEX (ip:puerto)", "NEX server (ip:port)"), 14, MUTED));
-        box.addView(server);
-        final EditText n1 = new EditText(this);
-        n1.setHint("192.168.1.50:10025");
-        n1.setText(prefs().getString("nex_nncs1", ""));
-        box.addView(labelView(t("NNCS 1 (ip:puerto)", "NNCS 1 (ip:port)"), 14, MUTED));
-        box.addView(n1);
-        final EditText n2 = new EditText(this);
-        n2.setHint("192.168.1.51:10025");
-        n2.setText(prefs().getString("nex_nncs2", ""));
-        box.addView(labelView(t("NNCS 2 (ip:puerto)", "NNCS 2 (ip:port)"), 14, MUTED));
-        box.addView(n2);
-        final EditText pid = new EditText(this);
-        pid.setHint(t("opcional (normalmente vacío)", "optional (normally empty)"));
-        pid.setText(prefs().getString("nex_pid", ""));
-        box.addView(labelView(t("PID manual (avanzado)", "Manual PID (advanced)"), 14, MUTED));
-        box.addView(pid);
-        new AlertDialog.Builder(this)
-                .setTitle(t("Online privado (servidor NEX)", "Private online (NEX server)"))
-                .setMessage(t("Déjalo vacío para jugar solo offline. Sin PID de cuenta se genera automáticamente un "
-                                + "PID genérico aleatorio único para este dispositivo; así PC y teléfono no se "
-                                + "expulsan entre sí.",
+        box.setPadding(dp(18), dp(6), dp(18), dp(6));
+        TextView note = labelView(t("Déjalo vacío para jugar solo offline. Sin PID de cuenta se genera automáticamente un "
+                        + "PID genérico aleatorio único para este dispositivo; así PC y teléfono no se expulsan entre sí.",
                         "Leave empty to play offline only. With no account PID, a unique random generic PID is "
-                                + "generated automatically for this device so PC and phone do not kick each other."))
-                .setView(box)
+                                + "generated automatically for this device so PC and phone do not kick each other."),
+                12, MUTED);
+        note.setPadding(0, 0, 0, dp(2));
+        box.addView(note);
+        final EditText server = formInput(DEFAULT_NEX_SERVER,
+                prefs().getString("nex_server", DEFAULT_NEX_SERVER));
+        addFormField(box, t("Servidor NEX (ip:puerto)", "NEX server (ip:port)"), server);
+        final EditText n1 = formInput(DEFAULT_NEX_NNCS,
+                prefs().getString("nex_nncs1", DEFAULT_NEX_NNCS));
+        final EditText n2 = formInput(DEFAULT_NEX_NNCS,
+                prefs().getString("nex_nncs2", DEFAULT_NEX_NNCS));
+        LinearLayout nncsRow = new LinearLayout(this);
+        nncsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout col1 = new LinearLayout(this);
+        col1.setOrientation(LinearLayout.VERTICAL);
+        addFormField(col1, t("NNCS 1 (ip:puerto)", "NNCS 1 (ip:port)"), n1);
+        LinearLayout col2 = new LinearLayout(this);
+        col2.setOrientation(LinearLayout.VERTICAL);
+        addFormField(col2, t("NNCS 2 (ip:puerto)", "NNCS 2 (ip:port)"), n2);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        clp.setMargins(0, 0, dp(6), 0);
+        nncsRow.addView(col1, clp);
+        LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        clp2.setMargins(dp(6), 0, 0, 0);
+        nncsRow.addView(col2, clp2);
+        box.addView(nncsRow);
+        final EditText pid = formInput(t("opcional (normalmente vacío)", "optional (normally empty)"),
+                prefs().getString("nex_pid", ""));
+        addFormField(box, t("PID manual (avanzado)", "Manual PID (advanced)"), pid);
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(t("Online privado (servidor NEX)", "Private online (NEX server)"))
+                .setView(formScroll(box))
                 .setPositiveButton(t("Guardar", "Save"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
@@ -448,7 +496,8 @@ public class Launcher extends Activity {
                     }
                 })
                 .setNegativeButton(t("Cancelar", "Cancel"), null)
-                .show();
+                .create();
+        showFormDialog(dialog);
     }
 
     void onGamePicked(Uri uri) {
@@ -994,6 +1043,7 @@ public class Launcher extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
                 | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         load();
+        ensureOnlineDefaults();
         buildUi();
         refresh();
         hideSystemBars();
@@ -1328,7 +1378,7 @@ public class Launcher extends Activity {
             if (keysSummary != null)
                 keysSummary.setText(hasKeys() ? t("prod.keys cargado", "prod.keys loaded") : t("Falta prod.keys", "prod.keys missing"));
             if (onlineSummary != null) {
-                String srv = prefs().getString("nex_server", "").trim();
+                String srv = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
                 onlineSummary.setText(srv.isEmpty()
                         ? t("Offline (sin servidor configurado)", "Offline (no server configured)")
                         : t("Servidor: ", "Server: ") + srv);

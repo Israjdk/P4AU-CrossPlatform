@@ -99,7 +99,9 @@ cuenta añade `NX_NEX_TOKEN`. Después sustituye su proceso por el del juego (`e
   `ControlsEditor`, `Importer`, `LogProvider`) con manifiesto en `games/p4au/AndroidManifest.xml` e iconos en
   `games/p4au/icon/`.
 - Incluye inicio/registro/cierre de sesión, bloqueo contra el mismo servidor, PID genérico persistente, modo
-  rendimiento con `NX_SCENE_SCALE` y exportación de `NX_NEX_PID`/`NX_NEX_TOKEN`.
+  rendimiento con `NX_SCENE_SCALE` y exportación de `NX_NEX_PID`/`NX_NEX_TOKEN`. El launcher viene preconfigurado
+  por defecto con el servidor público `189.49.111.202:8080` (NNCS `189.49.111.202:10025`); la configuración se
+  puede cambiar en **Online**, con diálogo desplazable para pantallas apaisadas y teclado.
 - Compilación (requiere SDK/NDK, JDK y Vulkan headers en `private/third_party`):
 
 ```bash
