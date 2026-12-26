@@ -441,6 +441,20 @@ python3 games/p4au/launcher/launcher.py --check
 - [`docs/servidor-dedicado.md`](docs/servidor-dedicado.md) — servidor dedicado, panel web, API, SQLite, systemd/Docker,
   firewall, WAN/VPS, Cloudflare y seguridad.
 
+## Contribuir
+
+¿Encontraste un bug o fallo, o quieres proponer una mejora? Abre un **issue** en:
+
+**https://github.com/Israjdk/P4AU-CrossPlatform/issues**
+
+Para que se pueda reproducir, incluye plataforma (Linux/Windows/Android y versión), pasos para reproducirlo, resultado
+esperado y real, logs (`nx.log`, `launcher_install.log` o `dedicated_server.log`), capturas si aplica y si usabas
+mando o controles táctiles. **Nunca adjuntes ROMs, `prod.keys`, `title.keys`, partidas guardadas, tokens ni el
+contenido de `private/`.**
+
+Las ideas de nuevas funciones y los pull requests también son bienvenidos. Toda la guía está en
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## Créditos y licencia
 
 - **Proyecto original (port Android de P4AU):** [Brandon04Gonzalez / p4au-android](https://github.com/Brandon04Gonzalez/p4au-android),
