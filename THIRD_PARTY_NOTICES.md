@@ -1,5 +1,10 @@
 # Third-party notices
 
+## Original P4AU Android port
+
+This project is an independent continuation of the original Persona 4 Arena Ultimax Android port by
+**Brandon04Gonzalez**: https://github.com/Brandon04Gonzalez/p4au-android (MIT License).
+
 The Android APK of this project includes, as native code, the following software:
 
 ## Ryujinx shader translator (Ryujinx.Graphics.Shader, Spv.Generator, Ryujinx.Common), from Ryubing

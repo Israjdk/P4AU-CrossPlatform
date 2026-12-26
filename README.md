@@ -15,6 +15,11 @@ audio, entrada, películas y **NVN sobre Vulkan**.
 Persona 4 Arena Ultimax es © ATLUS / © SEGA, desarrollado por Arc System Works. Proyecto fan no oficial, sin
 afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
 
+Este proyecto es una continuación independiente del **port Android original de P4AU de
+[Brandon04Gonzalez](https://github.com/Brandon04Gonzalez/p4au-android)** (licencia MIT), ampliado con soporte nativo
+para Linux y Windows, online privado propio, combate clasificatorio, rankings, usuarios locales, mandos y mejoras de
+Android. Se mantienen los créditos y la licencia MIT del proyecto original.
+
 ## Plataformas y descargas
 
 | Plataforma | Launcher | Ejecución del juego | Paquete |
@@ -438,12 +443,46 @@ python3 games/p4au/launcher/launcher.py --check
 
 ## Créditos y licencia
 
-- Runtime: [SwitchGamesRecomp / Super Mario Bros. Wonder Recomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp)
+- **Proyecto original (port Android de P4AU):** [Brandon04Gonzalez / p4au-android](https://github.com/Brandon04Gonzalez/p4au-android),
+  MIT. Base del port Android y de la idea de ejecución nativa NCE; este repositorio es una continuación independiente.
+- **Runtime:** [SwitchGamesRecomp / Super Mario Bros. Wonder Recomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp)
   de BelmanteGu (Projeto Belmante), MIT.
-- Traductor de shaders: Ryujinx (Ryubing), MIT.
-- Vídeo: [FFmpeg](https://ffmpeg.org/) (libavcodec, libavformat, libavutil, libswscale, libswresample).
-- Audio: [libopus](https://opus-codec.org/) (BSD-3-Clause).
-- Android: libadrenotools (BSD-2-Clause).
-- Servidor: NintendoClients, anynet y pycryptodome (ver `tools/requirements-dedicated.txt`).
+- **Traductor de shaders:** Ryujinx (Ryubing), MIT.
+- **Vídeo:** [FFmpeg](https://ffmpeg.org/) (libavcodec, libavformat, libavutil, libswscale, libswresample).
+- **Audio:** [libopus](https://opus-codec.org/) (BSD-3-Clause).
+- **Android:** libadrenotools (BSD-2-Clause).
+- **Servidor:** NintendoClients, anynet y pycryptodome (ver `tools/requirements-dedicated.txt`).
+- **Agradecimiento:** a Brandon04Gonzalez por crear el port Android original y publicarlo bajo licencia MIT, y a
+  BelmanteGu por el runtime SwitchGamesRecomp.
 
-MIT License, ver [LICENSE](LICENSE). Avisos de terceros en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+### Licencia MIT
+
+Este proyecto se distribuye bajo **MIT License**. El texto completo, con los avisos de copyright del autor original y
+del runtime, está en [`LICENSE`](LICENSE):
+
+```text
+MIT License
+
+Copyright (c) 2026 Brandon04Gonzalez (original P4AU Android port)
+Copyright (c) 2026 BelmanteGu (SwitchGamesRecomp runtime)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+Avisos de terceros en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
