@@ -1303,6 +1303,33 @@ def _ranking2(self, req):
     self.send_result(req, out.get())
 
 
+def _meta_binary_bytes(info):
+    """meta_binary is stored as a hex string in the SQLite JSON; tolerate old str/bytes entries too."""
+    mb = info.get("meta_binary", "")
+    if isinstance(mb, (bytes, bytearray)):
+        return bytes(mb)
+    if isinstance(mb, str):
+        if not mb:
+            return b""
+        try:
+            return bytes.fromhex(mb)
+        except ValueError:
+            return mb.encode("utf-8")
+    return b""
+
+
+def _store_meta_binary(data, info):
+    info["meta_binary"] = bytes(data or b"").hex()
+
+
+def _latest_persisted(owner_id, persistence_id):
+    with LOCK:
+        matches = [did for did, meta in DATASTORE_META.items()
+                   if int(meta.get("persistence_id", 0) or 0) == int(persistence_id)
+                   and int(meta.get("owner", 0) or 0) == int(owner_id)]
+    return max(matches) if matches else 0
+
+
 def make_ds_meta(did):
     now = nex_common.DateTime.now()
     meta = nex_datastore.DataStoreMetaInfo()
@@ -1312,7 +1339,7 @@ def make_ds_meta(did):
     meta.size = len(DATASTORE.get(did, b""))
     meta.name = info.get("name", "dcode")
     meta.data_type = info.get("data_type", 0)
-    meta.meta_binary = info.get("meta_binary", b"")
+    meta.meta_binary = _meta_binary_bytes(info)
     meta.permission = nex_datastore.DataStorePermission()
     meta.permission.permission = 0
     meta.permission.recipients = []
@@ -1425,12 +1452,93 @@ def _datastore(self, req):
         for did in data_ids:
             remove_datastore_object(int(did))
         emit(f"{now()} DS    delete objects ids={data_ids}")
-    elif method == 8:  # GetMeta(DataStoreGetMetaParam)
+    elif method == 8:  # GetMeta(DataStoreGetMetaParam) -> DataStoreMetaInfo
         param = st.extract(nex_datastore.DataStoreGetMetaParam)
-        emit(f"{now()} DS    get_meta data_id={param.data_id} owner={param.persistence_target.owner_id} "
-             f"persistence_id={param.persistence_target.persistence_id}")
-        data_id = param.data_id or 1
+        owner_id = int(param.persistence_target.owner_id or 0)
+        pers_id = int(param.persistence_target.persistence_id)
+        emit(f"{now()} DS    get_meta data_id={param.data_id} owner={owner_id} persistence_id={pers_id}")
+        data_id = int(param.data_id or 0)
+        if data_id == 0:
+            # data_id 0 addresses the latest persisted object in (owner, persistence slot): P4AU asks
+            # for persistence_id=2 after a ranked match (its win/rank data).
+            data_id = _latest_persisted(owner_id, pers_id)
+        if data_id <= 0 or data_id not in DATASTORE_META:
+            emit(f"{now()} DS    get_meta: no persisted object -> NotFound")
+            self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690004))
+            return
         out.add(make_ds_meta(data_id))
+    elif method == 21:  # PostMetaBinary(DataStorePreparePostParam) -> data_id
+        # P4AU saves its ranked/PSR record after a match as a meta-binary object named "rank" in
+        # persistence slot 2 (1024-byte meta_binary, zero-length object data).
+        param = st.extract(nex_datastore.DataStorePreparePostParam)
+        owner_pid = self.pid or (SESSIONS[TARGET_PID][1] if TARGET_PID in SESSIONS else TARGET_PID)
+        pers = param.persistence_init_param
+        pers_id = int(getattr(pers, "persistence_id", 0) or 0)
+        mb = getattr(param, "meta_binary", b"")
+        mb = bytes(mb) if isinstance(mb, (bytes, bytearray)) else b""
+        with LOCK:
+            if pers_id and bool(getattr(pers, "delete_last_object", False)):
+                old = [did for did, meta in DATASTORE_META.items()
+                       if int(meta.get("persistence_id", 0) or 0) == pers_id
+                       and int(meta.get("owner", 0) or 0) == owner_pid]
+                for did in old:
+                    remove_datastore_object(did)
+            data_id = NEXT_DATA_ID
+            NEXT_DATA_ID += 1
+            meta = {
+                "name": param.name, "size": 0, "data_type": param.data_type,
+                "owner": owner_pid, "persistence_id": pers_id,
+                "period": param.period, "flag": param.flag,
+            }
+            _store_meta_binary(mb, meta)
+            DATASTORE[data_id] = b""
+            DATASTORE_META[data_id] = meta
+            try:
+                ensure_store().save_datastore_object(data_id, meta, b"")
+            except Exception as e:
+                emit(f"{now()} DS    post_meta_binary persist error: {e}")
+        emit(f"{now()} DS    post_meta_binary id={data_id} name={param.name!r} owner={owner_pid} "
+             f"persistence_id={pers_id} meta={len(mb)}B")
+        out.u64(data_id)
+    elif method == 41:  # PostMetaBinaryWithDataId(data_id, DataStorePreparePostParam)
+        data_id = int(st.u64())
+        param = st.extract(nex_datastore.DataStorePreparePostParam)
+        owner_pid = self.pid or (SESSIONS[TARGET_PID][1] if TARGET_PID in SESSIONS else TARGET_PID)
+        mb = getattr(param, "meta_binary", b"")
+        mb = bytes(mb) if isinstance(mb, (bytes, bytearray)) else b""
+        with LOCK:
+            meta = DATASTORE_META.get(data_id)
+            if meta is None:
+                self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690004))
+                return
+            meta["name"] = param.name
+            meta["data_type"] = param.data_type
+            meta["period"] = param.period
+            meta["flag"] = param.flag
+            _store_meta_binary(mb, meta)
+            try:
+                ensure_store().save_datastore_object(data_id, meta, DATASTORE.get(data_id, b""))
+            except Exception as e:
+                emit(f"{now()} DS    post_meta_binary_with_id persist error: {e}")
+        emit(f"{now()} DS    post_meta_binary_with_id id={data_id} owner={owner_pid} meta={len(mb)}B")
+    elif method == 38:  # ChangeMeta(DataStoreChangeMetaParam)
+        param = st.extract(nex_datastore.DataStoreChangeMetaParam)
+        with LOCK:
+            meta = DATASTORE_META.get(int(param.data_id))
+            if meta is None:
+                self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690004))
+                return
+            if param.name:
+                meta["name"] = param.name
+            meta["period"] = param.period
+            meta["data_type"] = param.data_type
+            mb = bytes(param.meta_binary) if isinstance(param.meta_binary, (bytes, bytearray)) else b""
+            _store_meta_binary(mb, meta)
+            try:
+                ensure_store().save_datastore_object(int(param.data_id), meta, DATASTORE.get(int(param.data_id), b""))
+            except Exception as e:
+                emit(f"{now()} DS    change_meta persist error: {e}")
+        emit(f"{now()} DS    change_meta id={param.data_id} name={param.name!r}")
     elif method == 9:  # GetMetas(data_ids, DataStoreGetMetaParam)
         data_ids = st.list(st.u64)
         param = st.extract(nex_datastore.DataStoreGetMetaParam)
@@ -1778,7 +1886,7 @@ def _matchmake_ext(self, req):
             for gid in list(MATCH_PARTICIPANTS.keys()):
                 parts = MATCH_PARTICIPANTS.get(gid) or []
                 sess = MATCH_SESSIONS.get(gid)
-                if pid in parts and sess is not None and int(getattr(sess, "game_mode", 0) or 0) == 0:
+                if pid in parts and sess is not None and bool(getattr(sess, "ranked", False)):
                     removed.append(_remove_room_participant(gid, pid))
         for info in removed:
             if info.get("was_member"):
@@ -1843,6 +1951,7 @@ def _matchmake_ext(self, req):
                     if pid not in parts:
                         parts.append(pid)
                     sess.num_participants = len(parts)
+                    sess.ranked = True
                     action = "joined"
                     count = len(parts)
                     for target_pid in list(parts):
@@ -1862,6 +1971,7 @@ def _matchmake_ext(self, req):
                     sess.session_key = secrets.token_bytes(32)
                     sess.progress_score = 100
                     sess.open_participation = True
+                    sess.ranked = True
                     if not int(getattr(sess, "min_participants", 0) or 0):
                         sess.min_participants = 1
                     if not int(getattr(sess, "max_participants", 0) or 0):
@@ -1872,22 +1982,23 @@ def _matchmake_ext(self, req):
                     action = "created"
                     notifications.append((pid, NOTIF_PARTICIPANT_JOINED, pid, gid, pid, join_msg, 1))
                     record_stat("rooms_created")
-        emit(f"{now()} MMEXT ranked pid={pid} action={action} gid={gid} parts={parts} "
-             f"mode={getattr(sess, 'game_mode', 0)} attribs={getattr(sess, 'attribs', [])}")
-        out.add(sess)
-        # Answer the matchmake request first, then tell the participants (as in Create/JoinMatchmakeSession):
-        # sending 3001 before the response can arrive while the client is still setting up its search UI.
-        self.send_result(req, out.get())
-        for target_pid, kind, source, ngid, p2, text, p3 in notifications:
-            target = CONNECTIONS.get(target_pid)
-            if target is None and target_pid == pid:
-                target = self
-            if target is not None:
-                try:
-                    target.send_notification(kind, source, ngid, p2, text, p3)
-                except Exception as e:
-                    emit(f"{now()} MMEXT ranked notify to pid={target_pid} failed: {e}")
-        return
+            # Serialize the response and the 3001 notifications under LOCK: with two clients searching at
+            # the same instant, the joiner's thread could otherwise send its 3001 to the creator before
+            # the creator's own method-40 response went out, hiding the "opponent found" prompt.
+            emit(f"{now()} MMEXT ranked pid={pid} action={action} gid={gid} parts={parts} "
+                 f"mode={getattr(sess, 'game_mode', 0)} attribs={getattr(sess, 'attribs', [])}")
+            out.add(sess)
+            self.send_result(req, out.get())
+            for target_pid, kind, source, ngid, p2, text, p3 in notifications:
+                target = CONNECTIONS.get(target_pid)
+                if target is None and target_pid == pid:
+                    target = self
+                if target is not None:
+                    try:
+                        target.send_notification(kind, source, ngid, p2, text, p3)
+                    except Exception as e:
+                        emit(f"{now()} MMEXT ranked notify to pid={target_pid} failed: {e}")
+            return
     elif method in (3, 15, 33, 36, 37):  # postponed/auto-match/password helpers (other variants)
         emit(f"{now()} MMEXT method={method} body={body.hex()[:200]}")
         if method in (3, 15, 33):
@@ -2121,12 +2232,17 @@ def _matchmaking(self, req):
             owner = self.pid or 0
         if self.pid and self.pid not in parts:
             parts.append(self.pid)
-        emit(f"{now()} MM    unregister_gathering gid={gid}")
+        ranked = sess is not None and bool(getattr(sess, "ranked", False))
+        emit(f"{now()} MM    unregister_gathering gid={gid} ranked={ranked}")
         out.bool(True)
         self.send_result(req, out.get())
         # NEX Notification 109000 (Gathering unregistered) is sent to every participant, including
         # the owner: the game's room screen waits for it before leaving the room (without it the
-        # "dissolve room" confirmation closes but the UI stays stuck on the room).
+        # "dissolve room" confirmation closes but the UI stays stuck on the room). Ranked sessions
+        # are cleaned up after the result screen: sending 109000 there makes P4AU report "error while
+        # searching a room" on the next search, so ranked unregister is silent.
+        if ranked:
+            return
         for target_pid in parts:
             conn = CONNECTIONS.get(target_pid) or (self if target_pid == self.pid else None)
             if conn is not None:
@@ -2147,11 +2263,14 @@ def _matchmaking(self, req):
                     owner = self.pid or 0
                 if self.pid and self.pid not in parts:
                     parts.append(self.pid)
-                targets.append((gid, owner, parts))
-        emit(f"{now()} MM    unregister_gatherings gids={gids}")
+                ranked = sess is not None and bool(getattr(sess, "ranked", False))
+                targets.append((gid, owner, parts, ranked))
+        emit(f"{now()} MM    unregister_gatherings gids={gids} ranked={[g for g, _, _, r in targets if r]}")
         out.bool(True)
         self.send_result(req, out.get())
-        for gid, owner, parts in targets:
+        for gid, owner, parts, ranked in targets:
+            if ranked:
+                continue
             for target_pid in parts:
                 conn = CONNECTIONS.get(target_pid) or (self if target_pid == self.pid else None)
                 if conn is not None:

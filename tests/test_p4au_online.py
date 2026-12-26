@@ -750,6 +750,125 @@ class RmcTests(unittest.TestCase):
             srv.CONNECTIONS.clear()
             srv.CONNECTIONS.update(old_conns)
 
+    def test_datastore_get_meta_by_persistence_slot(self):
+        from nintendo.nex import datastore, streams
+        old_meta = dict(srv.DATASTORE_META)
+        old_data = dict(srv.DATASTORE)
+        old_next = srv.NEXT_DATA_ID
+        try:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE.clear()
+            srv.DATASTORE_META[100] = {
+                "name": "rank", "size": 4, "data_type": 0, "owner": self.pid,
+                "persistence_id": 2, "period": 90, "flag": 0, "meta_binary": "",
+            }
+            srv.DATASTORE[100] = b"abcd"
+            param = datastore.DataStoreGetMetaParam()
+            param.data_id = 0
+            param.persistence_target.owner_id = self.pid
+            param.persistence_target.persistence_id = 2
+            param.result_option = 0
+            param.access_password = 0
+            out = streams.StreamOut(self.session.settings)
+            out.add(param)
+            ok, _, method, body = self.dispatch(0x73, 8, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 8)
+            st = streams.StreamIn(body, self.session.settings)
+            meta = st.extract(datastore.DataStoreMetaInfo)
+            self.assertEqual(meta.data_id, 100)
+            self.assertEqual(meta.name, "rank")
+            self.assertEqual(meta.meta_binary, b"")
+
+            param.persistence_target.persistence_id = 3
+            out = streams.StreamOut(self.session.settings)
+            out.add(param)
+            self.session.dispatch_nex({"request": True, "protocol": 0x73, "call_id": 88, "method": 8,
+                                       "body": out.get()})
+            ok, _, _, _ = _rmc_response_ok(self.sent.pop(0))
+            self.assertFalse(ok)
+        finally:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE_META.update(old_meta)
+            srv.DATASTORE.clear()
+            srv.DATASTORE.update(old_data)
+            srv.NEXT_DATA_ID = old_next
+
+    def test_datastore_post_meta_binary_rank_slot(self):
+        from nintendo.nex import datastore, streams
+        old_meta = dict(srv.DATASTORE_META)
+        old_data = dict(srv.DATASTORE)
+        old_next = srv.NEXT_DATA_ID
+        try:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE.clear()
+            srv.NEXT_DATA_ID = 500
+            payload = bytes(range(256)) * 4  # 1024 bytes like P4AU's "rank" object
+
+            def make_param(blob):
+                p = datastore.DataStorePreparePostParam()
+                p.size = 0
+                p.name = "rank"
+                p.data_type = 0
+                p.meta_binary = blob
+                p.permission.permission = 0
+                p.permission.recipients = []
+                p.delete_permission.permission = 3
+                p.delete_permission.recipients = []
+                p.flag = 0
+                p.period = 90
+                p.refer_data_id = 0
+                p.tags = []
+                p.rating_init_param = []
+                p.persistence_init_param.persistence_id = 2
+                p.persistence_init_param.delete_last_object = True
+                p.extra_data = []
+                return p
+
+            out = streams.StreamOut(self.session.settings)
+            out.add(make_param(payload))
+            ok, _, method, body = self.dispatch(0x73, 21, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 21)
+            st = streams.StreamIn(body, self.session.settings)
+            data_id = st.u64()
+            self.assertEqual(data_id, 500)
+            self.assertEqual(srv.DATASTORE_META[data_id]["name"], "rank")
+            self.assertEqual(srv.DATASTORE_META[data_id]["owner"], self.pid)
+            self.assertEqual(srv.DATASTORE_META[data_id]["persistence_id"], 2)
+            self.assertEqual(srv._meta_binary_bytes(srv.DATASTORE_META[data_id]), payload)
+
+            # GetMeta by persistence slot returns the 1024-byte meta_binary.
+            gp = datastore.DataStoreGetMetaParam()
+            gp.data_id = 0
+            gp.persistence_target.owner_id = self.pid
+            gp.persistence_target.persistence_id = 2
+            out = streams.StreamOut(self.session.settings)
+            out.add(gp)
+            ok, _, _, body = self.dispatch(0x73, 8, out.get())
+            self.assertTrue(ok)
+            st = streams.StreamIn(body, self.session.settings)
+            meta = st.extract(datastore.DataStoreMetaInfo)
+            self.assertEqual(meta.data_id, data_id)
+            self.assertEqual(meta.meta_binary, payload)
+
+            # Updating the existing object uses PostMetaBinaryWithDataId (41, empty result).
+            payload2 = b"\x55" * 1024
+            out = streams.StreamOut(self.session.settings)
+            out.u64(data_id)
+            out.add(make_param(payload2))
+            ok, cid, method, body = self.dispatch(0x73, 41, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 41)
+            self.assertEqual(body, b"")
+            self.assertEqual(srv._meta_binary_bytes(srv.DATASTORE_META[data_id]), payload2)
+        finally:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE_META.update(old_meta)
+            srv.DATASTORE.clear()
+            srv.DATASTORE.update(old_data)
+            srv.NEXT_DATA_ID = old_next
+
     def test_ranked_auto_matchmake_pairs_and_reuses_session(self):
         from nintendo.nex import matchmaking as mm, notification, streams
         old_sessions = dict(srv.MATCH_SESSIONS)
@@ -868,6 +987,31 @@ class RmcTests(unittest.TestCase):
             self.assertEqual(srv._consume_nat_endpoint("203.0.113.5"), ("203.0.113.5", 40002))
         finally:
             srv.NAT_PENDING_ENDPOINTS[:] = old
+
+    def test_unregister_ranked_gathering_is_silent(self):
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        gid = 777
+        try:
+            srv.MATCH_SESSIONS[gid] = type("Sess", (), {"owner": self.pid, "ranked": True})()
+            srv.MATCH_PARTICIPANTS[gid] = [self.pid]
+            self.sent.clear()
+            req = {"request": True, "protocol": 0x15, "call_id": 93, "method": 2,
+                   "body": struct.pack("<I", gid)}
+            self.session.dispatch_nex(req)
+            self.assertEqual(len(self.sent), 1)  # only the bool result, no 109000 notification
+            ok, cid, method, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(cid, 93)
+            self.assertEqual(method, 2)
+            self.assertEqual(body, b"\x01")
+            self.assertNotIn(gid, srv.MATCH_SESSIONS)
+            self.assertNotIn(gid, srv.MATCH_PARTICIPANTS)
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
 
     def test_unregister_gathering_notifies_owner(self):
         from nintendo.nex import notification, streams

@@ -373,6 +373,27 @@ entre los dos jugadores (Wi-Fi/5 GHz, misma región, sin VPN, port forwarding/UP
 En el servidor, el logging de cada paquete/RMC es asíncrono (hilo escritor con cola) para no bloquear los hilos de
 red con `flush` de archivo/stdout bajo el `LOCK` global; los sockets TCP usan `TCP_NODELAY` y keepalive.
 
+### Resultado de partida ranked: PSR, rango y vuelta al menú (2026-12-26)
+
+Al terminar un combate clasificatorio P4AU ejecuta esta secuencia NEX antes de dejar la pantalla de ganador:
+
+1. `DataStore::GetMeta(data_id=0, owner=pid, persistence_id=1)` (dcode/P-card) y luego `GetMeta` con
+   `persistence_id=2` para su objeto **`rank`**: un `meta_binary` de 1024 B con PSR, grado, EXP y récord. La
+   primera vez devuelve `DataStoreNotFound` (`0x80690004`); las siguientes devuelve el último objeto de ese slot
+   (`make_ds_meta` convierte `meta_binary` hex/bytes correctamente; antes fallaba al serializar `""` como `str`).
+2. `DataStore::PostMetaBinary` (método 21) crea el objeto `rank` y devuelve su `data_id`; en partidas posteriores
+   `PostMetaBinaryWithDataId` (método 41) actualiza su `meta_binary` (también se soporta `ChangeMeta` 38).
+3. `Ranking2::PutScore` para las categorías 1/2/4/5/6 (PSR/récord/etc.) y `GetRanking(category=2)` para el ranking.
+4. `DataStore::PreparePostObject/CompletePostObject` para actualizar la P-card `dcode`.
+5. `MatchMaking::UnregisterGathering(gid)` de la sesión ranked. En ranked **no** se envía la notificación
+   `109000` (en salas normales sí es necesaria para desbloquear la UI): si se manda, P4AU muestra «Se ha producido
+   un error mientras se buscaba una sala» en la siguiente búsqueda. Las sesiones ranked se marcan con
+   `sess.ranked=True` para distinguirlas de las salas normales.
+
+Con esto la pantalla de ganador avanza al menú de clasificatorio con el PSR/grado actualizados y permite buscar de
+nuevo. Pruebas: `test_datastore_get_meta_by_persistence_slot`, `test_datastore_post_meta_binary_rank_slot`,
+`test_unregister_ranked_gathering_is_silent`.
+
 ## Limitaciones conocidas
 
 - El contrato de `nn::nsd::Resolve` ya se conoce de primera mano (desensamblado del call site + ejecución:
