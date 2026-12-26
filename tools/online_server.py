@@ -1814,8 +1814,10 @@ def _message_delivery(self, req):
     except Exception as e:
         emit(f"{now()} MSG   MessageDelivery parse failed: {e} body={body.hex()[:200]}")
         return
-    # Noresponse protocol: never send an RMC response here, just fan the message out.
+    # P4AU sends this request with a normal RMC call id and only releases its chat send queue after the
+    # empty result: without the result a player can send one message per room join and then nothing more.
     _relay_user_message(self, msg, label="deliver")
+    self.send_result(req)
 
 
 def _messaging(self, req):

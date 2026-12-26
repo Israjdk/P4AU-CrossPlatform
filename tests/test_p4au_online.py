@@ -651,10 +651,12 @@ class RmcTests(unittest.TestCase):
             out.anydata(msg)
             self.session.dispatch_nex({"request": True, "protocol": 0x1B, "call_id": 50, "method": 1,
                                        "body": out.get()})
-            # Noresponse protocol: both the sender (its own chat log) and the guest get a server push.
-            self.assertEqual(len(self.sent), 1)
+            # The sender (its own chat log) and the guest get a server push; the sender also gets the empty
+            # RMC result that releases its next chat message (without it only one message is sent).
+            self.assertEqual(len(self.sent), 2)
             self.assertEqual(len(sent_guest), 1)
-            for raw in (self.sent.pop(0), sent_guest.pop(0)):
+            host_push = self.sent.pop(0)
+            for raw in (host_push, sent_guest.pop(0)):
                 self.assertEqual(raw[4] & 0x80, 0x80)
                 self.assertEqual(raw[4] & 0x7F, 0x1B)
                 _, rmc_method = struct.unpack_from("<II", raw, 5)
@@ -669,6 +671,22 @@ class RmcTests(unittest.TestCase):
                 self.assertEqual(delivered.body, msg.body)
                 self.assertTrue(delivered.sender_name)
                 self.assertGreater(delivered.reception_time.value(), 0)
+            ok, call_id, method, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(call_id, 50)
+            self.assertEqual(method, 1)
+            self.assertEqual(body, b"")
+            # A second message in the same room must relay as well (no one-message limit).
+            self.session.dispatch_nex({"request": True, "protocol": 0x1B, "call_id": 51, "method": 1,
+                                       "body": out.get()})
+            self.assertEqual(len(self.sent), 2)
+            self.assertEqual(len(sent_guest), 1)
+            ok, call_id, method, _ = _rmc_response_ok(self.sent.pop(1))
+            self.assertTrue(ok)
+            self.assertEqual(call_id, 51)
+            self.assertEqual(method, 1)
+            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(self.sent.pop(0)[4] & 0x7F, 0x1B)
             self.assertEqual(self.sent, [])
         finally:
             srv.MATCH_SESSIONS.clear()

@@ -332,8 +332,9 @@ Las notificaciones usan los tipos estándar de NEX (`NotificationEvent.type = ca
 ### Mensajes rápidos y chat de sala (2026-12-25)
 
 Los mensajes de sala usan NEX **MessageDelivery** (protocolo `0x1B`, método 1 `DeliverMessage`) con un
-`BinaryMessage` como `anydata`, sin respuesta (`noresponse`). El `recipient` es la gathering (`type=2`, `gid` de
-la sala) y el `body` es:
+`BinaryMessage` como `anydata`. Aunque el protocolo figura como `noresponse`, P4AU espera el **resultado RMC vacío**
+tras cada mensaje: si no se envía, su cola de chat se queda bloqueada y cada jugador solo puede mandar un mensaje
+por sala hasta volver a entrar. El `recipient` es la gathering (`type=2`, `gid` de la sala) y el `body` es:
 
 - **Mensajes rápidos** (botón `L` en la sala): código UTF-16LE con terminador, p. ej. `"^t:00\0"` para
   «¡Vamos a pasarlo bien!»; el cliente traduce el código a su idioma local.
