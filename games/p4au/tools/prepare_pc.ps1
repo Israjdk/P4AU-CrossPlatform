@@ -1,0 +1,118 @@
+# Prepara los datos de P4AU en Windows a partir de tu propio dump (ROM + prod.keys).
+# Importa el NSP/XCI, recompila main/sdk a C++ y traduce los shaders BNSH a SPIR-V en private\p4au.
+# Uso: powershell -ExecutionPolicy Bypass -File prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp
+param(
+    [Parameter(Mandatory = $true)][string]$Keys,
+    [Parameter(Mandatory = $true)][string]$TitleKeys,
+    [Parameter(Mandatory = $true)][string]$Rom,
+    [switch]$SkipImport
+)
+
+$ErrorActionPreference = "Stop"
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+Set-Location $root
+
+function Info([string]$msg) { Write-Host "== $msg" }
+function Fail([string]$msg) { Write-Error $msg; exit 1 }
+
+function Find-Tool([string]$name, [string[]]$extra) {
+    $cmd = Get-Command $name -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    foreach ($p in $extra) {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    return $null
+}
+
+function Find-VsInstall {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        try {
+            $p = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+            if ($p) { return ($p | Select-Object -First 1).Trim() }
+        } catch { }
+    }
+    foreach ($base in @("${env:ProgramFiles}\Microsoft Visual Studio\2022", "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022")) {
+        if (-not (Test-Path $base)) { continue }
+        foreach ($ed in @("Community", "Professional", "Enterprise", "BuildTools")) {
+            $cand = Join-Path $base $ed
+            if (Test-Path (Join-Path $cand "VC\Auxiliary\Build\vcvars64.bat")) { return $cand }
+        }
+    }
+    return $null
+}
+
+if (-not (Test-Path $Rom)) { Fail "No encontro la ROM: $Rom" }
+if (-not (Test-Path $Keys)) { Fail "No encontro prod.keys: $Keys" }
+if (-not (Test-Path $TitleKeys)) { Fail "No encontro title.keys: $TitleKeys" }
+$Keys = (Resolve-Path $Keys).Path
+$TitleKeys = (Resolve-Path $TitleKeys).Path
+$Rom = (Resolve-Path $Rom).Path
+
+$py = Join-Path $root "private\venv\Scripts\python.exe"
+if (-not (Test-Path $py)) {
+    $cmd = Find-Tool "python" @()
+    if (-not $cmd) { Fail "No encontro private\venv\Scripts\python.exe ni Python en PATH. Ejecuta setup_windows.ps1 primero." }
+    $py = $cmd
+}
+
+$title = "010075A016A3A000"
+
+if (-not $SkipImport) {
+    $importer = Join-Path $root "private\build\importer\nximport.exe"
+    if (-not (Test-Path $importer)) {
+        Info "Compilando el importador (android/importer)"
+        $vsPath = Find-VsInstall
+        $cmakeExtra = @()
+        if ($vsPath) { $cmakeExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") }
+        $cmake = Find-Tool "cmake" $cmakeExtra
+        if (-not $cmake) { Fail "CMake no encontrado. Ejecuta setup_windows.ps1 o instala CMake." }
+        & $cmake -S android/importer -B private/build/importer -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $cmake --build private/build/importer --config Release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $rel = Join-Path $root "private\build\importer\Release\nximport.exe"
+        if (Test-Path $rel) {
+            Copy-Item -Path $rel -Destination $importer -Force
+        }
+        if (-not (Test-Path $importer)) {
+            Fail "No se genero private\build\importer\nximport.exe. Usa Visual Studio Build Tools con C++ x64."
+        }
+    }
+    Info "Importando la ROM (puede tardar ~2-3 min y ocupar ~15 GB)"
+    & $importer --exefs --title $title --out private/p4au $Keys $TitleKeys $Rom
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+Info "Recompilando main (~25 s)"
+& $py -m recomp private/p4au/exefs/main private/p4au/gen/main --name main --base "0x4000000000"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Info "Recompilando sdk (~25 s)"
+& $py -m recomp private/p4au/exefs/sdk private/p4au/gen/sdk --name sdk --base "0x4010000000"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Info "Extrayendo shaders BNSH"
+& $py games/p4au/tools/bnsh_shaders.py private/p4au/extract/romfs/data/shader private/p4au/shaders_extracted/bnsh
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Info "Compilando el traductor de shaders (.NET 10)"
+$dotnet = Join-Path $root "private\third_party\dotnet\dotnet.exe"
+if (-not (Test-Path $dotnet)) {
+    $cmd = Find-Tool "dotnet" @()
+    if (-not $cmd) { Fail "No encontro .NET SDK 10 (private\third_party\dotnet\dotnet.exe ni dotnet en PATH). Ejecuta setup_windows.ps1." }
+    $dotnet = $cmd
+}
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
+& $dotnet build tools/maxwell/spirv_harness/SpirvHarness.csproj -c Release -m:2
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$harness = Join-Path $root "private\build\spirv_harness\bin\Release\net10.0\spirv_harness.dll"
+if (-not (Test-Path $harness)) { Fail "No se genero $harness." }
+Info "Traduciendo shaders a SPIR-V (se esperan 336 bloques, 0 fallos para P4AU 1.0.0)"
+$jobs = [Environment]::ProcessorCount
+& $dotnet $harness --batch private/p4au/shaders_extracted --out private/p4au/spirv --jobs $jobs --no-val
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host "Listo. Compila el juego con: games\p4au\tools\build_pc.ps1"
+exit 0

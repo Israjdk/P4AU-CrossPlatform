@@ -1,0 +1,245 @@
+# Prepara las herramientas privadas para compilar P4AU en Windows (x86-64).
+# Descarga Python venv (capstone/lz4/zstandard/fonttools), Vulkan-Headers 1.4.357,
+# libopus 1.5.2, .NET SDK 10.0.401 (spirv_harness) y el traductor Ryubing.
+# Tambien comprueba Visual Studio Build Tools (C++ x64), CMake, Ninja y clang-cl
+# (Visual Studio LLVM o Android NDK). Uso: powershell -ExecutionPolicy Bypass -File setup_windows.ps1 [-Check]
+param(
+    [switch]$Check
+)
+
+$ErrorActionPreference = "Stop"
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+Set-Location $root
+$tp = Join-Path $root "private\third_party"
+
+function Info([string]$msg) { Write-Host "== $msg" }
+function Fail([string]$msg) { Write-Error $msg; exit 1 }
+
+function Download([string]$url, [string]$dest) {
+    Info "Descargando $url"
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+    } catch {
+        Fail "No se pudo descargar ${url}: $($_.Exception.Message)"
+    }
+}
+
+function Find-Tool([string]$name, [string[]]$extra) {
+    $cmd = Get-Command $name -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    foreach ($p in $extra) {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    return $null
+}
+
+function Find-VsInstall {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        try {
+            $p = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+            if ($p) { return ($p | Select-Object -First 1).Trim() }
+        } catch { }
+    }
+    foreach ($base in @("${env:ProgramFiles}\Microsoft Visual Studio\2022", "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022")) {
+        if (-not (Test-Path $base)) { continue }
+        foreach ($ed in @("Community", "Professional", "Enterprise", "BuildTools")) {
+            $cand = Join-Path $base $ed
+            if (Test-Path (Join-Path $cand "VC\Auxiliary\Build\vcvars64.bat")) { return $cand }
+        }
+    }
+    return $null
+}
+
+function Find-ClangCl([string]$vsPath) {
+    $extra = @()
+    if ($vsPath) { $extra += (Join-Path $vsPath "VC\Tools\Llvm\x64\bin\clang-cl.exe") }
+    $extra += "C:\Program Files\LLVM\bin\clang-cl.exe"
+    $found = Find-Tool "clang-cl" $extra
+    if ($found) { return $found }
+    $ndk = Join-Path $env:LOCALAPPDATA "Android\Sdk\ndk"
+    if (Test-Path $ndk) {
+        $candidates = Get-ChildItem -Path $ndk -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+        foreach ($d in $candidates) {
+            $p = Join-Path $d.FullName "toolchains\llvm\prebuilt\windows-x86_64\bin\clang-cl.exe"
+            if (Test-Path $p) { return $p }
+        }
+    }
+    return $null
+}
+
+if (-not $Check) {
+    New-Item -ItemType Directory -Force (Join-Path $root "private") | Out-Null
+    New-Item -ItemType Directory -Force $tp | Out-Null
+}
+
+$missing = @()
+
+# --- Python venv (recomp / shaders) ---
+Info "Python venv (recomp / shaders)"
+$venvDir = Join-Path $root "private\venv"
+$venvPy = Join-Path $venvDir "Scripts\python.exe"
+if (-not (Test-Path $venvPy)) {
+    if ($Check) {
+        $missing += "Python venv en private\venv (Python 3.11+ requerido)"
+    } else {
+        $pythonCmd = $null
+        $pythonPrefix = @()
+        $cmd = Get-Command python -ErrorAction SilentlyContinue
+        if ($cmd) {
+            $pythonCmd = $cmd.Source
+        } else {
+            $cmd = Get-Command py -ErrorAction SilentlyContinue
+            if ($cmd) { $pythonCmd = $cmd.Source; $pythonPrefix = @("-3") }
+        }
+        if (-not $pythonCmd) {
+            Fail "Python 3 no encontrado. Instala Python 3.11+ (marca 'Add python.exe to PATH') y vuelve a intentarlo."
+        }
+        & $pythonCmd @pythonPrefix -m venv $venvDir
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) { Fail "No se pudo crear el venv de Python." }
+    }
+}
+if (Test-Path $venvPy) {
+    if ($Check) {
+        & $venvPy -c "import capstone, lz4, zstandard, fontTools" 2>$null
+        if ($LASTEXITCODE -ne 0) { $missing += "Dependencias Python del venv (capstone, lz4, zstandard, fonttools)" }
+    } else {
+        & $venvPy -m pip install -q --upgrade pip 2>$null
+        $wheelDir = Join-Path $tp "wheels-win"
+        $wheelCount = 0
+        if (Test-Path $wheelDir) {
+            $wheelCount = @(Get-ChildItem -Path $wheelDir -Filter *.whl -ErrorAction SilentlyContinue).Count
+        }
+        $installed = $false
+        if ($wheelCount -gt 0) {
+            & $venvPy -m pip install -q --no-index --find-links $wheelDir capstone lz4 zstandard fonttools
+            if ($LASTEXITCODE -eq 0) { $installed = $true }
+        }
+        if (-not $installed) {
+            & $venvPy -m pip install -q capstone lz4 zstandard fonttools
+            if ($LASTEXITCODE -ne 0) { Fail "No se pudieron instalar capstone/lz4/zstandard/fonttools en el venv." }
+        }
+    }
+}
+
+# --- Vulkan-Headers 1.4.357 ---
+Info "Vulkan-Headers 1.4.357"
+$vulkanDir = Join-Path $tp "Vulkan-Headers-1.4.357"
+$vulkanHeader = Join-Path $vulkanDir "include\vulkan\vulkan.h"
+if (-not (Test-Path $vulkanHeader)) {
+    if ($Check) {
+        $missing += "Vulkan-Headers 1.4.357 en private\third_party"
+    } else {
+        $zip = Join-Path $tp "vulkan-headers.zip"
+        Download "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.357.zip" $zip
+        Expand-Archive -Path $zip -DestinationPath $tp -Force
+        Remove-Item $zip -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path $vulkanHeader)) { Fail "No se pudo extraer Vulkan-Headers 1.4.357." }
+    }
+}
+
+# --- libopus 1.5.2 ---
+Info "libopus 1.5.2"
+$opusDir = Join-Path $tp "opus-1.5.2"
+$opusCmake = Join-Path $opusDir "CMakeLists.txt"
+if (-not (Test-Path $opusCmake)) {
+    if ($Check) {
+        $missing += "libopus 1.5.2 en private\third_party"
+    } else {
+        $tar = Join-Path $tp "opus-1.5.2.tar.gz"
+        Download "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz" $tar
+        $tarCmd = Find-Tool "tar" @()
+        if (-not $tarCmd) { Fail "tar.exe no encontrado (Windows 10 1803+ lo incluye)." }
+        & $tarCmd -xzf $tar -C $tp
+        if ($LASTEXITCODE -ne 0) { Fail "No se pudo extraer libopus 1.5.2." }
+        Remove-Item $tar -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path $opusCmake)) { Fail "No se pudo extraer libopus 1.5.2." }
+    }
+}
+
+# --- .NET SDK 10.0.401 (spirv_harness) ---
+Info ".NET SDK 10.0.401"
+$dotnetDir = Join-Path $tp "dotnet"
+$dotnetExe = Join-Path $dotnetDir "dotnet.exe"
+if (-not (Test-Path $dotnetExe)) {
+    if ($Check) {
+        $missing += ".NET SDK 10 en private\third_party\dotnet"
+    } else {
+        $localZip = Join-Path $tp "dotnet-sdk-10.0.401-win-x64.zip"
+        $zip = $localZip
+        $downloaded = $false
+        if (-not (Test-Path $zip)) {
+            $zip = Join-Path $tp "dotnet-sdk.zip"
+            Download "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.401/dotnet-sdk-10.0.401-win-x64.zip" $zip
+            $downloaded = $true
+        }
+        if (Test-Path $dotnetDir) { Remove-Item -Recurse -Force $dotnetDir }
+        New-Item -ItemType Directory -Force $dotnetDir | Out-Null
+        Expand-Archive -Path $zip -DestinationPath $dotnetDir -Force
+        if ($downloaded) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
+        if (-not (Test-Path $dotnetExe)) { Fail "No se pudo extraer el .NET SDK 10." }
+    }
+}
+
+# --- Ryubing / Ryujinx shader translator ---
+Info "Ryubing / Ryujinx shader translator"
+$ryubingDir = Join-Path $tp "ryubing"
+$ryubingProj = Join-Path $ryubingDir "src\Ryujinx.Graphics.Shader\Ryujinx.Graphics.Shader.csproj"
+if (-not (Test-Path $ryubingProj)) {
+    if ($Check) {
+        $missing += "Ryubing/Ryujinx shader translator en private\third_party\ryubing"
+    } else {
+        $zip = Join-Path $tp "ryubing.zip"
+        Download "https://codeberg.org/Software_arch/Ryubing/archive/a82350bb77.zip" $zip
+        $tmp = Join-Path $tp "ryubing_tmp"
+        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+        New-Item -ItemType Directory -Force $tmp | Out-Null
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $top = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
+        if (-not $top) { Fail "No se pudo extraer Ryubing." }
+        if (Test-Path $ryubingDir) { Remove-Item -Recurse -Force $ryubingDir }
+        Move-Item -Path $top.FullName -Destination $ryubingDir
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+        Remove-Item $zip -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path $ryubingProj)) { Fail "Ryubing no tiene el proyecto Ryujinx.Graphics.Shader esperado." }
+    }
+}
+
+# --- System build tools (Visual Studio Build Tools C++, CMake, Ninja, clang-cl) ---
+$vsPath = Find-VsInstall
+if (-not $vsPath) {
+    $missing += "Visual Studio 2022 Build Tools con 'Desktop development with C++' (MSVC x64 + Windows SDK)"
+}
+$cmakeExtra = @()
+$ninjaExtra = @()
+if ($vsPath) {
+    $cmakeExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe")
+    $ninjaExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe")
+}
+$cmake = Find-Tool "cmake" $cmakeExtra
+$ninja = Find-Tool "ninja" $ninjaExtra
+$clang = Find-ClangCl $vsPath
+if (-not $cmake) { $missing += "CMake 3.25+ (componente CMake de Visual Studio o instalacion independiente)" }
+if (-not $ninja) { $missing += "Ninja (componente Ninja de Visual Studio o instalacion independiente)" }
+if (-not $clang) { $missing += "clang-cl (componente 'C++ Clang tools for Windows' de Visual Studio o Android NDK)" }
+
+if ($missing.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Faltan dependencias:"
+    foreach ($m in $missing) { Write-Host "  - $m" }
+    Write-Host ""
+    Write-Host "Instala lo que falte y vuelve a ejecutar este script:"
+    Write-Host "  powershell -ExecutionPolicy Bypass -File games\p4au\tools\setup_windows.ps1"
+    exit 1
+}
+
+if ($Check) {
+    Write-Host "Herramientas privadas y de compilacion OK."
+} else {
+    Write-Host ""
+    Write-Host "Listo. Ya puedes instalar/compilar P4AU desde el launcher o con:"
+    Write-Host "  powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp"
+    Write-Host "  powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_pc.ps1"
+}
+exit 0

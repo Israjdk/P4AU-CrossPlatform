@@ -145,10 +145,17 @@ cd "$tp"
 echo "== Python venv (recomp / shaders)"
 if [ ! -x "$root/private/venv/bin/python" ]; then
     python3 -m venv "$root/private/venv"
-    "$root/private/venv/bin/pip" install -q --upgrade pip
+    "$root/private/venv/bin/python" -m pip install -q --upgrade pip || true
 fi
 if ! "$root/private/venv/bin/python" -c "import capstone, lz4, zstandard, fontTools" >/dev/null 2>&1; then
-    "$root/private/venv/bin/pip" install -q capstone lz4 zstandard fonttools
+    wheel_dir="$root/private/third_party/wheels-linux"
+    if [ -d "$wheel_dir" ] && ls "$wheel_dir"/*.whl >/dev/null 2>&1; then
+        "$root/private/venv/bin/python" -m pip install -q --no-index --find-links "$wheel_dir" \
+            capstone lz4 zstandard fonttools \
+            || "$root/private/venv/bin/python" -m pip install -q capstone lz4 zstandard fonttools
+    else
+        "$root/private/venv/bin/python" -m pip install -q capstone lz4 zstandard fonttools
+    fi
 fi
 
 echo "== Vulkan-Headers 1.4.357"

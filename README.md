@@ -18,6 +18,9 @@ afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
 
 - **Linux/PC:** 60 fps, launcher gráfico en Python (sin compilar), instalación guiada desde ROM + `prod.keys`,
   recompilación desde la interfaz y el online propio del juego (menú RED / `nn::nex`) contra un servidor privado.
+- **Windows:** launcher nativo en C# WinForms (.NET 10, un solo `.exe` autocontenido) con las mismas secciones
+  (Jugar, Online, Cuenta, Instalar, Compilar) y scripts PowerShell para preparar herramientas y compilar el juego
+  (`setup_windows.ps1`, `prepare_pc.ps1`, `build_pc.ps1`). El launcher se ha probado bajo Wine/GE-Proton 11-16.
 - **Android:** el mismo online privado funciona desde el teléfono, con cuentas del servidor, PID genérico, modo
   rendimiento (`NX_SCENE_SCALE`, 50 % por defecto), resoluciones 480p–1080p y controles táctiles ligeros.
 - **Online / servidor:** NEX + NNCS/NAT traversal + combate P2P + panel web y SQLite funcionando en LAN. El
@@ -83,6 +86,42 @@ Al pulsar **Jugar**, el launcher exporta `NX_DATA_ROOT`, `NX_USER`, `NX_MEM_LIMI
 `NX_FPS_CAP=60`, `NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`, `NX_NET_DNS` y siempre `NX_NEX_PID`; si hay sesión de
 cuenta añade `NX_NEX_TOKEN`. Después sustituye su proceso por el del juego (`execv`).
 
+#### Launcher nativo de Windows
+
+El launcher de Windows está en `games/p4au/launcher/windows/` (C# WinForms, .NET 10). Usa el mismo
+`private\p4au\launcher.json` y el mismo formato de usuarios/PID que el de Linux, busca la raíz del repositorio
+subiendo desde la carpeta del `.exe` y, al pulsar **Jugar**, lanza `private\p4au\build\p4au.exe` con las mismas
+variables `NX_*` (oculta el launcher mientras el juego está abierto y lo vuelve a mostrar al salir). Incluye
+probador de conexión HTTP + UDP, cuentas del servidor, registro, edición de servidor/NNCS, regeneración de PID,
+instalación desde ROM + `prod.keys` y compilación mostrando el registro en directo.
+
+Generar el ejecutable (autocontenido; no necesita .NET instalado en el PC de destino):
+
+```bash
+# desde Linux (cross-compilación con el SDK de private/third_party/dotnet)
+bash games/p4au/tools/build_launcher_windows.sh
+# salida: private/p4au/launcher/P4AU-Launcher.exe
+
+# en Windows (PowerShell)
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_launcher_windows.ps1
+```
+
+Para compilar el juego en Windows el launcher ejecuta los scripts PowerShell:
+
+```powershell
+# 1) descarga/verifica herramientas privadas y comprueba Build Tools, CMake, Ninja y clang-cl
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\setup_windows.ps1
+# 2) importa la ROM + prod.keys, recompila main/sdk y traduce shaders
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp
+# 3) compila private\p4au\build\p4au.exe
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_pc.ps1
+```
+
+Requisitos de compilación en Windows: Visual Studio 2022 Build Tools con **Desktop development with C++**
+(MSVC x64 + Windows SDK), CMake, Ninja, `clang-cl` (componente **C++ Clang tools for Windows** o el NDK de
+Android), Python 3.11+ y driver Vulkan. `setup_windows.ps1` prepara el venv de Python, Vulkan-Headers 1.4.357,
+libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`.
+
 ### 3. Identidad de jugador (PID y cuentas)
 
 - El PID integrado fijo del juego **no se usa nunca**. Sin cuenta, cada instalación genera una vez un PID genérico
@@ -122,16 +161,16 @@ sin ese archivo, `ImportActivity` falla en el paso de traducción.
 
 ```text
 README.md                 esta guía
-CMakeLists.txt            build de P4AU (PC Linux / Android)
+CMakeLists.txt            build de P4AU (PC Linux / Windows / Android)
 docs/
   online-privado.md       protocolo del menú RED: NEX/PRUDPLite/RMC, NAT, cuentas, límites
   servidor-dedicado.md    despliegue, panel, API, SQLite, firewall, WAN/VPS y Docker/systemd
   media/                  capturas del launcher PC
-games/p4au/               código propio de P4AU (game.cpp), launcher PC/Android, import Android, iconos y tools
+games/p4au/               código propio de P4AU (game.cpp), launcher PC/Windows/Android, import Android, iconos y tools
 runtime/                  runtime compartido SwitchGamesRecomp (servicios HLE, NVN→Vulkan, audio, red, etc.)
 recomp/                   recompilador AArch64→C++
 android/                  manifiesto/recursos Android, importer NVC/NCA/RomFS y build_apk.sh
-tools/                    servidor NEX, servidor dedicado, panel, SQLite, setup Linux, script de shaders
+tools/                    servidor NEX, servidor dedicado, panel, SQLite, setup Linux/Windows, script de shaders
 tests/                    tests Python del online/SQLite y tests C++ del runtime
 third_party/              libadrenotools (drivers GPU personalizados en Android)
 private/                  datos derivados del dump, venv, build y configuración (ignorado por git)

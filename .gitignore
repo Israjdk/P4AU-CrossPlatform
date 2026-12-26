@@ -19,3 +19,5 @@ nx.log
 .swarm/
 /build/
 /nvn_shaders.s
+/games/p4au/launcher/windows/bin/
+/games/p4au/launcher/windows/obj/
