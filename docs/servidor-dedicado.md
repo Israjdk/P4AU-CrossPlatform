@@ -205,6 +205,7 @@ Las claves de red/archivos (`public_address`, `nex_port`, `nncs_ips`, `udp_dummy
 
 Notas:
 
+- Si editas el JSON como `root`, deja luego el archivo propiedad del usuario del servicio (`sudo chown p4au:p4au .../dedicated_server.json`). El servidor nunca sobrescribe un JSON ilegible o inválido con los valores por defecto: falla indicando el error para no perder la configuración.
 - `public_address` es la IP anunciada en las `StationURL`; en un VPS será su IP pública.
 - `nncs_ips` acepta dos IPs distintas (recomendado). Con una sola IPv4 pública se puede repetir la IP en ambos
   valores siempre que `udp_bind_address` sea `"0.0.0.0"`; el modo de una IP está pensado para VPS de un solo IPv4

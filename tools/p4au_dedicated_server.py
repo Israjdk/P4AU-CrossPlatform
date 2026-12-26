@@ -132,15 +132,23 @@ def apply_runtime_config():
 
 def load_config(path, overrides):
     cfg = dict(DEFAULT_CONFIG)
-    if path.is_file():
+    if path.exists():
+        if not path.is_file():
+            raise SystemExit(f"ERROR: {path} no es un archivo")
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                for k, v in data.items():
-                    if k in DEFAULT_CONFIG:
-                        cfg[k] = v
+            raw = path.read_text(encoding="utf-8")
         except Exception as e:
-            print(f"warning: no se pudo leer {path}: {e}", file=sys.stderr)
+            raise SystemExit(f"ERROR: no se pudo leer {path}: {e}\n"
+                             f"Revisa el propietario/permisos (debe poder leerlo el usuario del servicio, "
+                             f"p. ej. chown p4au:p4au {path} y chmod 600 {path}); no se tocó el archivo.")
+        try:
+            data = json.loads(raw)
+        except Exception as e:
+            raise SystemExit(f"ERROR: JSON inválido en {path}: {e}\nNo se tocó el archivo.")
+        if isinstance(data, dict):
+            for k, v in data.items():
+                if k in DEFAULT_CONFIG:
+                    cfg[k] = v
     for k, v in overrides.items():
         if v is not None:
             cfg[k] = v
@@ -165,7 +173,8 @@ def load_config(path, overrides):
         cfg["nat_endpoints"] = {}
     cfg["admin_password"] = str(cfg.get("admin_password", "") or "")
     cfg["admin_password_hash"] = str(cfg.get("admin_password_hash", "") or "")
-    _write_config_file(path, cfg)
+    # Reading/validating never rewrites the file: --check-config must not change ownership/permissions, and an
+    # unreadable/invalid config must never be replaced by defaults.
     return cfg
 
 

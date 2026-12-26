@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -142,6 +143,7 @@ void swkbd_show(CPU& c) {
         uint64_t buf = 0, cap = 0;
         std::memcpy(&buf, reinterpret_cast<const void*>(out), 8);
         std::memcpy(&cap, reinterpret_cast<const void*>(out + 8), 8);
+        if (cap > 0x100000) cap = 0x100000;  // defensive: ignore garbage padding in the String capacity field
         if (buf && cap) {
             std::vector<uint8_t> outbuf(size_t(cap), 0);
             if (use_utf8) {

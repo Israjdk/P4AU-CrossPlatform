@@ -44,8 +44,11 @@ namespace SpirvHarness
         static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
         static bool NoRetry;   // --no-retry: report attempt 1 only (the translator as Ryujinx runs it)
         static bool Debug;     // --debug-mode: DebugMode from attempt 1 (also reports undecodable opcodes)
+        internal static int Done, Total;  // progress for the Android library export (Exports.cs)
 
-        static int Main(string[] args)
+        static int Main(string[] args) => Run(args);
+
+        internal static int Run(string[] args)
         {
             NoRetry = args.Contains("--no-retry");
             Debug = args.Contains("--debug-mode");
@@ -198,6 +201,8 @@ namespace SpirvHarness
 
             List<Job> jobs = LoadJobs(root);
             if (limit > 0) jobs = jobs.Take(limit).ToList();
+            Total = jobs.Count;
+            Done = 0;
             Console.WriteLine($"{jobs.Count} distinct code blocks, {jobsN} jobs, validation {(validate ? targetEnv : "off")}");
 
             ConcurrentBag<Result> results = new();
@@ -230,6 +235,7 @@ namespace SpirvHarness
                 }
                 results.Add(r);
                 int n = Interlocked.Increment(ref done);
+                Done = n;
                 if (n % 500 == 0) Console.WriteLine($"  {n}/{jobs.Count}  {total.Elapsed.TotalSeconds:F0} s");
             });
 

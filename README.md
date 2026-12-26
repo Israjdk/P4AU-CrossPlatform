@@ -108,9 +108,14 @@ cuenta añade `NX_NEX_TOKEN`. Después sustituye su proceso por el del juego (`e
 - Compilación (requiere SDK/NDK, JDK y Vulkan headers en `private/third_party`):
 
 ```bash
+# traductor de shaders para importar la ROM en el teléfono (genera private/build/spirv_harness_android/)
+bash android/build_harness_android.sh
 bash android/build_apk.sh --nce --install       # APK en private/p4au/apk_nce/p4au.apk
 bash android/build_apk.sh --abis arm64-v8a      # build con código recompilado (no NCE)
 ```
+
+El APK incluye `libspirvharness.so` para traducir los shaders al importar el `.nsp`/`.xci` en el propio teléfono;
+sin ese archivo, `ImportActivity` falla en el paso de traducción.
 
 ### 5. Estructura del repositorio
 
