@@ -29,7 +29,12 @@ echo ""
 echo "Usuarios disponibles en users.txt:"
 mapfile -t USERS < <(awk '{print $2}' "$USERS_FILE" 2>/dev/null | grep -v '^$' || true)
 if [ ${#USERS[@]} -eq 0 ]; then
-    USERS=("Isradmc" "Player2" "Yu" "Yosuke" "Chie" "Yukiko" "Kanji" "Naoto" "Teddie" "Rise")
+    read -r -p "No hay usuarios locales. Nombre del primero [Jugador]: " NEW_USER
+    NEW_USER="${NEW_USER:-Jugador}"
+    NEW_USER="${NEW_USER:0:31}"
+    mkdir -p "$DATA_ROOT"
+    printf '4e584855534552310000000000000001 %s\n' "$NEW_USER" > "$USERS_FILE"
+    USERS=("$NEW_USER")
 fi
 
 for i in "${!USERS[@]}"; do

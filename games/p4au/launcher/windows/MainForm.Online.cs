@@ -4,9 +4,9 @@ public partial class MainForm
 {
     private Panel _onlineView;
     private CardPanel _onlineServerCard, _onlineUserCard;
-    private RoundedTextBox _tbServer, _tbNncs1, _tbNncs2, _tbLocalPid;
+    private RoundedTextBox _tbServer, _tbNncs1, _tbNncs2, _tbLocalPid, _tbNewUser;
     private Label _onlineResultLabel, _onlinePidNote;
-    private P4Button _btnOnlineSave, _btnOnlineProbe, _btnOnlinePanel, _btnRegenPid;
+    private P4Button _btnOnlineSave, _btnOnlineProbe, _btnOnlinePanel, _btnRegenPid, _btnAddUser;
     private FlowLayoutPanel _userFlow;
     private string _userButtonsKey = "";
 
@@ -47,31 +47,34 @@ public partial class MainForm
 
         _onlineUserCard = new CardPanel { Radius = 16 };
         _onlineUserCard.Resize += (_, _) => LayoutOnlineUserCard();
-        var uTitle = Theme.MakeLabel("Usuario local y PID generico", 11.5f, Theme.Text, FontStyle.Bold);
-        uTitle.Location = new Point(20, 16);
+        var uTitle = Theme.MakeLabel("Usuarios locales y PID generico", 11.5f, Theme.Text, FontStyle.Bold);
+        uTitle.Location = new Point(20, 12);
         var uLead = Theme.MakeLabel(
-            "Cada jugador en red debe usar un usuario distinto. El PID evita expulsarse entre equipos.",
+            "Crea o elimina perfiles locales (max. 8). Cada uno tiene su propia partida; el PID evita expulsiones entre equipos.",
             8.8f, Theme.Dim);
-        uLead.Location = new Point(20, 41);
+        uLead.Location = new Point(20, 34);
         _userFlow = new FlowLayoutPanel
         {
             BackColor = Color.Transparent,
             WrapContents = true,
-            AutoScroll = false,
+            AutoScroll = true,
             Margin = Padding.Empty,
             Padding = Padding.Empty,
         };
+        _tbNewUser = new RoundedTextBox();
+        _btnAddUser = new P4Button("Anadir usuario", ButtonKind.Accent) { Font = Theme.F(8.4f, FontStyle.Bold), Radius = 9, Height = 34 };
+        _btnAddUser.Click += (_, _) => AddLocalUser();
         var lblPid = Theme.MakeLabel("PID local (generico de 62 bits)", 8.6f, Theme.Dim);
-        lblPid.Location = new Point(20, 146);
+        lblPid.Location = new Point(20, 158);
         _tbLocalPid = new RoundedTextBox { ReadOnlyValue = true };
-        _btnRegenPid = new P4Button("Regenerar PID", ButtonKind.Danger) { Font = Theme.F(8.6f, FontStyle.Bold), Radius = 9, Height = 36 };
+        _btnRegenPid = new P4Button("Regenerar PID", ButtonKind.Danger) { Font = Theme.F(8.6f, FontStyle.Bold), Radius = 9, Height = 34 };
         _btnRegenPid.Click += (_, _) => RegeneratePid();
         _onlinePidNote = Theme.MakeLabel("", 8.3f, Theme.Dim);
         _onlinePidNote.AutoSize = false;
         _onlinePidNote.AutoEllipsis = true;
         _onlineUserCard.Controls.AddRange(new Control[]
         {
-            uTitle, uLead, _userFlow, lblPid, _tbLocalPid, _btnRegenPid, _onlinePidNote,
+            uTitle, uLead, _userFlow, _tbNewUser, _btnAddUser, lblPid, _tbLocalPid, _btnRegenPid, _onlinePidNote,
         });
 
         _onlineView.Controls.AddRange(new Control[] { _onlineServerCard, _onlineUserCard });
@@ -85,9 +88,9 @@ public partial class MainForm
         if (avail < 400) avail = Math.Max(700, ClientSize.Width - 230);
         int w = Math.Min(960, Math.Max(520, avail - 56));
         int x = Math.Max(20, (avail - w) / 2);
-        _onlineServerCard.SetBounds(x, 14, w, 330);
-        _onlineUserCard.SetBounds(x, 14 + 330 + 12, w, 228);
-        _onlineView.AutoScrollMinSize = new Size(0, 14 + 330 + 12 + 228 + 10);
+        _onlineServerCard.SetBounds(x, 12, w, 330);
+        _onlineUserCard.SetBounds(x, 12 + 330 + 10, w, 244);
+        _onlineView.AutoScrollMinSize = new Size(0, 12 + 330 + 10 + 244 + 8);
     }
 
     private void LayoutOnlineServerCard()
@@ -126,17 +129,21 @@ public partial class MainForm
         int inner = Math.Max(200, w - 40);
         foreach (var c in _onlineUserCard.Controls)
         {
-            if (c is Label lbl && lbl.Text == "Usuario local y PID generico")
-                lbl.Location = new Point(20, 14);
-            else if (c is Label l2 && l2.Text.StartsWith("Cada jugador en red"))
-                l2.Location = new Point(20, 38);
+            if (c is Label lbl && lbl.Text.StartsWith("Usuarios locales y PID"))
+                lbl.Location = new Point(20, 12);
+            else if (c is Label l2 && l2.Text.StartsWith("Crea o elimina perfiles"))
+                l2.Location = new Point(20, 34);
             else if (c is Label lp && lp.Text.StartsWith("PID local"))
-                lp.Location = new Point(20, 132);
+                lp.Location = new Point(20, 158);
         }
-        _userFlow.SetBounds(20, 62, inner, 64);
-        _tbLocalPid.SetBounds(20, 150, Math.Max(180, inner - 142), 34);
-        _btnRegenPid.SetBounds(20 + Math.Max(180, inner - 142) + 10, 150, 132, 34);
-        _onlinePidNote.SetBounds(20, 194, inner, 26);
+        _userFlow.SetBounds(20, 54, inner, 58);
+        int addW = Math.Max(140, inner - 116);
+        _tbNewUser.SetBounds(20, 116, addW, 34);
+        _btnAddUser.SetBounds(20 + addW + 8, 116, 108, 34);
+        int pidW = Math.Max(180, inner - 142);
+        _tbLocalPid.SetBounds(20, 174, pidW, 34);
+        _btnRegenPid.SetBounds(20 + pidW + 10, 174, 132, 34);
+        _onlinePidNote.SetBounds(20, 210, inner, 22);
     }
 
     private void RebuildUserButtons()
@@ -159,15 +166,15 @@ public partial class MainForm
         }
         if (_users.Count == 0)
         {
-            _userFlow.Controls.Add(new P4Button("Por defecto", ButtonKind.Ghost)
+            _userFlow.Controls.Add(new P4Button("Sin usuarios locales", ButtonKind.Ghost)
             {
-                Font = Theme.F(8.5f, FontStyle.Bold),
-                Radius = 10,
-                Height = 30,
-                Width = 110,
-                Margin = new Padding(0, 0, 8, 6),
+                Font = Theme.F(8.2f, FontStyle.Bold),
+                Radius = 9,
+                Height = 26,
+                Width = 140,
+                Margin = new Padding(0, 0, 8, 3),
                 Enabled = false,
-                Tag = 0,
+                Tag = -1,
             });
         }
         else
@@ -176,14 +183,14 @@ public partial class MainForm
             {
                 int captured = i;
                 string name = _users[i];
-                int textW = TextRenderer.MeasureText(name, Theme.F(8.5f, FontStyle.Bold)).Width;
+                int textW = TextRenderer.MeasureText(name, Theme.F(8.2f, FontStyle.Bold)).Width;
                 var btn = new P4Button(name, ButtonKind.Ghost)
                 {
-                    Font = Theme.F(8.5f, FontStyle.Bold),
-                    Radius = 10,
-                    Height = 30,
-                    Width = Math.Max(84, textW + 30),
-                    Margin = new Padding(0, 0, 8, 6),
+                    Font = Theme.F(8.2f, FontStyle.Bold),
+                    Radius = 9,
+                    Height = 26,
+                    Width = Math.Max(78, textW + 24),
+                    Margin = new Padding(0, 0, 3, 3),
                     Tag = i,
                 };
                 btn.Click += (_, _) =>
@@ -192,11 +199,69 @@ public partial class MainForm
                     SaveConfig();
                     RefreshState();
                 };
+                var del = new P4Button("x", ButtonKind.Danger)
+                {
+                    Font = Theme.F(8.4f, FontStyle.Bold),
+                    Radius = 8,
+                    Height = 26,
+                    Width = 26,
+                    Margin = new Padding(0, 0, 10, 3),
+                };
+                del.Click += (_, _) => DeleteLocalUser(captured);
                 _userFlow.Controls.Add(btn);
+                _userFlow.Controls.Add(del);
             }
         }
         _userFlow.ResumeLayout();
         UpdateUserButtonStyles();
+    }
+
+    private void AddLocalUser()
+    {
+        string name = _tbNewUser.Value.Trim();
+        string err = UserInfo.AddUser(_paths, name, out int newIndex);
+        if (err != null)
+        {
+            SetOnlineResult(err, Theme.Red);
+            return;
+        }
+        _cfg.UserIndex = newIndex;
+        SaveConfig();
+        _tbNewUser.Value = "";
+        _userButtonsKey = null;
+        RefreshState();
+        SetOnlineResult("Usuario local agregado: " + name, Theme.Green);
+    }
+
+    private void DeleteLocalUser(int index)
+    {
+        var records = UserInfo.ReadRecords(_paths);
+        if (index < 0 || index >= records.Count) return;
+        string name = records[index].Nickname;
+        if (!Dialogs.Confirm(this, "Eliminar usuario",
+                $"Se eliminara el usuario '{name}' y su partida guardada.\n\nQuieres continuar?"))
+            return;
+        string err = UserInfo.DeleteUser(_paths, index);
+        if (err != null)
+        {
+            Dialogs.Info(this, "Eliminar usuario", err, true);
+            return;
+        }
+        int remaining = UserInfo.ReadUsers(_paths).Count;
+        if (remaining > 0)
+        {
+            int old = _cfg.UserIndex;
+            if (index < old) old--;
+            _cfg.UserIndex = Math.Max(0, Math.Min(old, remaining - 1));
+        }
+        else
+        {
+            _cfg.UserIndex = 0;
+        }
+        SaveConfig();
+        _userButtonsKey = null;
+        RefreshState();
+        SetOnlineResult("Usuario local eliminado.", Theme.Green);
     }
 
     private void UpdateUserButtonStyles()

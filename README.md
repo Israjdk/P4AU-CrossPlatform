@@ -64,8 +64,8 @@ El launcher es `games/p4au/launcher/launcher.py` (Python, no se compila). Por de
 web local (`dashboard.html` + `webui.py` en `127.0.0.1`, dentro de una ventana Yad WebKit o el navegador) con:
 
 - **Jugar:** lanza el juego; configura el servidor y el PID efectivo.
-- **Online:** edita servidor NEX, NNCS 1/2, usuario local, PID genérico, prueba conexión (HTTP + probes UDP) y abre
-  el panel del servidor.
+- **Online:** edita servidor NEX, NNCS 1/2 y PID genérico, crea o elimina **usuarios locales** (hasta 8 perfiles;
+  cada uno con su partida guardada), prueba conexión (HTTP + probes UDP) y abre el panel del servidor.
 - **Cuenta:** iniciar sesión, crear cuenta o cerrar sesión en el servidor privado. Por defecto solo se guarda el token
   de sesión en `private/p4au/launcher.json`; la opción **Recordar usuario y contraseña** (desactivada por defecto)
   guarda también las credenciales en local y renueva la sesión automáticamente. El launcher de Windows y el de
@@ -94,8 +94,9 @@ El launcher de Windows está en `games/p4au/launcher/windows/` (C# WinForms, .NE
 `private\p4au\launcher.json` y el mismo formato de usuarios/PID que el de Linux, busca la raíz del repositorio
 subiendo desde la carpeta del `.exe` y, al pulsar **Jugar**, lanza `private\p4au\build\p4au.exe` con las mismas
 variables `NX_*` (oculta el launcher mientras el juego está abierto y lo vuelve a mostrar al salir). Incluye
-probador de conexión HTTP + UDP, cuentas del servidor, registro, edición de servidor/NNCS, regeneración de PID,
-instalación desde ROM + `prod.keys` y compilación mostrando el registro en directo.
+probador de conexión HTTP + UDP, cuentas del servidor, registro, edición de servidor/NNCS, creación/eliminación de
+usuarios locales (máximo 8, cada uno con su partida), regeneración de PID, instalación desde ROM + `prod.keys` y
+compilación mostrando el registro en directo.
 
 Generar el ejecutable (autocontenido; no necesita .NET instalado en el PC de destino):
 
@@ -126,6 +127,10 @@ libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`
 
 ### 3. Identidad de jugador (PID y cuentas)
 
+- Los **usuarios locales** (perfiles de Switch, no cuentas del servidor) se guardan en `private/p4au/users.txt`;
+  no se incluyen nombres por defecto en el repositorio. Los launchers de Linux y Windows permiten crearlos y
+  eliminarlos desde **Online** (máximo 8, IDs `4e58485553455231...` compatibles con `runtime/src/users.cpp`); al
+  eliminar uno se borra también su carpeta de guardado. Si no hay ninguno, el runtime crea un perfil por defecto.
 - El PID integrado fijo del juego **no se usa nunca**. Sin cuenta, cada instalación genera una vez un PID genérico
   aleatorio de 62 bits (`0x4000000000000000 | 62 bits`) y lo guarda: en PC en `launcher.json:local_pid`, en Android
   en `SharedPreferences`, y en el runtime como `<data_root>/local_pid` si se lanza sin launcher.

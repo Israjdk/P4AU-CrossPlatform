@@ -54,6 +54,8 @@ DEFAULT_CONFIG = {
 }
 
 GENERIC_PID_PREFIX = 0x4000000000000000  # 2^62; PID stays positive (< 2^63) and far from account/legacy ranges
+USER_UID_HI = 0x4E58485553455231        # "NXHUSER1", the Switch account::Uid high word used by runtime/src/users.cpp
+MAX_LOCAL_USERS = 8
 
 
 def new_local_pid():
@@ -108,19 +110,104 @@ def save_config(cfg):
         return False
 
 
-def read_users():
-    users = []
+def read_user_records():
+    """Valid lines of users.txt (<32 hex uid> <nickname>), matching runtime/src/users.cpp."""
+    records = []
     path = data_root() / "users.txt"
     try:
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.rstrip()
-            if " " in line:
-                nick = line.split(" ", 1)[1].strip()
-                if nick:
-                    users.append(nick)
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return records
+    for line in text.splitlines():
+        if len(line) < 33 or line[32] != " ":
+            continue
+        uid = line[:32]
+        try:
+            hi = int(uid[:16], 16)
+            lo = int(uid[16:32], 16)
+        except ValueError:
+            continue
+        if not (hi or lo):
+            continue
+        nick = line[33:]
+        raw = nick.encode("utf-8")[:31]
+        nick = raw.decode("utf-8", errors="ignore")
+        if not nick:
+            continue
+        records.append({"hi": hi, "lo": lo, "nickname": nick})
+        if len(records) >= MAX_LOCAL_USERS:
+            break
+    return records
+
+
+def write_user_records(records):
+    path = data_root() / "users.txt"
+    tmp = path.with_suffix(".txt.tmp")
+    with tmp.open("w", encoding="utf-8", newline="\n") as f:
+        for rec in records:
+            f.write(f"{rec['hi']:016x}{rec['lo']:016x} {rec['nickname']}\n")
+    try:
+        os.chmod(tmp, 0o600)
     except OSError:
         pass
-    return users
+    tmp.replace(path)
+
+
+def read_users():
+    return [r["nickname"] for r in read_user_records()]
+
+
+def clean_user_name(name):
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("El nombre de usuario no puede estar vacio.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("El nombre contiene caracteres no validos.")
+    if len(name.encode("utf-8")) > 31:
+        raise ValueError("El nombre es demasiado largo (maximo 31 caracteres).")
+    return name
+
+
+def user_save_folder(rec):
+    uid = f"{rec['hi']:016x}{rec['lo']:016x}"
+    if rec["lo"] == 1 and rec["hi"] == USER_UID_HI:
+        return "save"
+    return "save_" + uid
+
+
+def add_local_user(name):
+    records = read_user_records()
+    name = clean_user_name(name)
+    if len(records) >= MAX_LOCAL_USERS:
+        raise ValueError("Ya hay 8 usuarios locales (maximo de la consola).")
+    if any(r["nickname"].casefold() == name.casefold() for r in records):
+        raise ValueError("Ya existe un usuario local con ese nombre.")
+    if records:
+        hi = records[0]["hi"] or USER_UID_HI
+        lo = max(int(r["lo"]) for r in records) + 1
+    else:
+        hi, lo = USER_UID_HI, 1
+    if lo >= (1 << 64):
+        raise ValueError("No quedan identificadores de usuario disponibles.")
+    records.append({"hi": hi, "lo": lo, "nickname": name})
+    write_user_records(records)
+    return records
+
+
+def delete_local_user(index):
+    records = read_user_records()
+    if index < 0 or index >= len(records):
+        raise ValueError("Usuario local no valido.")
+    removed = records.pop(index)
+    write_user_records(records)
+    try:
+        base = (data_root() / "user").resolve()
+        target = (base / user_save_folder(removed)).resolve()
+        if target.parent == base and target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+    except OSError:
+        pass
+    return records
 
 
 def selected_user(users, cfg):
@@ -935,6 +1022,7 @@ def dashboard_state(cfg):
         "users": users,
         "user_index": idx,
         "user_name": nick,
+        "max_users": MAX_LOCAL_USERS,
         "local_pid": local_pid,
         "account": {
             "active": has_account,
@@ -969,9 +1057,31 @@ def dashboard_save_settings(cfg, data):
 def dashboard_select_user(cfg, index):
     users = read_users()
     if not users:
-        raise ValueError("No hay usuarios en users.txt.")
+        raise ValueError("No hay usuarios locales. Crea uno primero.")
     idx = int(index) % len(users)
     cfg["user_index"] = idx
+    save_config(cfg)
+    return dashboard_state(cfg)
+
+
+def dashboard_add_user(cfg, name):
+    add_local_user(name)
+    cfg["user_index"] = len(read_users()) - 1
+    save_config(cfg)
+    return dashboard_state(cfg)
+
+
+def dashboard_delete_user(cfg, index):
+    index = int(index)
+    old_index = int(cfg.get("user_index", 0) or 0)
+    delete_local_user(index)
+    remaining = len(read_users())
+    if remaining:
+        if index < old_index:
+            old_index -= 1
+        cfg["user_index"] = max(0, min(old_index, remaining - 1))
+    else:
+        cfg["user_index"] = 0
     save_config(cfg)
     return dashboard_state(cfg)
 
@@ -1057,6 +1167,8 @@ def run_web_menu(ui, cfg):
         "state": lambda: dashboard_state(cfg),
         "save_settings": lambda data: dashboard_save_settings(cfg, data),
         "select_user": lambda index: dashboard_select_user(cfg, index),
+        "add_user": lambda name: dashboard_add_user(cfg, name),
+        "delete_user": lambda index: dashboard_delete_user(cfg, index),
         "regenerate_pid": lambda: dashboard_regenerate_pid(cfg),
         "probe": lambda: probe_connection_data(cfg),
         "account": lambda op, data: dashboard_account(cfg, op, data),

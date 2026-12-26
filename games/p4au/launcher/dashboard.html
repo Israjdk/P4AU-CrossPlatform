@@ -102,8 +102,14 @@ button{cursor:pointer}
 .probe .line.ok{color:var(--green)}
 .probe .line.bad{color:var(--red)}
 .usercards{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
-.usercard{border:1px solid var(--line2);background:#171729;border-radius:11px;padding:9px 13px;color:#dcdcf0;font-size:12px;font-weight:600;display:flex;gap:8px;align-items:center}
+.usercard{border:1px solid var(--line2);background:#171729;border-radius:11px;color:#dcdcf0;font-size:12px;font-weight:600;display:flex;gap:2px;align-items:center;overflow:hidden}
 .usercard.active{border-color:var(--accent);background:rgba(255,210,74,.12);color:var(--accent)}
+.usercard .userselect{border:0;background:transparent;color:inherit;font:inherit;padding:9px 5px 9px 13px;cursor:pointer}
+.usercard .userdel{border:0;background:transparent;color:var(--dim);font:inherit;font-weight:800;padding:9px 10px 9px 4px;cursor:pointer}
+.usercard .userdel:hover{color:var(--red)}
+.useradd{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.useradd input{flex:1;min-width:160px;max-width:280px;background:#0f0f1c;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 11px;font-size:12.5px;outline:none}
+.useradd input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,210,74,.1)}
 .modal{position:fixed;inset:0;background:rgba(5,5,10,.72);display:none;align-items:center;justify-content:center;z-index:50;padding:24px}
 .modal.show{display:flex}
 .modal-card{width:min(860px,100%);max-height:82vh;background:#131322;border:1px solid var(--line2);border-radius:16px;padding:20px;display:flex;flex-direction:column;box-shadow:0 24px 70px rgba(0,0,0,.5)}
@@ -244,9 +250,14 @@ button{cursor:pointer}
           <div class="callout">Si tienes una cuenta del servidor iniciada, se usa el PID de la cuenta. Si no, se usa el PID genérico local único de este PC. El teléfono genera el suyo propio, así ambos pueden estar conectados a la vez.</div>
         </div>
         <div class="card">
-          <h2>Usuario local</h2>
-          <p class="lead">Perfil de guardado y nombre visible dentro del juego.</p>
+          <h2>Usuarios locales</h2>
+          <p class="lead">Perfiles de guardado y nombres visibles dentro del juego. Cada uno guarda su partida por separado (máximo 8).</p>
           <div class="usercards" id="userCards"></div>
+          <div class="useradd">
+            <input id="newUser" maxlength="31" autocomplete="off" placeholder="Nombre del nuevo usuario">
+            <button class="btn accent small" id="btnAddUser">Añadir usuario</button>
+          </div>
+          <div class="callout">Al eliminar un usuario también se borra su carpeta de guardado. Si no queda ninguno, el juego creará un perfil por defecto al arrancar.</div>
         </div>
       </section>
 
@@ -412,10 +423,13 @@ function render(s){
   $('#buildExe').textContent = s.game_exe || '—';
   $('#logPath').textContent = s.log_path || '';
   const cards = (s.users || []).map((u, i) =>
-    '<button class="usercard ' + (i === s.user_index ? 'active' : '') + '" data-user="' + i + '">' +
-    '<span>' + (i + 1) + '</span>' + esc(u) + '</button>').join('');
-  $('#userCards').innerHTML = cards || '<span class="muted small">Sin usuarios locales</span>';
+    '<span class="usercard ' + (i === s.user_index ? 'active' : '') + '">' +
+    '<button class="userselect" data-user="' + i + '"><span>' + (i + 1) + '</span> ' + esc(u) + '</button>' +
+    '<button class="userdel" data-del="' + i + '" title="Eliminar usuario">✕</button></span>').join('');
+  $('#userCards').innerHTML = cards || '<span class="muted small">Sin usuarios locales: añade uno abajo o el juego creará uno por defecto.</span>';
   $$('#userCards [data-user]').forEach(b => b.onclick = () => selectUser(Number(b.dataset.user)));
+  $$('#userCards [data-del]').forEach(b => b.onclick = (e) => { e.stopPropagation(); deleteUser(Number(b.dataset.del)); });
+  $('#btnAddUser').disabled = (s.users || []).length >= (s.max_users || 8);
 }
 async function refresh(){
   try {
@@ -479,6 +493,23 @@ async function newPid(){
   else toast(r.error || 'No se pudo regenerar el PID', 'bad');
 }
 $('#btnNewPid').onclick = newPid;
+
+async function addUser(){
+  const name = $('#newUser').value.trim();
+  if (!name) { toast('Escribe un nombre para el usuario', 'bad'); return; }
+  const r = await api('/api/user', {method:'POST', body:JSON.stringify({action:'add', name:name})});
+  if (r.ok) { $('#newUser').value = ''; render(r); toast('Usuario añadido', 'good'); }
+  else toast(r.error || 'No se pudo añadir el usuario', 'bad');
+}
+async function deleteUser(index){
+  const name = (S && S.users && S.users[index]) || '';
+  if (!confirm('¿Eliminar el usuario "' + name + '"?\nTambién se borrará su partida guardada.')) return;
+  const r = await api('/api/user', {method:'POST', body:JSON.stringify({action:'delete', index:index})});
+  if (r.ok) { render(r); toast('Usuario eliminado', 'good'); }
+  else toast(r.error || 'No se pudo eliminar el usuario', 'bad');
+}
+$('#btnAddUser').onclick = addUser;
+$('#newUser').addEventListener('keydown', (e) => { if (e.key === 'Enter') addUser(); });
 
 async function accountOp(op){
   const payload = {op:op, username:$('#accUser').value.trim(), password:$('#accPass').value,

@@ -249,28 +249,141 @@ public static class ConfigStore
     }
 }
 
+public sealed class LocalUserRecord
+{
+    public ulong Hi { get; set; }
+    public ulong Lo { get; set; }
+    public string Nickname { get; set; } = "";
+    public string UidHex => Hi.ToString("x16", CultureInfo.InvariantCulture) +
+                            Lo.ToString("x16", CultureInfo.InvariantCulture);
+}
+
 public static class UserInfo
 {
-    public static List<string> ReadUsers(AppPaths paths)
+    public const ulong UserUidHi = 0x4E58485553455231UL; // "NXHUSER1" (runtime/src/users.cpp)
+    public const int MaxUsers = 8;
+
+    private static string TruncateUtf8(string value, int maxBytes)
     {
-        var users = new List<string>();
+        if (Encoding.UTF8.GetByteCount(value) <= maxBytes) return value;
+        var sb = new StringBuilder();
+        int used = 0;
+        foreach (var rune in value.EnumerateRunes())
+        {
+            int n = rune.Utf8SequenceLength;
+            if (used + n > maxBytes) break;
+            sb.Append(rune.ToString());
+            used += n;
+        }
+        return sb.ToString();
+    }
+
+    public static List<LocalUserRecord> ReadRecords(AppPaths paths)
+    {
+        var records = new List<LocalUserRecord>();
         try
         {
-            if (!File.Exists(paths.UsersPath)) return users;
+            if (!File.Exists(paths.UsersPath)) return records;
             foreach (var raw in File.ReadAllLines(paths.UsersPath))
             {
-                string line = raw.TrimEnd();
-                int sp = line.IndexOf(' ');
-                if (sp < 0) continue;
-                string nick = line[(sp + 1)..].Trim();
-                if (nick.Length > 0) users.Add(nick);
+                string line = raw.TrimEnd('\r');
+                if (line.Length < 33 || line[32] != ' ') continue;
+                if (!ulong.TryParse(line[..16], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong hi) ||
+                    !ulong.TryParse(line[16..32], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong lo))
+                    continue;
+                if (hi == 0 && lo == 0) continue;
+                string nick = TruncateUtf8(line[33..], 31);
+                if (nick.Length == 0) continue;
+                records.Add(new LocalUserRecord { Hi = hi, Lo = lo, Nickname = nick });
+                if (records.Count >= MaxUsers) break;
             }
         }
         catch
         {
-            // ignore
+            // ignore unreadable users.txt
         }
-        return users;
+        return records;
+    }
+
+    public static List<string> ReadUsers(AppPaths paths)
+    {
+        return ReadRecords(paths).Select(r => r.Nickname).ToList();
+    }
+
+    private static void WriteRecords(AppPaths paths, IReadOnlyList<LocalUserRecord> records)
+    {
+        Directory.CreateDirectory(paths.DataRoot);
+        string tmp = paths.UsersPath + ".tmp";
+        var sb = new StringBuilder();
+        foreach (var rec in records)
+            sb.Append(rec.UidHex).Append(' ').Append(rec.Nickname).Append('\n');
+        File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+        File.Move(tmp, paths.UsersPath, true);
+    }
+
+    public static string AddUser(AppPaths paths, string name, out int newIndex)
+    {
+        newIndex = -1;
+        name = (name ?? "").Trim();
+        if (name.Length == 0) return "El nombre de usuario no puede estar vacio.";
+        if (name.Any(ch => ch < 32 || ch == 127))
+            return "El nombre contiene caracteres no validos.";
+        if (Encoding.UTF8.GetByteCount(name) > 31)
+            return "El nombre es demasiado largo (maximo 31 caracteres).";
+        var records = ReadRecords(paths);
+        if (records.Count >= MaxUsers)
+            return "Ya hay 8 usuarios locales (maximo de la consola).";
+        if (records.Any(r => string.Equals(r.Nickname, name, StringComparison.OrdinalIgnoreCase)))
+            return "Ya existe un usuario local con ese nombre.";
+        ulong hi = records.Count > 0 && records[0].Hi != 0 ? records[0].Hi : UserUidHi;
+        ulong lo = 1;
+        if (records.Count > 0)
+        {
+            ulong maxLo = records.Max(r => r.Lo);
+            if (maxLo == ulong.MaxValue) return "No quedan identificadores de usuario disponibles.";
+            lo = maxLo + 1;
+        }
+        try
+        {
+            records.Add(new LocalUserRecord { Hi = hi, Lo = lo, Nickname = name });
+            WriteRecords(paths, records);
+            newIndex = records.Count - 1;
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return "No se pudo guardar users.txt: " + ex.Message;
+        }
+    }
+
+    public static string DeleteUser(AppPaths paths, int index)
+    {
+        var records = ReadRecords(paths);
+        if (index < 0 || index >= records.Count) return "Usuario local no valido.";
+        var removed = records[index];
+        records.RemoveAt(index);
+        try
+        {
+            WriteRecords(paths, records);
+        }
+        catch (Exception ex)
+        {
+            return "No se pudo guardar users.txt: " + ex.Message;
+        }
+        try
+        {
+            string folder = (removed.Hi == UserUidHi && removed.Lo == 1) ? "save" : "save_" + removed.UidHex;
+            string baseDir = Path.GetFullPath(Path.Combine(paths.DataRoot, "user"));
+            string target = Path.GetFullPath(Path.Combine(baseDir, folder));
+            if (target.StartsWith(baseDir + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+                Directory.Exists(target))
+                Directory.Delete(target, true);
+        }
+        catch
+        {
+            // deleting the save folder is best effort
+        }
+        return null;
     }
 
     public static (int index, string name) Selected(IReadOnlyList<string> users, LauncherConfig cfg)

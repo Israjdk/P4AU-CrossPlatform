@@ -108,7 +108,13 @@ class DashboardServer:
                             return self._json(200, state)
                         if path == "/api/user":
                             try:
-                                state = callbacks["select_user"](int(data.get("index", 0)))
+                                action = str(data.get("action", "select"))
+                                if action == "add":
+                                    state = callbacks["add_user"](str(data.get("name", "")))
+                                elif action == "delete":
+                                    state = callbacks["delete_user"](int(data.get("index", -1)))
+                                else:
+                                    state = callbacks["select_user"](int(data.get("index", 0)))
                             except (TypeError, ValueError) as e:
                                 return self._json(400, {"ok": False, "error": str(e)})
                             state["ok"] = True
