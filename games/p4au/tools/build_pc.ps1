@@ -1,6 +1,7 @@
 # Compila P4AU en Windows (x86-64). Resultado: private\p4au\build\p4au.exe.
-# Necesita Visual Studio 2022 Build Tools (C++ x64 + Windows SDK), CMake, Ninja y clang-cl
-# (Visual Studio LLVM o Android NDK). Uso: powershell -ExecutionPolicy Bypass -File build_pc.ps1 [-j8]
+# Usa el Zig portable incluido en dependencias_windows (con CMake + Ninja), o Visual Studio 2022
+# Build Tools (clang-cl + MSVC + Windows SDK) si Zig no esta disponible.
+# Uso: powershell -ExecutionPolicy Bypass -File build_pc.ps1 [-j8]
 param(
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$NinjaArgs
@@ -62,6 +63,74 @@ if (-not (Test-Path (Join-Path $root "private\p4au\gen\main"))) {
     Fail "No estan preparados los datos del juego (private\p4au\gen\main). Usa Instalar en el launcher o prepare_pc.ps1 primero."
 }
 
+$vulkan = Join-Path $depsWin "Vulkan-Headers-1.4.357"
+if (-not (Test-Path (Join-Path $vulkan "include\vulkan\vulkan.h"))) {
+    if ($env:VULKAN_SDK -and (Test-Path (Join-Path $env:VULKAN_SDK "Include\vulkan\vulkan.h"))) {
+        $vulkan = $env:VULKAN_SDK
+    } else {
+        Fail "No se encontro Vulkan-Headers. Ejecuta setup_windows.ps1 o instala el Vulkan SDK."
+    }
+}
+
+# --- Portable Zig toolchain (no Visual Studio needed) ---
+$zig = Join-Path $depsWin "zig\zig.exe"
+if (-not (Test-Path $zig)) {
+    $altZig = Join-Path $root "private\third_party\zig\zig.exe"
+    if (Test-Path $altZig) {
+        $zig = $altZig
+    } else {
+        $zcmd = Get-Command zig -ErrorAction SilentlyContinue
+        if ($zcmd) { $zig = $zcmd.Source }
+    }
+}
+if ($zig -and (Test-Path $zig)) {
+    $bundledCmake = Join-Path $depsWin "cmake\bin\cmake.exe"
+    $bundledNinja = Join-Path $depsWin "ninja.exe"
+    if (Test-Path $bundledCmake) { $cmake = $bundledCmake } else { $cmake = Find-Tool "cmake" @() }
+    if (Test-Path $bundledNinja) { $ninja = $bundledNinja } else { $ninja = Find-Tool "ninja" @() }
+    if (-not $cmake) { Fail "No se encontro CMake. Ejecuta setup_windows.ps1." }
+    if (-not $ninja) { Fail "No se encontro Ninja. Ejecuta setup_windows.ps1." }
+    $buildDir = Join-Path $root "private\p4au\build"
+    $cacheFile = Join-Path $buildDir "CMakeCache.txt"
+    if (Test-Path $cacheFile) {
+        if (-not (Select-String -Path $cacheFile -Pattern "zig" -SimpleMatch -Quiet)) {
+            Write-Host "== Limpiando compilacion anterior de Visual Studio en private\p4au\build"
+            Remove-Item -Recurse -Force $buildDir
+        }
+    }
+    New-Item -ItemType Directory -Force $buildDir | Out-Null
+    $toolchain = Join-Path $root "private\build\zig_windows_toolchain.cmake"
+    New-Item -ItemType Directory -Force (Split-Path $toolchain -Parent) | Out-Null
+    $zigFwd = $zig -replace '\\', '/'
+    $tc = @(
+        "set(CMAKE_SYSTEM_NAME Windows)",
+        "set(CMAKE_SYSTEM_PROCESSOR x86_64)",
+        ('set(CMAKE_C_COMPILER "' + $zigFwd + '")'),
+        "set(CMAKE_C_COMPILER_ARG1 cc)",
+        ('set(CMAKE_CXX_COMPILER "' + $zigFwd + '")'),
+        "set(CMAKE_CXX_COMPILER_ARG1 c++)",
+        'set(CMAKE_C_FLAGS_INIT "-target x86_64-windows-gnu")',
+        'set(CMAKE_CXX_FLAGS_INIT "-target x86_64-windows-gnu")'
+    )
+    Set-Content -Path $toolchain -Value $tc -Encoding ASCII
+    $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $root "private\zig-cache"
+    $env:ZIG_LOCAL_CACHE_DIR = Join-Path $root "private\zig-cache-local"
+    Write-Host "== Compilando con Zig portable (CMake + Ninja)"
+    & $cmake -S . -B $buildDir -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
+        -DNX_GAME=p4au -DCMAKE_BUILD_TYPE=Release "-DNX_VULKAN_SDK=$vulkan"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $nargs = @("-C", $buildDir)
+    if ($NinjaArgs -and $NinjaArgs.Count -gt 0) { $nargs += $NinjaArgs }
+    & $ninja @nargs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (-not (Test-Path (Join-Path $buildDir "p4au.exe"))) {
+        Fail "La compilacion termino pero no se genero private\p4au\build\p4au.exe."
+    }
+    Write-Host "OK: private\p4au\build\p4au.exe"
+    exit 0
+}
+
+# --- Fallback: Visual Studio Build Tools + clang-cl ---
 $vsPath = Find-VsInstall
 if (-not $vsPath) {
     Fail "No se encontro Visual Studio 2022 Build Tools con C++ x64. Instala 'Desktop development with C++'."

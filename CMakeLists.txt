@@ -114,6 +114,9 @@ foreach(mod main sdk)
         if(NX_LTO AND NX_IPO_OK)
             set_target_properties(game_${mod} PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
         endif()
+    elseif(WIN32 AND NOT MSVC)
+        # Portable MinGW/Zig toolchain on Windows: same ISA and rounding as the MSVC/clang-cl build.
+        target_compile_options(game_${mod} PRIVATE -O2 -march=x86_64_v3 -ffp-contract=off)
     endif()
 endforeach()
 endif()
@@ -291,13 +294,21 @@ elseif(UNIX)
 else()
     add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win.cpp runtime/src/memguard_win.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_IMPORTER_DIR}" "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/Include")
-    target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk xinput xaudio2 ole32 psapi ws2_32)
+    if(MSVC)
+        target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk xinput xaudio2 ole32 psapi ws2_32)
+    else()
+        # Zig / MinGW-w64: import libraries for the same Win32 APIs (XInput 1.4 and XAudio2 2.8).
+        target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk xinput1_4 xaudio2_8 ole32 psapi ws2_32)
+    endif()
     # The runtime uses the portable C library (getenv, fopen, ...) on every host: no "_s" variants.
     target_compile_definitions(${NX_GAME} PRIVATE _CRT_SECURE_NO_WARNINGS _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
     if(MSVC)
         # Keep host allocations low so the guest ranges (0x40_0000_0000..0x70_0000_0000) are always free; a big
         # main-thread stack (recompiled calls nest deeply); a link map for tools/symbolize.py.
         target_link_options(${NX_GAME} PRIVATE /STACK:67108864 /HIGHENTROPYVA:NO /MAP)
+    elseif(WIN32)
+        target_compile_options(${NX_GAME} PRIVATE -march=x86_64_v3 -ffp-contract=off)
+        target_link_options(${NX_GAME} PRIVATE -Wl,--stack,67108864 -Wl,--high-entropy-va)
     endif()
 endif()
 

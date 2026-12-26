@@ -41,7 +41,9 @@
 #include <fcntl.h>
 #include <io.h>
 #include <sys/stat.h>
+#if defined(_MSC_VER)
 typedef int ssize_t;
+#endif
 #ifndef EROFS
 #define EROFS 30
 #endif

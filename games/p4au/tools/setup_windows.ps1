@@ -1,8 +1,9 @@
 # Prepara las herramientas privadas para compilar P4AU en Windows (x86-64).
-# Descarga Python venv (capstone/lz4/zstandard/fonttools), Vulkan-Headers 1.4.357,
-# libopus 1.5.2, .NET SDK 10.0.401 (spirv_harness) y el traductor Ryubing.
-# Tambien comprueba Visual Studio Build Tools (C++ x64), CMake, Ninja y clang-cl
-# (Visual Studio LLVM o Android NDK). Uso: powershell -ExecutionPolicy Bypass -File setup_windows.ps1 [-Check]
+# Usa el ZIP offline (dependencias_windows): Zig portable, CMake, Ninja, Python, wheels,
+# Vulkan-Headers 1.4.357, libopus 1.5.2, y traductor/importador precompilados.
+# Si se ejecuta desde un clon sin dependencias, descarga lo que falte y acepta
+# Visual Studio Build Tools (clang-cl) o Zig/CMake/Ninja en el PATH.
+# Uso: powershell -ExecutionPolicy Bypass -File setup_windows.ps1 [-Check]
 param(
     [switch]$Check
 )
@@ -209,71 +210,116 @@ if (-not (Test-Path $opusCmake)) {
     }
 }
 
-# --- .NET SDK 10.0.401 (spirv_harness) ---
-Info ".NET SDK 10.0.401"
-$dotnetDir = Join-Path $tp "dotnet"
-$dotnetExe = Join-Path $dotnetDir "dotnet.exe"
-if (-not (Test-Path $dotnetExe)) {
-    if ($Check) {
-        $missing += ".NET SDK 10 en dependencias_windows\dotnet (o private\third_party\dotnet)"
-    } else {
-        $localZip = Join-Path $tp "dotnet-sdk-10.0.401-win-x64.zip"
-        $zip = $localZip
-        $downloaded = $false
-        if (-not (Test-Path $zip)) {
-            $zip = Join-Path $tp "dotnet-sdk.zip"
-            Download "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.401/dotnet-sdk-10.0.401-win-x64.zip" $zip
-            $downloaded = $true
+# --- Shader translator (.NET SDK 10 or prebuilt exe) ---
+$prebuiltHarness = Join-Path $tp "spirv_harness.exe"
+if (Test-Path $prebuiltHarness) {
+    Info "Traductor de shaders precompilado"
+} else {
+    Info ".NET SDK 10.0.401"
+    $dotnetDir = Join-Path $tp "dotnet"
+    $dotnetExe = Join-Path $dotnetDir "dotnet.exe"
+    if (-not (Test-Path $dotnetExe)) {
+        if ($Check) {
+            $missing += ".NET SDK 10 en dependencias_windows\dotnet (o private\third_party\dotnet)"
+        } else {
+            $localZip = Join-Path $tp "dotnet-sdk-10.0.401-win-x64.zip"
+            $zip = $localZip
+            $downloaded = $false
+            if (-not (Test-Path $zip)) {
+                $zip = Join-Path $tp "dotnet-sdk.zip"
+                Download "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.401/dotnet-sdk-10.0.401-win-x64.zip" $zip
+                $downloaded = $true
+            }
+            if (Test-Path $dotnetDir) { Remove-Item -Recurse -Force $dotnetDir }
+            New-Item -ItemType Directory -Force $dotnetDir | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $dotnetDir -Force
+            if ($downloaded) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
+            if (-not (Test-Path $dotnetExe)) { Fail "No se pudo extraer el .NET SDK 10." }
         }
-        if (Test-Path $dotnetDir) { Remove-Item -Recurse -Force $dotnetDir }
-        New-Item -ItemType Directory -Force $dotnetDir | Out-Null
-        Expand-Archive -Path $zip -DestinationPath $dotnetDir -Force
-        if ($downloaded) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
-        if (-not (Test-Path $dotnetExe)) { Fail "No se pudo extraer el .NET SDK 10." }
+    }
+
+    Info "Ryubing / Ryujinx shader translator"
+    $ryubingDir = Join-Path $tp "ryubing"
+    $ryubingProj = Join-Path $ryubingDir "src\Ryujinx.Graphics.Shader\Ryujinx.Graphics.Shader.csproj"
+    if (-not (Test-Path $ryubingProj)) {
+        if ($Check) {
+            $missing += "Ryubing/Ryujinx shader translator en dependencias_windows\ryubing (o private\third_party\ryubing)"
+        } else {
+            $zip = Join-Path $tp "ryubing.zip"
+            Download "https://codeberg.org/Software_arch/Ryubing/archive/a82350bb77.zip" $zip
+            $tmp = Join-Path $tp "ryubing_tmp"
+            if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+            New-Item -ItemType Directory -Force $tmp | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $tmp -Force
+            $top = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
+            if (-not $top) { Fail "No se pudo extraer Ryubing." }
+            if (Test-Path $ryubingDir) { Remove-Item -Recurse -Force $ryubingDir }
+            Move-Item -Path $top.FullName -Destination $ryubingDir
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path $ryubingProj)) { Fail "Ryubing no tiene el proyecto Ryujinx.Graphics.Shader esperado." }
+        }
     }
 }
 
-# --- Ryubing / Ryujinx shader translator ---
-Info "Ryubing / Ryujinx shader translator"
-$ryubingDir = Join-Path $tp "ryubing"
-$ryubingProj = Join-Path $ryubingDir "src\Ryujinx.Graphics.Shader\Ryujinx.Graphics.Shader.csproj"
-if (-not (Test-Path $ryubingProj)) {
-    if ($Check) {
-        $missing += "Ryubing/Ryujinx shader translator en dependencias_windows\ryubing (o private\third_party\ryubing)"
-    } else {
-        $zip = Join-Path $tp "ryubing.zip"
-        Download "https://codeberg.org/Software_arch/Ryubing/archive/a82350bb77.zip" $zip
-        $tmp = Join-Path $tp "ryubing_tmp"
+# --- Build tools: portable Zig + CMake + Ninja (bundled), or Visual Studio Build Tools ---
+Info "Herramientas de compilacion (Zig portable / Visual Studio)"
+$zigDir = Join-Path $tp "zig"
+$zigZip = Join-Path $tp "zig-x86_64-windows-0.14.1.zip"
+$cmakeDir = Join-Path $tp "cmake"
+$cmakeZip = Join-Path $tp "cmake-3.31.6-windows-x86_64.zip"
+if (-not $Check) {
+    if (-not (Test-Path (Join-Path $zigDir "zig.exe")) -and (Test-Path $zigZip)) {
+        Info "Extrayendo Zig portable"
+        $tmp = Join-Path $tp "zig_extract"
         if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-        New-Item -ItemType Directory -Force $tmp | Out-Null
-        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        Expand-Archive -Path $zigZip -DestinationPath $tmp -Force
         $top = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
-        if (-not $top) { Fail "No se pudo extraer Ryubing." }
-        if (Test-Path $ryubingDir) { Remove-Item -Recurse -Force $ryubingDir }
-        Move-Item -Path $top.FullName -Destination $ryubingDir
+        New-Item -ItemType Directory -Force $zigDir | Out-Null
+        if ($top) { Move-Item -Path (Join-Path $top.FullName "*") -Destination $zigDir -Force }
+        else { Move-Item -Path (Join-Path $tmp "*") -Destination $zigDir -Force }
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-        Remove-Item $zip -Force -ErrorAction SilentlyContinue
-        if (-not (Test-Path $ryubingProj)) { Fail "Ryubing no tiene el proyecto Ryujinx.Graphics.Shader esperado." }
+    }
+    if (-not (Test-Path (Join-Path $cmakeDir "bin\cmake.exe")) -and (Test-Path $cmakeZip)) {
+        Info "Extrayendo CMake portable"
+        $tmp = Join-Path $tp "cmake_extract"
+        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+        Expand-Archive -Path $cmakeZip -DestinationPath $tmp -Force
+        $top = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
+        New-Item -ItemType Directory -Force $cmakeDir | Out-Null
+        if ($top) { Move-Item -Path (Join-Path $top.FullName "*") -Destination $cmakeDir -Force }
+        else { Move-Item -Path (Join-Path $tmp "*") -Destination $cmakeDir -Force }
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
 }
-
-# --- System build tools (Visual Studio Build Tools C++, CMake, Ninja, clang-cl) ---
 $vsPath = Find-VsInstall
-if (-not $vsPath) {
-    $missing += "Visual Studio 2022 Build Tools con 'Desktop development with C++' (MSVC x64 + Windows SDK)"
+$zigExe = Join-Path $zigDir "zig.exe"
+if (-not (Test-Path $zigExe)) {
+    $cmd = Get-Command zig -ErrorAction SilentlyContinue
+    if ($cmd) { $zigExe = $cmd.Source } else { $zigExe = $null }
 }
-$cmakeExtra = @()
-$ninjaExtra = @()
+$cmakeExtra = @((Join-Path $cmakeDir "bin\cmake.exe"))
+$ninjaExtra = @((Join-Path $tp "ninja.exe"))
 if ($vsPath) {
     $cmakeExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe")
     $ninjaExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe")
 }
-$cmake = Find-Tool "cmake" $cmakeExtra
-$ninja = Find-Tool "ninja" $ninjaExtra
+$cmakeBundled = Join-Path $cmakeDir "bin\cmake.exe"
+if (Test-Path $cmakeBundled) { $cmake = $cmakeBundled } else { $cmake = Find-Tool "cmake" $cmakeExtra }
+$ninjaBundled = Join-Path $tp "ninja.exe"
+if (Test-Path $ninjaBundled) { $ninja = $ninjaBundled } else { $ninja = Find-Tool "ninja" $ninjaExtra }
 $clang = Find-ClangCl $vsPath
-if (-not $cmake) { $missing += "CMake 3.25+ (componente CMake de Visual Studio o instalacion independiente)" }
-if (-not $ninja) { $missing += "Ninja (componente Ninja de Visual Studio o instalacion independiente)" }
-if (-not $clang) { $missing += "clang-cl (componente 'C++ Clang tools for Windows' de Visual Studio o Android NDK)" }
+$haveZig = $zigExe -and $cmake -and $ninja
+$haveVs = $vsPath -and $clang -and $cmake -and $ninja
+if (-not $haveZig -and -not $haveVs) {
+    if (-not $zigExe -and -not $vsPath) {
+        $missing += "Zig portable (incluido en dependencias_windows\zig) o Visual Studio 2022 Build Tools con 'Desktop development with C++'"
+    } elseif (-not $zigExe -and -not $clang) {
+        $missing += "clang-cl (componente 'C++ Clang tools for Windows' de Visual Studio o Android NDK) o Zig portable"
+    }
+    if (-not $cmake) { $missing += "CMake 3.25+ (incluido en dependencias_windows\cmake o Visual Studio)" }
+    if (-not $ninja) { $missing += "Ninja (incluido en dependencias_windows\ninja.exe o Visual Studio)" }
+}
 
 if ($missing.Count -gt 0) {
     Write-Host ""

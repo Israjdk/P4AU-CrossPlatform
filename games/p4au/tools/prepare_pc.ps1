@@ -63,22 +63,29 @@ $title = "010075A016A3A000"
 if (-not $SkipImport) {
     $importer = Join-Path $root "private\build\importer\nximport.exe"
     if (-not (Test-Path $importer)) {
-        Info "Compilando el importador (android/importer)"
-        $vsPath = Find-VsInstall
-        $cmakeExtra = @()
-        if ($vsPath) { $cmakeExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") }
-        $cmake = Find-Tool "cmake" $cmakeExtra
-        if (-not $cmake) { Fail "CMake no encontrado. Ejecuta setup_windows.ps1 o instala CMake." }
-        & $cmake -S android/importer -B private/build/importer -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $cmake --build private/build/importer --config Release --target nximport
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $rel = Join-Path $root "private\build\importer\Release\nximport.exe"
-        if (Test-Path $rel) {
-            Copy-Item -Path $rel -Destination $importer -Force
-        }
-        if (-not (Test-Path $importer)) {
-            Fail "No se genero private\build\importer\nximport.exe. Usa Visual Studio Build Tools con C++ x64."
+        $prebuiltImporter = Join-Path $depsWin "nximport.exe"
+        if (Test-Path $prebuiltImporter) {
+            Info "Usando importador precompilado"
+            New-Item -ItemType Directory -Force (Split-Path $importer -Parent) | Out-Null
+            Copy-Item -Path $prebuiltImporter -Destination $importer -Force
+        } else {
+            Info "Compilando el importador (android/importer)"
+            $vsPath = Find-VsInstall
+            $cmakeExtra = @()
+            if ($vsPath) { $cmakeExtra += (Join-Path $vsPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe") }
+            $cmake = Find-Tool "cmake" $cmakeExtra
+            if (-not $cmake) { Fail "CMake no encontrado. Ejecuta setup_windows.ps1 o instala CMake." }
+            & $cmake -S android/importer -B private/build/importer -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $cmake --build private/build/importer --config Release --target nximport
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $rel = Join-Path $root "private\build\importer\Release\nximport.exe"
+            if (Test-Path $rel) {
+                Copy-Item -Path $rel -Destination $importer -Force
+            }
+            if (-not (Test-Path $importer)) {
+                Fail "No se genero private\build\importer\nximport.exe. Usa Visual Studio Build Tools con C++ x64."
+            }
         }
     }
     Info "Importando la ROM (puede tardar ~2-3 min y ocupar ~15 GB)"
@@ -98,23 +105,30 @@ Info "Extrayendo shaders BNSH"
 & $py games/p4au/tools/bnsh_shaders.py private/p4au/extract/romfs/data/shader private/p4au/shaders_extracted/bnsh
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Info "Compilando el traductor de shaders (.NET 10)"
-$dotnet = Join-Path $depsWin "dotnet\dotnet.exe"
-if (-not (Test-Path $dotnet)) {
-    $cmd = Find-Tool "dotnet" @()
-    if (-not $cmd) { Fail "No encontro .NET SDK 10 (dependencias_windows\dotnet\dotnet.exe ni dotnet en PATH). Ejecuta setup_windows.ps1." }
-    $dotnet = $cmd
-}
-$env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
-& $dotnet build tools/maxwell/spirv_harness/SpirvHarness.csproj -c Release -m:2
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-$harness = Join-Path $root "private\build\spirv_harness\bin\Release\net10.0\spirv_harness.dll"
-if (-not (Test-Path $harness)) { Fail "No se genero $harness." }
-Info "Traduciendo shaders a SPIR-V (se esperan 336 bloques, 0 fallos para P4AU 1.0.0)"
+$prebuiltHarness = Join-Path $depsWin "spirv_harness.exe"
 $jobs = [Environment]::ProcessorCount
-& $dotnet $harness --batch private/p4au/shaders_extracted --out private/p4au/spirv --jobs $jobs --no-val
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (Test-Path $prebuiltHarness) {
+    Info "Traduciendo shaders a SPIR-V con el traductor precompilado (se esperan 336 bloques, 0 fallos para P4AU 1.0.0)"
+    & $prebuiltHarness --batch private/p4au/shaders_extracted --out private/p4au/spirv --jobs $jobs --no-val
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} else {
+    Info "Compilando el traductor de shaders (.NET 10)"
+    $dotnet = Join-Path $depsWin "dotnet\dotnet.exe"
+    if (-not (Test-Path $dotnet)) {
+        $cmd = Find-Tool "dotnet" @()
+        if (-not $cmd) { Fail "No encontro .NET SDK 10 (dependencias_windows\dotnet\dotnet.exe ni dotnet en PATH). Ejecuta setup_windows.ps1." }
+        $dotnet = $cmd
+    }
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
+    & $dotnet build tools/maxwell/spirv_harness/SpirvHarness.csproj -c Release -m:2
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    $harness = Join-Path $root "private\build\spirv_harness\bin\Release\net10.0\spirv_harness.dll"
+    if (-not (Test-Path $harness)) { Fail "No se genero $harness." }
+    Info "Traduciendo shaders a SPIR-V (se esperan 336 bloques, 0 fallos para P4AU 1.0.0)"
+    & $dotnet $harness --batch private/p4au/shaders_extracted --out private/p4au/spirv --jobs $jobs --no-val
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 Write-Host "Listo. Compila el juego con: games\p4au\tools\build_pc.ps1"
 exit 0

@@ -55,7 +55,8 @@ En el canal **P4AU CrossPlatform** se publican las **novedades y actualizaciones
   `nn::nex`) contra el servidor comunitario.
 - **Windows:** launcher nativo en C# WinForms (.NET 10, un solo `.exe` autocontenido) con las mismas secciones
   (Jugar, Online, Cuenta, Instalar, Compilar) y scripts PowerShell para preparar herramientas y compilar el juego
-  (`setup_windows.ps1`, `prepare_pc.ps1`, `build_pc.ps1`). Soporta teclado y **XInput (hasta 2 mandos)**. El
+  (`setup_windows.ps1`, `prepare_pc.ps1`, `build_pc.ps1`). El ZIP incluye un toolchain portable (**Zig + CMake +
+  Ninja**, sin Visual Studio) en `dependencias_windows\`. Soporta teclado y **XInput (hasta 2 mandos)**. El
   launcher se ha probado bajo Wine/GE-Proton 11-16.
 - **Android:** launcher nativo con importación desde `.nsp`/`.xci` + `prod.keys`, cuentas del servidor, usuarios
   locales, PID genérico, modo rendimiento (`NX_SCENE_SCALE`, 50 % por defecto), resoluciones 480p–1080p, controles
@@ -167,7 +168,7 @@ powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_launcher_windows
 Para compilar el juego en Windows el launcher ejecuta los scripts PowerShell:
 
 ```powershell
-# 1) descarga/verifica herramientas privadas y comprueba Build Tools, CMake, Ninja y clang-cl
+# 1) prepara/verifica herramientas privadas (Zig portable, CMake, Ninja, Python, Vulkan/opus, traductor)
 powershell -ExecutionPolicy Bypass -File games\p4au\tools\setup_windows.ps1
 # 2) importa la ROM + prod.keys, recompila main/sdk y traduce shaders
 powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp
@@ -175,10 +176,11 @@ powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys p
 powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_pc.ps1
 ```
 
-Requisitos de compilación en Windows: Visual Studio 2022 Build Tools con **Desktop development with C++**
-(MSVC x64 + Windows SDK), CMake, Ninja, `clang-cl` (componente **C++ Clang tools for Windows** o el NDK de
-Android), Python 3.11+ y driver Vulkan. `setup_windows.ps1` prepara el venv de Python, Vulkan-Headers 1.4.357,
-libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`.
+En el ZIP de Windows **no hace falta instalar Visual Studio**: la carpeta `dependencias_windows\` incluye Zig
+portable, CMake, Ninja, Python, las wheels, Vulkan-Headers, libopus y el traductor de shaders/importador
+precompilados. Solo necesitas un driver Vulkan. `setup_windows.ps1` extrae y usa todo automáticamente sin
+descargar nada de internet. Si trabajas desde el código fuente (sin el ZIP), también se admite Visual Studio 2022
+Build Tools con **Desktop development with C++** y `clang-cl`, o Zig/CMake/Ninja en el PATH.
 
 ### 3. Identidad de jugador (PID y cuentas)
 
@@ -402,8 +404,9 @@ reutiliza un `private/p4au` ya importado.
 
 ### Compilar en Windows
 
-Requisitos: Windows x86-64 con Visual Studio 2022 Build Tools (**Desktop development with C++**, MSVC x64 + Windows
-SDK), CMake, Ninja, `clang-cl` (componente C++ Clang tools o Android NDK), Python 3.11+ y driver Vulkan.
+En el **ZIP de Windows** todo el toolchain va empaquetado en `dependencias_windows\`: Zig 0.14.1 portable, CMake
+3.31.6, Ninja, Python 3.12.8, wheels, Vulkan-Headers, libopus y los binarios precompilados del traductor de shaders y
+del importador. Solo necesitas un driver Vulkan; **no hace falta Visual Studio ni conexión a internet**.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File games\p4au\tools\setup_windows.ps1
@@ -411,6 +414,9 @@ powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys p
 powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_pc.ps1
 # resultado: private\p4au\build\p4au.exe
 ```
+
+Desde un clon del código fuente (sin `dependencias_windows\`) se puede usar Visual Studio 2022 Build Tools con
+**Desktop development with C++** + `clang-cl`, o tener Zig, CMake y Ninja en el PATH; Python 3.11+ y driver Vulkan.
 
 El launcher nativo se regenera con `build_launcher_windows.ps1` (Windows) o `build_launcher_windows.sh` (Linux).
 
