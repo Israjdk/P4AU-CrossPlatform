@@ -616,6 +616,122 @@ class RmcTests(unittest.TestCase):
             srv.CONNECTIONS.clear()
             srv.CONNECTIONS.update(old_conns)
 
+    def test_room_quick_message_relays_to_all_participants(self):
+        from nintendo.nex import common, messaging, streams
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        old_conns = dict(srv.CONNECTIONS)
+        gid = 513
+        guest_pid = 987658
+        guest = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23463))
+        guest.pid = guest_pid
+        guest.client = {"type": 10, "port": 32, "srv_port": 30}
+        sent_guest = []
+        guest.send_nex = lambda data: sent_guest.append(data)
+        try:
+            srv.MATCH_SESSIONS[gid] = type("Sess", (), {"owner": self.pid, "host": self.pid})()
+            srv.MATCH_PARTICIPANTS[gid] = [self.pid, guest_pid]
+            srv.CONNECTIONS[self.pid] = self.session
+            srv.CONNECTIONS[guest_pid] = guest
+
+            msg = messaging.BinaryMessage()
+            msg.id = 0
+            msg.parent_id = 0
+            msg.sender = 0
+            msg.reception_time = common.DateTime.never()
+            msg.life_time = 0
+            msg.flags = 1
+            msg.subject = ""
+            msg.sender_name = ""
+            msg.recipient.type = 2
+            msg.recipient.pid = 0
+            msg.recipient.gid = gid
+            msg.body = "^t:00".encode("utf-16le") + b"\x00\x00"
+            out = streams.StreamOut(self.session.settings)
+            out.anydata(msg)
+            self.session.dispatch_nex({"request": True, "protocol": 0x1B, "call_id": 50, "method": 1,
+                                       "body": out.get()})
+            # Noresponse protocol: both the sender (its own chat log) and the guest get a server push.
+            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(len(sent_guest), 1)
+            for raw in (self.sent.pop(0), sent_guest.pop(0)):
+                self.assertEqual(raw[4] & 0x80, 0x80)
+                self.assertEqual(raw[4] & 0x7F, 0x1B)
+                _, rmc_method = struct.unpack_from("<II", raw, 5)
+                self.assertEqual(rmc_method, 1)
+                st = streams.StreamIn(raw[13:], self.session.settings)
+                delivered = st.anydata()
+                self.assertIsInstance(delivered, messaging.BinaryMessage)
+                self.assertEqual(delivered.sender, self.pid)
+                self.assertEqual(delivered.flags, 1)
+                self.assertEqual(delivered.recipient.type, 2)
+                self.assertEqual(delivered.recipient.gid, gid)
+                self.assertEqual(delivered.body, msg.body)
+                self.assertTrue(delivered.sender_name)
+                self.assertGreater(delivered.reception_time.value(), 0)
+            self.assertEqual(self.sent, [])
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
+    def test_messaging_deliver_message_response_and_push(self):
+        from nintendo.nex import common, messaging, streams
+        old_conns = dict(srv.CONNECTIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        gid = 514
+        guest_pid = 987659
+        guest = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23464))
+        guest.pid = guest_pid
+        guest.client = {"type": 10, "port": 33, "srv_port": 30}
+        sent_guest = []
+        guest.send_nex = lambda data: sent_guest.append(data)
+        try:
+            srv.MATCH_PARTICIPANTS[gid] = [self.pid, guest_pid]
+            srv.CONNECTIONS[self.pid] = self.session
+            srv.CONNECTIONS[guest_pid] = guest
+            msg = messaging.TextMessage()
+            msg.id = 0
+            msg.parent_id = 0
+            msg.sender = 0
+            msg.reception_time = common.DateTime.never()
+            msg.life_time = 0
+            msg.flags = 0
+            msg.subject = ""
+            msg.sender_name = ""
+            msg.recipient.type = 2
+            msg.recipient.pid = 0
+            msg.recipient.gid = gid
+            msg.body = "hola"
+            out = streams.StreamOut(self.session.settings)
+            out.anydata(msg)
+            self.session.dispatch_nex({"request": True, "protocol": 0x17, "call_id": 51, "method": 1,
+                                       "body": out.get()})
+            ok, _, method, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(method, 1)
+            st = streams.StreamIn(body, self.session.settings)
+            modified = st.anydata()
+            self.assertIsInstance(modified, messaging.TextMessage)
+            self.assertEqual(modified.sender, self.pid)
+            self.assertEqual(modified.body, "hola")
+            self.assertEqual(st.list(st.u32), [])
+            self.assertEqual(st.list(st.pid), [self.pid, guest_pid])
+            self.assertEqual(len(self.sent), 1)  # push to sender after the RMC response
+            self.assertEqual(len(sent_guest), 1)
+            for raw in (self.sent.pop(0), sent_guest.pop(0)):
+                self.assertEqual(raw[4] & 0x7F, 0x1B)
+                st = streams.StreamIn(raw[13:], self.session.settings)
+                self.assertIsInstance(st.anydata(), messaging.TextMessage)
+        finally:
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
     def test_unregister_gathering_notifies_owner(self):
         from nintendo.nex import notification, streams
         old_sessions = dict(srv.MATCH_SESSIONS)

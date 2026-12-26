@@ -56,7 +56,7 @@ except Exception:
     pass
 try:
     from nintendo.nex import authentication, common as nex_common, kerberos, settings as nex_settings, streams as nex_streams
-    from nintendo.nex import authentication as nex_auth, ranking2 as nex_ranking2, datastore as nex_datastore, matchmaking as nex_matchmaking, notification as nex_notification
+    from nintendo.nex import authentication as nex_auth, ranking2 as nex_ranking2, datastore as nex_datastore, matchmaking as nex_matchmaking, notification as nex_notification, messaging as nex_messaging
     try:
         from nintendo.nex import friends as nex_friends
     except Exception:
@@ -911,6 +911,10 @@ class PrudpSession:
             return self._friends(req)
         if proto == 0x3:
             return self._nattraversal(req)
+        if proto == 0x17:
+            return self._messaging(req)
+        if proto == 0x1B:
+            return self._message_delivery(req)
         record_unhandled(proto, method)
         hexdump("  unhandled body", body, 512)
         self.send_nex(rmc_error_response(proto, method, req["call_id"], 0x80010002))
@@ -1716,6 +1720,140 @@ def make_participant_url(conn, pid):
     return nex_common.StationURL.parse(url)
 
 
+def _message_targets(conn, msg):
+    """Resolve the recipients of a UserMessage (PRINCIPAL pid or GATHERING gid)."""
+    rec = getattr(msg, "recipient", None)
+    if rec is None:
+        return []
+    rtype = int(getattr(rec, "type", 0) or 0)
+    if rtype == 2:  # GATHERING: every participant of the room (sender included so it renders its own message too)
+        gid = int(getattr(rec, "gid", 0) or 0)
+        with LOCK:
+            return list(MATCH_PARTICIPANTS.get(gid, []))
+    if rtype == 1:  # PRINCIPAL: one player
+        pid = int(getattr(rec, "pid", 0) or 0)
+        return [pid] if pid else ([conn.pid] if conn.pid else [])
+    return []
+
+
+def _prepare_user_message(conn, msg):
+    """Fill server-owned fields of a chat/quick message before relaying it to other clients."""
+    sender = conn.pid or int(getattr(msg, "sender", 0) or 0)
+    if sender:
+        msg.sender = sender
+    if not getattr(msg, "sender_name", ""):
+        acct = None
+        try:
+            acct = ensure_store().get_account(sender) if sender else None
+        except Exception:
+            acct = None
+        name = ""
+        if acct:
+            name = str(acct.get("nickname") or acct.get("username") or "")
+        msg.sender_name = (name or str(sender))[:31] if sender else ""
+    rt = getattr(msg, "reception_time", None)
+    if rt is None or (hasattr(rt, "value") and int(rt.value()) == 0):
+        msg.reception_time = nex_common.DateTime.now()
+    return msg
+
+
+def _relay_user_message(conn, msg, label="MSGDELIVER"):
+    """Relay a Messaging/MessageDelivery UserMessage to its online recipients.
+
+    P4AU's lobby quick messages are MessageDelivery::DeliverMessage (protocol 0x1B method 1) carrying a
+    BinaryMessage whose body is the localized quick-message code ("^t:00", ...). The receiving client
+    listens for the same server->client MessageDelivery::DeliverMessage call; we therefore forward the
+    normalized message unchanged to every participant of the target gathering (including the sender so
+    its own chat log gets the entry). Returns the list of recipient PIDs we actually pushed to.
+    """
+    _prepare_user_message(conn, msg)
+    targets = _message_targets(conn, msg)
+    rec = getattr(msg, "recipient", None)
+    gid = int(getattr(rec, "gid", 0) or 0) if rec is not None else 0
+    rtype = int(getattr(rec, "type", 0) or 0) if rec is not None else 0
+    body_desc = ""
+    if isinstance(msg, nex_messaging.TextMessage):
+        body_desc = repr(getattr(msg, "body", "")[:80])
+    elif isinstance(msg, nex_messaging.BinaryMessage):
+        body_desc = getattr(msg, "body", b"")[:64].hex()
+    emit(f"{now()} MSG   {label} sender={getattr(msg, 'sender', 0)} name={getattr(msg, 'sender_name', '')!r} "
+         f"type={rtype} gid={gid} pid={getattr(rec, 'pid', 0) if rec is not None else 0} "
+         f"class={type(msg).__name__} flags={getattr(msg, 'flags', 0)} body={body_desc} -> {targets}")
+    delivered = []
+    for target_pid in targets:
+        target = CONNECTIONS.get(target_pid)
+        if target is None:
+            if target_pid == getattr(conn, "pid", None):
+                target = conn
+            else:
+                continue
+        try:
+            if target is conn:
+                out = nex_streams.StreamOut(conn.settings)
+                out.anydata(msg)
+                conn.send_request(0x1B, 1, out.get(), f"MSGDELIVER to={target_pid}")
+            else:
+                out = nex_streams.StreamOut(target.settings)
+                out.anydata(msg)
+                target.send_request(0x1B, 1, out.get(), f"MSGDELIVER from={conn.pid} to={target_pid}")
+            delivered.append(target_pid)
+        except Exception as e:
+            emit(f"{now()} MSG   deliver to pid={target_pid} failed: {e}")
+    return delivered
+
+
+def _message_delivery(self, req):
+    """MessageDelivery (0x1B) DeliverMessage (method 1, no response): client->server chat/quick message."""
+    s, method, body = self.settings, req["method"], req["body"]
+    if method != 1:
+        record_unhandled(0x1B, method)
+        return
+    try:
+        st = nex_streams.StreamIn(body, s)
+        msg = st.anydata()
+    except Exception as e:
+        emit(f"{now()} MSG   MessageDelivery parse failed: {e} body={body.hex()[:200]}")
+        return
+    # Noresponse protocol: never send an RMC response here, just fan the message out.
+    _relay_user_message(self, msg, label="deliver")
+
+
+def _messaging(self, req):
+    """Messaging (0x17): P4AU uses DeliverMessage (1) to send room text/quick messages."""
+    s, method, body = self.settings, req["method"], req["body"]
+    st = nex_streams.StreamIn(body, s)
+    out = nex_streams.StreamOut(s)
+    proto = req["protocol"]
+    if method == 1:  # DeliverMessage(anydata message) -> modified_message, sandbox ids, participants
+        msg = st.anydata()
+        _prepare_user_message(self, msg)
+        targets = _message_targets(self, msg)
+        out.anydata(msg)
+        out.list([], out.u32)
+        out.list(targets, out.pid)
+        self.send_result(req, out.get())
+        _relay_user_message(self, msg, label="messaging")
+        return
+    if method == 2:  # GetNumberOfMessages -> number
+        out.u32(0)
+    elif method == 3:  # GetMessageHeaders -> list<UserMessage>
+        out.list([], out.add)
+    elif method == 4:  # RetrieveAllMessagesWithinRange -> list<anydata>
+        out.list([], out.anydata)
+    elif method == 5:  # RetrieveMessages -> list<anydata>
+        out.list([], out.anydata)
+    elif method == 6:  # DeleteMessages
+        pass
+    elif method == 7:  # DeleteAllMessages -> number_deleted
+        out.u32(0)
+    else:
+        record_unhandled(proto, method)
+        self.send_nex(rmc_error_response(proto, method, req["call_id"], 0x80010002))
+        return
+    emit(f"{now()} MSG   messaging method={method} body={len(body)}B")
+    self.send_result(req, out.get())
+
+
 def _matchmaking(self, req):
     s, method, body = self.settings, req["method"], req["body"]
     st = nex_streams.StreamIn(body, s)
@@ -2263,6 +2401,8 @@ PrudpSession._matchmaking_ext = _matchmaking_ext
 PrudpSession._referee = _referee
 PrudpSession._friends = _friends
 PrudpSession._nattraversal = _nattraversal
+PrudpSession._messaging = _messaging
+PrudpSession._message_delivery = _message_delivery
 
 
 NAT_PENDING_ENDPOINTS = []  # (monotonic_time, ip, port) from NNCS probe bursts, consumed by ReportNatProperties

@@ -329,6 +329,24 @@ Las notificaciones usan los tipos estándar de NEX (`NotificationEvent.type = ca
   todos los participantes, incluido el dueño, tras la respuesta `bool true`; sin ella la confirmación de "disolver
   sala" desaparece pero la pantalla queda congelada esperando el evento (`tests/test_p4au_online.py` lo cubre).
 
+### Mensajes rápidos y chat de sala (2026-12-25)
+
+Los mensajes de sala usan NEX **MessageDelivery** (protocolo `0x1B`, método 1 `DeliverMessage`) con un
+`BinaryMessage` como `anydata`, sin respuesta (`noresponse`). El `recipient` es la gathering (`type=2`, `gid` de
+la sala) y el `body` es:
+
+- **Mensajes rápidos** (botón `L` en la sala): código UTF-16LE con terminador, p. ej. `"^t:00\0"` para
+  «¡Vamos a pasarlo bien!»; el cliente traduce el código a su idioma local.
+- **Mensaje libre** (`ZL`): texto UTF-16LE con terminador (máx. 24 caracteres vía `nn::swkbd`).
+
+El cliente envía `sender=0` y `sender_name=""`; el servidor rellena `sender` con el PID de la conexión,
+`sender_name` (nickname de cuenta si existe) y `reception_time`, y reenvía el mismo `BinaryMessage` como petición
+**servidor → cliente** de `MessageDelivery` (`0x1B`, método 1) a **todos** los participantes de la sala,
+**incluido el emisor** (su registro de chat local se actualiza con ese push). El protocolo
+**Messaging** (`0x17`, método 1 `DeliverMessage`) también está implementado con respuesta
+`modified_message + sandbox_ids + participants` y el mismo reenvío. `tests/test_p4au_online.py` cubre ambos
+(`test_room_quick_message_relays_to_all_participants`, `test_messaging_deliver_message_response_and_push`).
+
 ## Limitaciones conocidas
 
 - El contrato de `nn::nsd::Resolve` ya se conoce de primera mano (desensamblado del call site + ejecución:
