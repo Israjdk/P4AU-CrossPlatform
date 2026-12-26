@@ -896,6 +896,10 @@ def print_firewall(cfg):
 
 def check_config(cfg):
     errors = []
+    if not srv._HAVE_NEX:
+        errors.append("dependencias NEX no disponibles (NintendoClients/anynet): "
+                      f"{getattr(srv, '_NEX_IMPORT_ERROR', 'error de importación')}; "
+                      "ejecuta pip install -r tools/requirements-dedicated.txt")
     if not str(cfg.get("public_address", "")).strip():
         errors.append("public_address vacío")
     if not (1 <= int(cfg.get("nex_port", 0)) <= 65535):

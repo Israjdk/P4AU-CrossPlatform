@@ -40,10 +40,20 @@ from pathlib import Path
 
 from p4au_store import Store, StoreError
 
-# NintendoClients (cloned under private/third_party) supplies the NEX RMC/Kerberos struct definitions.
+# NintendoClients (cloned under private/third_party, or installed from requirements-dedicated.txt) supplies the
+# NEX RMC/Kerberos struct definitions.
 _NC = Path(__file__).resolve().parents[1] / "private" / "third_party" / "NintendoClients"
 if _NC.is_dir():
     sys.path.insert(0, str(_NC))
+# Python < 3.14 evaluates class-body annotations eagerly. NintendoClients annotates PRUDP fields with
+# anynet.queue.Queue[bytes], but anynet's Queue class isn't subscriptable (Python 3.14 defers annotations, hiding
+# it). Give it a no-op __class_getitem__ so the server also imports on Ubuntu 24.04's Python 3.12.
+try:
+    import anynet.queue as _anynet_queue
+    if not hasattr(_anynet_queue.Queue, "__class_getitem__"):
+        _anynet_queue.Queue.__class_getitem__ = classmethod(lambda cls, item: cls)
+except Exception:
+    pass
 try:
     from nintendo.nex import authentication, common as nex_common, kerberos, settings as nex_settings, streams as nex_streams
     from nintendo.nex import authentication as nex_auth, ranking2 as nex_ranking2, datastore as nex_datastore, matchmaking as nex_matchmaking, notification as nex_notification
@@ -2685,6 +2695,8 @@ def start_server(tcp_ports=None, log_path=None):
                 threading.Thread(target=udp_server, args=(up, ip, adv), daemon=True).start()
             except Exception as e:
                 emit(f"* UDP {ip}:{up} thread failed: {e}")
+    if not _HAVE_NEX:
+        emit(f"! NintendoClients/deps missing ({_NEX_IMPORT_ERROR}); NEX authentication/RMC will not work")
     emit("* server ready. Point the game here with NX_NET_DNS.")
 
 
