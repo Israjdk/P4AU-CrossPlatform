@@ -33,6 +33,48 @@ APK para Android y zips para Linux y Windows. Los zips incluyen launcher, códig
 privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
 claves, firmware ni datos del juego.**
 
+## Instalación rápida
+
+### Windows (sin instalar dependencias)
+
+El ZIP de Windows es **autocontenido y offline**: no hace falta instalar Python, .NET, CMake, Ninja, Visual Studio
+Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu propia copia legal del juego.
+
+1. Descarga `P4AU-Windows-x64.zip` desde la release y descomprímelo en una carpeta (por ejemplo `C:\P4AU`).
+2. Comprueba que la carpeta `dependencias_windows\` está junto a `P4AU-Launcher.exe`:
+   - `zig-x86_64-windows-0.14.1.zip` → compilador C++ portable (**Zig**)
+   - `cmake-3.31.6-windows-x86_64.zip` y `ninja.exe`
+   - `python-3.12.8-amd64.exe` y `wheels-win\`
+   - `Vulkan-Headers-1.4.357\` y `opus-1.5.2\`
+   - `spirv_harness.exe` y `nximport.exe` precompilados
+3. Ejecuta **`P4AU-Launcher.exe`**.
+4. Ve a la pestaña **Instalar**, elige tu ROM (`.nsp` o `.xci`), `prod.keys` y `title.keys`.
+5. Pulsa **Instalar (preparar + compilar)**:
+   - `setup_windows.ps1` instala Python para el usuario si hace falta (con el instalador incluido), crea el venv
+     con las wheels offline y extrae Zig/CMake/Ninja automáticamente.
+   - `prepare_pc.ps1` importa la ROM, recompila `main`/`sdk` y traduce los shaders.
+   - `build_pc.ps1` compila `private\p4au\build\p4au.exe` con Zig portable.
+6. Cuando termine, pulsa **Jugar** en el launcher. El online privado ya viene configurado
+   (`189.49.111.202:8080` / NNCS `189.49.111.202:10025`).
+
+> En el primer arranque de la instalación, Zig y CMake se extraen dentro de `dependencias_windows\`; no se descarga
+> nada de internet. Si prefieres compilar desde el código fuente sin el ZIP, consulta
+> [Compilar en Windows](#compilar-en-windows).
+
+### Linux
+
+1. Descarga `P4AU-Linux-x64.zip`, descomprímelo y ejecuta `./P4AU-Launcher`.
+2. Si faltan dependencias del sistema, el launcher ofrece instalarlas con `bash tools/setup_linux.sh --system`.
+3. En **Instalar**, selecciona tu ROM, `prod.keys` y `title.keys`; después compila y pulsa **Jugar**.
+
+### Android
+
+1. Instala `P4AU-Android-v1.0.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+2. En el launcher, importa tu `.nsp`/`.xci` y `prod.keys`, o coloca tu dump en
+   `Almacenamiento interno/Persona 4 Arena Ultimax`.
+3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
+   automáticamente y puedes elegir el layout Nintendo o Xbox/PC.
+
 ## Comunidad
 
 ### YouTube
