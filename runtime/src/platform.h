@@ -123,6 +123,10 @@ uint64_t memguard_overlap_ns(uint64_t from, uint64_t to);
 // (frame_stats.cpp; Linux and Android, zeros elsewhere).
 void thread_counters(uint64_t& cpu_ns, long faults[2], long switches[2]);
 void input_script(PadState& p, int player = 0);
+// Native text entry for the HLE nn::swkbd::ShowKeyboard: host dialog on Linux, Android soft keyboard on the phone.
+// Returns true on confirm with `out` as UTF-8, false on cancel. An empty title/hint is allowed.
+bool text_input(const std::string& title, const std::string& hint, const std::string& initial, int max_len,
+                bool password, std::string& out);
 
 // Audio: s16 stereo 48 kHz. `done` is called (on any thread) when a submitted buffer has been played.
 using AudioDone = void (*)(void* ctx);

@@ -13,9 +13,11 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <cstdio>
 
 #include <algorithm>
 #include <atomic>
@@ -533,6 +535,83 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
     });
     *surface = reinterpret_cast<uint64_t>(s);
     return ok ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+}
+
+// ---- native text prompt (nn::swkbd::ShowKeyboard HLE) ---------------------------------------------------------
+// The game's P-card/name fields use the Switch software keyboard applet. Show the desktop's text entry dialog
+// (zenity/kdialog/yad, terminal fallback) and return the typed text as UTF-8; false means the player cancelled.
+namespace {
+std::string shell_quote(const std::string& s) {
+    std::string q = "'";
+    for (char c : s) {
+        if (c == '\'') q += "'\\''";
+        else q += c;
+    }
+    q += "'";
+    return q;
+}
+
+enum class PromptResult { Ok, Cancel, Missing };
+
+PromptResult prompt_command(const std::string& cmd, std::string& out) {
+    FILE* f = popen(cmd.c_str(), "r");
+    if (!f) return PromptResult::Missing;
+    out.clear();
+    char buf[4096];
+    while (std::fgets(buf, sizeof buf, f)) out += buf;
+    int st = pclose(f);
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    if (code == 127) return PromptResult::Missing;  // helper binary not installed
+    if (code != 0) return PromptResult::Cancel;
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return PromptResult::Ok;
+}
+}  // namespace
+
+bool text_input(const std::string& title, const std::string& hint, const std::string& initial, int max_len,
+                bool password, std::string& out) {
+    (void)max_len;
+    if (const char* e = std::getenv("NX_SWKBD_TEXT")) {
+        out = e;
+        return true;
+    }
+    if (const char* e = std::getenv("NX_SWKBD_CANCEL"); e && *e == '1') return false;
+    const std::string t = title.empty() ? "P4AU" : title;
+    const std::string p = hint.empty() ? t : hint;
+    std::vector<std::string> cmds;
+    if (password) {
+        cmds.push_back("zenity --password --title=" + shell_quote(t) + " --text=" + shell_quote(p) + " 2>/dev/null");
+        cmds.push_back("kdialog --title " + shell_quote(t) + " --password " + shell_quote(p) + " 2>/dev/null");
+        cmds.push_back("yad --entry --hide-text --title=" + shell_quote(t) + " --text=" + shell_quote(p) +
+                       " --width=520 2>/dev/null");
+    } else {
+        cmds.push_back("zenity --entry --title=" + shell_quote(t) + " --text=" + shell_quote(p) +
+                       " --entry-text=" + shell_quote(initial) + " --width=520 2>/dev/null");
+        cmds.push_back("kdialog --title " + shell_quote(t) + " --inputbox " + shell_quote(p) + " " +
+                       shell_quote(initial) + " 2>/dev/null");
+        cmds.push_back("yad --entry --title=" + shell_quote(t) + " --text=" + shell_quote(p) +
+                       " --entry-text=" + shell_quote(initial) + " --width=520 2>/dev/null");
+    }
+    for (const std::string& cmd : cmds) {
+        std::string result;
+        PromptResult r = prompt_command(cmd, result);
+        if (r == PromptResult::Ok) {
+            out = result;
+            return true;
+        }
+        if (r == PromptResult::Cancel) return false;
+    }
+    if (!isatty(STDIN_FILENO)) return false;
+    std::fprintf(stderr, "\n[%s]\n%s", t.c_str(), p.c_str());
+    if (!initial.empty()) std::fprintf(stderr, " (%s)", initial.c_str());
+    std::fprintf(stderr, "\n> ");
+    std::fflush(stderr);
+    char buf[4096];
+    if (!std::fgets(buf, sizeof buf, stdin)) return false;
+    std::string line(buf);
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+    out = line;
+    return true;
 }
 
 }  // namespace nx::plat

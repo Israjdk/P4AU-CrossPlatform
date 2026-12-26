@@ -298,6 +298,152 @@ class RmcTests(unittest.TestCase):
         finally:
             srv.NAT_PENDING_ENDPOINTS[:] = old
 
+    def _notification(self, raw):
+        from nintendo.nex import notification, streams
+        self.assertEqual(raw[4] & 0x80, 0x80)
+        self.assertEqual(raw[4] & 0x7F, 0x0E)
+        _, rmc_method = struct.unpack_from("<II", raw, 5)
+        self.assertEqual(rmc_method, 1)
+        st = streams.StreamIn(raw[13:], self.session.settings)
+        return st.extract(notification.NotificationEvent)
+
+    def test_end_participation_migrates_owner_and_notifies_remaining(self):
+        from nintendo.nex import streams
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        old_conns = dict(srv.CONNECTIONS)
+        gid = 510
+        other_pid = 987654
+        other = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23456))
+        other.pid = other_pid
+        sent_other = []
+        other.send_nex = lambda data: sent_other.append(data)
+        sess = type("Sess", (), {"owner": self.pid, "host": self.pid, "num_participants": 2})()
+        try:
+            srv.MATCH_SESSIONS[gid] = sess
+            srv.MATCH_PARTICIPANTS[gid] = [self.pid, other_pid]
+            srv.CONNECTIONS[other_pid] = other
+            srv.CONNECTIONS[self.pid] = self.session
+            out = streams.StreamOut(self.session.settings)
+            out.u32(gid)
+            out.string("bye")
+            self.session.dispatch_nex({"request": True, "protocol": 0x32, "call_id": 70, "method": 1,
+                                       "body": out.get()})
+            ok, call_id, method, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(call_id, 70)
+            self.assertEqual(body, b"\x01")
+            self.assertEqual(sess.owner, other_pid)
+            self.assertEqual(sess.host, other_pid)
+            self.assertEqual(sess.num_participants, 1)
+            self.assertEqual(srv.MATCH_PARTICIPANTS[gid], [other_pid])
+            self.assertEqual(len(sent_other), 1)
+            ev = self._notification(sent_other.pop(0))
+            self.assertEqual(ev.type, 3002)
+            self.assertEqual(ev.pid, self.pid)
+            self.assertEqual(ev.param1, gid)
+            self.assertEqual(ev.param2, self.pid)
+            self.assertEqual(ev.param3, 1)
+            # The remaining (now owner) player leaves too: the room is dissolved and it gets 109000.
+            out = streams.StreamOut(self.session.settings)
+            out.u32(gid)
+            out.string("")
+            other.dispatch_nex({"request": True, "protocol": 0x32, "call_id": 71, "method": 1,
+                                "body": out.get()})
+            ok, _, _, body = _rmc_response_ok(sent_other.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(body, b"\x01")
+            self.assertNotIn(gid, srv.MATCH_SESSIONS)
+            self.assertNotIn(gid, srv.MATCH_PARTICIPANTS)
+            ev = self._notification(sent_other.pop(0))
+            self.assertEqual(ev.type, 109000)
+            self.assertEqual(ev.pid, other_pid)
+            self.assertEqual(ev.param1, gid)
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
+    def test_cancel_participation_notifies_remaining(self):
+        from nintendo.nex import streams
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        old_conns = dict(srv.CONNECTIONS)
+        gid = 511
+        other_pid = 987655
+        other = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23457))
+        other.pid = other_pid
+        sent_other = []
+        other.send_nex = lambda data: sent_other.append(data)
+        sess = type("Sess", (), {"owner": other_pid, "host": other_pid, "num_participants": 2})()
+        try:
+            srv.MATCH_SESSIONS[gid] = sess
+            srv.MATCH_PARTICIPANTS[gid] = [other_pid, self.pid]
+            srv.CONNECTIONS[other_pid] = other
+            srv.CONNECTIONS[self.pid] = self.session
+            out = streams.StreamOut(self.session.settings)
+            out.u32(gid)
+            out.string("cancel")
+            self.session.dispatch_nex({"request": True, "protocol": 0x15, "call_id": 72, "method": 12,
+                                       "body": out.get()})
+            ok, call_id, method, _ = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(call_id, 72)
+            self.assertEqual(sess.num_participants, 1)
+            self.assertEqual(srv.MATCH_PARTICIPANTS[gid], [other_pid])
+            ev = self._notification(sent_other.pop(0))
+            self.assertEqual(ev.type, 3002)
+            self.assertEqual(ev.pid, self.pid)
+            self.assertEqual(ev.param1, gid)
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
+    def test_disconnect_notifies_every_remaining_participant(self):
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        old_conns = dict(srv.CONNECTIONS)
+        gid = 512
+        p2, p3 = 987656, 987657
+        s2 = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23458))
+        s3 = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23459))
+        s2.pid, s3.pid = p2, p3
+        sent2, sent3 = [], []
+        s2.send_nex = lambda data: sent2.append(data)
+        s3.send_nex = lambda data: sent3.append(data)
+        sess = type("Sess", (), {"owner": self.pid, "host": self.pid, "num_participants": 3})()
+        try:
+            srv.MATCH_SESSIONS[gid] = sess
+            srv.MATCH_PARTICIPANTS[gid] = [self.pid, p2, p3]
+            srv.CONNECTIONS[self.pid] = self.session
+            srv.CONNECTIONS[p2] = s2
+            srv.CONNECTIONS[p3] = s3
+            self.session.cleanup()
+            self.assertEqual(sess.owner, p2)
+            self.assertEqual(sess.host, p2)
+            self.assertEqual(sess.num_participants, 2)
+            for sent in (sent2, sent3):
+                self.assertEqual(len(sent), 1)
+                ev = self._notification(sent.pop(0))
+                self.assertEqual(ev.type, 3002)
+                self.assertEqual(ev.pid, self.pid)
+                self.assertEqual(ev.param1, gid)
+                self.assertEqual(ev.param3, 2)
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
     def test_unregister_gathering_notifies_owner(self):
         from nintendo.nex import notification, streams
         old_sessions = dict(srv.MATCH_SESSIONS)

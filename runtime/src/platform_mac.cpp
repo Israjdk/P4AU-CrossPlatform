@@ -456,6 +456,14 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
     return r;
 }
 
+bool text_input(const std::string&, const std::string&, const std::string&, int, bool, std::string& out) {
+    if (const char* e = std::getenv("NX_SWKBD_TEXT")) {
+        out = e;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace nx::plat
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------

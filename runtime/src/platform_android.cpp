@@ -666,6 +666,113 @@ void request_immersive() {
 
 }  // namespace
 
+namespace nx::plat {
+// ---- native text prompt (nn::swkbd::ShowKeyboard HLE): Android EditText + soft keyboard ------------------------
+bool text_input(const std::string& title, const std::string& hint, const std::string& initial, int max_len,
+                bool password, std::string& out) {
+    if (const char* e = std::getenv("NX_SWKBD_TEXT")) {
+        out = e;
+        return true;
+    }
+    if (const char* e = std::getenv("NX_SWKBD_CANCEL"); e && *e == '1') return false;
+    if (!g_activity || !g_activity->vm || !g_activity->clazz) return false;
+    JavaVM* vm = g_activity->vm;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    jint st = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return false;
+        attached = true;
+    } else if (st != JNI_OK || !env) {
+        return false;
+    }
+    static std::atomic<long> next_id{1};
+    const long id = next_id.fetch_add(1);
+    bool ok = false;
+    std::string result;
+    // FindClass on a native-attached thread uses the bootstrap loader, so resolve the app class through the
+    // Activity's own class loader (the APK classes live in the app loader).
+    jclass cls = nullptr;
+    jclass act_cls = env->GetObjectClass(g_activity->clazz);
+    if (act_cls) {
+        jmethodID get_cl = env->GetMethodID(act_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+        jobject loader = get_cl ? env->CallObjectMethod(g_activity->clazz, get_cl) : nullptr;
+        if (loader && !env->ExceptionCheck()) {
+            jclass loader_cls = env->GetObjectClass(loader);
+            jmethodID load_cls = loader_cls
+                    ? env->GetMethodID(loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : nullptr;
+            if (load_cls) {
+                jstring name = env->NewStringUTF("io.github.p4aurecomp.TextInput");
+                cls = static_cast<jclass>(env->CallObjectMethod(loader, load_cls, name));
+                env->DeleteLocalRef(name);
+            }
+            if (loader_cls) env->DeleteLocalRef(loader_cls);
+            env->DeleteLocalRef(loader);
+        }
+        env->DeleteLocalRef(act_cls);
+    }
+    jmethodID show = nullptr, is_done = nullptr, res_ok = nullptr, res_text = nullptr;
+    if (cls) {
+        show = env->GetStaticMethodID(cls, "show",
+                "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IZ)V");
+        is_done = env->GetStaticMethodID(cls, "isDone", "(J)Z");
+        res_ok = env->GetStaticMethodID(cls, "resultOk", "()Z");
+        res_text = env->GetStaticMethodID(cls, "resultText", "()Ljava/lang/String;");
+    }
+    if (!cls || !show || !is_done || !res_ok || !res_text || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        if (attached) vm->DetachCurrentThread();
+        return false;
+    }
+    jstring jt = env->NewStringUTF(title.c_str());
+    jstring jh = env->NewStringUTF(hint.c_str());
+    jstring ji = env->NewStringUTF(initial.c_str());
+    env->CallStaticVoidMethod(cls, show, g_activity->clazz, static_cast<jlong>(id), jt, jh, ji,
+                              static_cast<jint>(max_len), static_cast<jboolean>(password));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(jt);
+    env->DeleteLocalRef(jh);
+    env->DeleteLocalRef(ji);
+    bool done = false;
+    for (int guard = 0; guard < 60 * 120; guard++) {  // up to ~2 min waiting for the dialog
+        sleep_ns(16'000'000);
+        done = env->CallStaticBooleanMethod(cls, is_done, static_cast<jlong>(id));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            done = false;
+            break;
+        }
+        if (done) break;
+    }
+    if (done) {
+        ok = env->CallStaticBooleanMethod(cls, res_ok);
+        if (env->ExceptionCheck()) { env->ExceptionClear(); ok = false; }
+        if (ok) {
+            auto js = static_cast<jstring>(env->CallStaticObjectMethod(cls, res_text));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                ok = false;
+            } else if (js) {
+                const char* ch = env->GetStringUTFChars(js, nullptr);
+                if (ch) {
+                    result = ch;
+                    env->ReleaseStringUTFChars(js, ch);
+                }
+                env->DeleteLocalRef(js);
+            }
+        }
+    }
+    env->DeleteLocalRef(cls);
+    if (attached) vm->DetachCurrentThread();
+    if (ok) {
+        out = result;
+        request_immersive();
+    }
+    return ok;
+}
+}  // namespace nx::plat
+
 // Frames presented so far, for the launcher's FPS counter (GameActivity.nativeFrames, in the game's own process).
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_belmantegu_wonderrecomp_GameActivity_nativeFrames(JNIEnv*, jclass) {
     return jlong(nx::g_frame.load());

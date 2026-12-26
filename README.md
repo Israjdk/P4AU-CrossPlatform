@@ -103,6 +103,8 @@ cuenta añade `NX_NEX_TOKEN`. Después sustituye su proceso por el del juego (`e
   rendimiento con `NX_SCENE_SCALE` y exportación de `NX_NEX_PID`/`NX_NEX_TOKEN`. El launcher viene preconfigurado
   por defecto con el servidor público `189.49.111.202:8080` (NNCS `189.49.111.202:10025`); la configuración se
   puede cambiar en **Online**, con diálogo desplazable para pantallas apaisadas y teclado.
+- Los campos de texto del juego (tarjeta-P: apodo, título y comentario) abren el teclado nativo: diálogo del
+  escritorio en PC y el teclado del sistema en Android.
 - Compilación (requiere SDK/NDK, JDK y Vulkan headers en `private/third_party`):
 
 ```bash
@@ -159,7 +161,8 @@ Panel/admin ──TCP 8081 local──► p4au_dedicated_server.py + dedicated_u
 
 1. **Control (TCP `8080`):** el juego inicia sesión y crea o busca una sala. El servidor gestiona auth, salas,
    matchmaking, ranking/referee y DataStore. Las notificaciones `3001`/`3002`/`109000` mantienen la UI de la sala
-   sincronizada al entrar, salir o disolver.
+   sincronizada al entrar, salir o disolver. Si un jugador deja la sala (o se desconecta), el host/owner migra al
+   restante y se avisa `3002` a todos los que siguen; si era el último, la sala se elimina y se envía `109000`.
 2. **NAT check (NNCS UDP `10025/10125`; probes `33334/33335`):** cada cliente descubre su endpoint UDP público. El
    servidor asigna un RVCID único por conexión y reenvía los `InitiateProbe` de NAT traversal entre jugadores.
 3. **Combate (UDP P2P directo):** cuando los probes tienen éxito, los paquetes de juego van directos entre los dos

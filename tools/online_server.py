@@ -179,6 +179,85 @@ NEXT_RMC_CALL = 1  # server-initiated RMC call ids (notifications)
 AUTH_SESSIONS = []   # [(session_key, client_pid, settings)] from ValidateAndRequestTicketWithParam
 CONNECTIONS = {}     # client_pid -> PrudpSession (secure server connection), for notifications
 
+
+def _remove_room_participant(gid, pid):
+    """Remove pid from a gathering without leaving stale owner/host pointers.
+
+    Returns the state the caller needs to notify the other clients (outside LOCK). A room whose last
+    participant leaves is deleted; if the owner/host leaves while others remain, ownership migrates to a
+    remaining participant so that client can still dissolve/leave the room.
+    """
+    with LOCK:
+        sess = MATCH_SESSIONS.get(gid)
+        parts = MATCH_PARTICIPANTS.get(gid)
+        old_parts = list(parts or [])
+        if parts is not None and pid in parts:
+            parts.remove(pid)
+        owner = int(getattr(sess, "owner", 0) or 0) if sess is not None else 0
+        host = int(getattr(sess, "host", 0) or 0) if sess is not None else 0
+        host_changed = False
+        remaining = list(parts or [])
+        dissolved = not remaining
+        if sess is not None:
+            if remaining:
+                sess.num_participants = len(remaining)
+                if host == pid or owner == pid:
+                    new_owner = remaining[0]
+                    sess.host = new_owner
+                    sess.owner = new_owner
+                    owner = host = new_owner
+                    host_changed = True
+            else:
+                MATCH_SESSIONS.pop(gid, None)
+                MATCH_PARTICIPANTS.pop(gid, None)
+        elif parts is not None and not parts:
+            MATCH_PARTICIPANTS.pop(gid, None)
+        return {
+            "gid": gid,
+            "pid": pid,
+            "old_parts": old_parts,
+            "remaining": remaining,
+            "dissolved": dissolved,
+            "owner": owner or host or pid,
+            "host_changed": host_changed,
+        }
+
+
+def _notify_room_leave(session, info, message="", include_leaver_for_dissolve=True):
+    """Send the NEX notifications a leave/room dissolution needs (3002 / 109000)."""
+    pid = info["pid"]
+    gid = info["gid"]
+    remaining = info["remaining"]
+    if info["dissolved"]:
+        targets = list(info["old_parts"])
+        if not targets:
+            return
+        if pid not in targets:
+            targets.append(pid)
+        for target in targets:
+            if target == pid and not include_leaver_for_dissolve:
+                continue
+            conn = CONNECTIONS.get(target)
+            if conn is None and target == pid:
+                conn = session
+            if conn is None:
+                continue
+            try:
+                conn.send_notification(109000, info["owner"], gid, 0, "", 0)
+            except Exception as e:
+                emit(f"{now()} MM    unregister notification gid={gid} to pid={target} failed: {e}")
+        return
+    for target in remaining:
+        conn = CONNECTIONS.get(target)
+        if conn is None and target == pid:
+            conn = session
+        if conn is None:
+            continue
+        try:
+            conn.send_notification(3002, pid, gid, pid, message or "", len(remaining))
+        except Exception as e:
+            emit(f"{now()} MM    leave notification gid={gid} to pid={target} failed: {e}")
+
 DATASTORE = {}       # data_id -> bytes (uploaded object body)
 DATASTORE_META = {}  # data_id -> dict (name, size, owner, persistence, ...)
 NEXT_DATA_ID = 1
@@ -685,41 +764,26 @@ class PrudpSession:
             if CONNECTIONS.get(pid) is self:
                 del CONNECTIONS[pid]
             # A disconnected player must not leave stale rooms behind: owner/host migrates to a remaining
-            # participant, or the room is removed when empty.
+            # participant, or the room is removed when empty. Every remaining player is notified (not only the
+            # new owner), otherwise the others can be left stuck on the room screen.
+            room_infos = []
             for gid in list(MATCH_PARTICIPANTS.keys()):
-                parts = MATCH_PARTICIPANTS.get(gid)
-                if not parts or pid not in parts:
+                if pid not in (MATCH_PARTICIPANTS.get(gid) or []):
                     continue
-                parts.remove(pid)
-                sess = MATCH_SESSIONS.get(gid)
-                if sess is not None:
-                    try:
-                        sess.num_participants = len(parts)
-                        if getattr(sess, "host", None) == pid or getattr(sess, "owner", None) == pid:
-                            new_owner = parts[0] if parts else 0
-                            sess.host = new_owner
-                            sess.owner = new_owner
-                            if new_owner:
-                                notifications.append((new_owner, gid, "El host ha salido; la sala sigue abierta"))
-                    except Exception:
-                        pass
-                if not parts:
-                    MATCH_PARTICIPANTS.pop(gid, None)
-                    MATCH_SESSIONS.pop(gid, None)
+                info = _remove_room_participant(gid, pid)
+                room_infos.append(info)
+                if info["dissolved"]:
                     emit(f"{now()} MM    room gid={gid} closed (no participants left)")
                 else:
-                    emit(f"{now()} MM    pid={pid} removed from room gid={gid}; remaining={parts}")
+                    emit(f"{now()} MM    pid={pid} removed from room gid={gid}; remaining={info['remaining']}")
             try:
                 ensure_store().audit("system", "disconnect", str(pid), "session closed")
             except Exception:
                 pass
-        for target_pid, gid, text in notifications:
-            conn = CONNECTIONS.get(target_pid)
-            if conn:
-                try:
-                    conn.send_notification(3002, pid, gid, pid, text, len(MATCH_PARTICIPANTS.get(gid, [])))
-                except Exception:
-                    pass
+        for info in room_infos:
+            if not info["dissolved"]:
+                host_msg = "El host ha salido; la sala sigue abierta" if info["host_changed"] else ""
+                _notify_room_leave(self, info, host_msg, include_leaver_for_dissolve=False)
         emit(f"{now()} NEX   session closed pid={pid}")
 
     def dispatch_nex(self, req):
@@ -1661,17 +1725,8 @@ def _matchmaking(self, req):
         gid = st.u32()
         msg = st.string()
         pid = self.pid
-        with LOCK:
-            parts = MATCH_PARTICIPANTS.get(gid, [])
-            if pid in parts:
-                parts.remove(pid)
-            sess = MATCH_SESSIONS.get(gid)
-            if sess is not None:
-                sess.num_participants = len(parts)
-                if not parts:
-                    MATCH_SESSIONS.pop(gid, None)
-                    MATCH_PARTICIPANTS.pop(gid, None)
-        emit(f"{now()} MM    cancel_participation gid={gid} pid={pid} msg={msg!r}")
+        info = _remove_room_participant(gid, pid)
+        emit(f"{now()} MM    cancel_participation gid={gid} pid={pid} msg={msg!r} remaining={info['remaining']}")
     elif method in (17, 18, 19, 20, 21, 22, 23, 24, 25, 26):  # FindBy* queries
         # Best-effort: consume the request and return matching rooms or an empty list.
         if method in (20, 21):
@@ -1702,6 +1757,8 @@ def _matchmaking(self, req):
         self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80010002))
         return
     self.send_result(req, out.get())
+    if method == 12:
+        _notify_room_leave(self, info, msg)
 
 
 def _matchmaking_ext(self, req):
@@ -1713,21 +1770,12 @@ def _matchmaking_ext(self, req):
         gid = st.u32()
         msg = st.string()
         pid = self.pid
-        with LOCK:
-            parts = MATCH_PARTICIPANTS.get(gid, [])
-            if pid in parts:
-                parts.remove(pid)
-            sess = MATCH_SESSIONS.get(gid)
-            if sess:
-                sess.num_participants = len(parts)
-            remaining = list(parts)
-        emit(f"{now()} MMEXT end_participation gid={gid} pid={pid} msg={msg!r} remaining={remaining}")
+        info = _remove_room_participant(gid, pid)
+        emit(f"{now()} MMEXT end_participation gid={gid} pid={pid} msg={msg!r} "
+             f"remaining={info['remaining']} dissolved={info['dissolved']} owner={info['owner']}")
         out.bool(True)
         self.send_result(req, out.get())
-        for other in remaining:
-            conn = CONNECTIONS.get(other)
-            if conn:
-                conn.send_notification(3002, pid, gid, pid, msg or "", len(remaining))
+        _notify_room_leave(self, info, msg)
         return
     elif method == 2:  # EndParticipation? no: protocol 0x32 method 2 is GetParticipants in this variant
         gid = st.u32()
