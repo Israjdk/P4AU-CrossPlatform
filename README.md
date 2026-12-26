@@ -1,9 +1,10 @@
-# Persona 4 Arena Ultimax — port nativo para Linux/PC y Android
+# Persona 4 Arena Ultimax — port nativo multiplataforma (Linux, Windows y Android)
 
 Port fan no oficial que ejecuta **tu propia copia** de Persona 4 Arena Ultimax (Nintendo Switch) de forma nativa en
-**Linux/PC** y **Android**. **No es un emulador**: el código AArch64 del juego se recompila estáticamente a C++ (en
-PC) o se ejecuta nativamente con NCE (en Android), y el runtime compartido **SwitchGamesRecomp** reimplementa los
-servicios de Switch, audio, entrada, películas y **NVN sobre Vulkan**.
+**Linux**, **Windows** y **Android**, con el mismo runtime, launcher y online privado en las tres plataformas.
+**No es un emulador**: el código AArch64 del juego se recompila estáticamente a C++ en Linux/Windows o se ejecuta
+nativamente con NCE en Android, y el runtime compartido **SwitchGamesRecomp** reimplementa los servicios de Switch,
+audio, entrada, películas y **NVN sobre Vulkan**.
 
 > [!IMPORTANT]
 > **No se incluyen archivos del juego.** Este repositorio no contiene código, recursos, shaders, claves ni firmware
@@ -14,15 +15,31 @@ servicios de Switch, audio, entrada, películas y **NVN sobre Vulkan**.
 Persona 4 Arena Ultimax es © ATLUS / © SEGA, desarrollado por Arc System Works. Proyecto fan no oficial, sin
 afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
 
+## Plataformas y descargas
+
+| Plataforma | Launcher | Ejecución del juego | Paquete |
+| --- | --- | --- | --- |
+| **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
+| **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.0.apk` |
+
+Todos los paquetes están en **[Releases v1.0](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.0)**:
+APK para Android y zips para Linux y Windows. Los zips incluyen launcher, código fuente, scripts y dependencias
+privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
+claves, firmware ni datos del juego.**
+
 ## Estado
 
-- **Linux/PC:** 60 fps, launcher gráfico en Python (sin compilar), instalación guiada desde ROM + `prod.keys`,
-  recompilación desde la interfaz y el online propio del juego (menú RED / `nn::nex`) contra un servidor privado.
+- **Linux:** 60 fps, launcher gráfico en Python (sin compilar), instalación guiada desde ROM + `prod.keys`,
+  recompilación desde la interfaz, teclado, **mandos SDL3 (hasta 2)** y el online privado del juego (menú RED /
+  `nn::nex`) contra el servidor comunitario.
 - **Windows:** launcher nativo en C# WinForms (.NET 10, un solo `.exe` autocontenido) con las mismas secciones
   (Jugar, Online, Cuenta, Instalar, Compilar) y scripts PowerShell para preparar herramientas y compilar el juego
-  (`setup_windows.ps1`, `prepare_pc.ps1`, `build_pc.ps1`). El launcher se ha probado bajo Wine/GE-Proton 11-16.
-- **Android:** el mismo online privado funciona desde el teléfono, con cuentas del servidor, PID genérico, modo
-  rendimiento (`NX_SCENE_SCALE`, 50 % por defecto), resoluciones 480p–1080p y controles táctiles ligeros.
+  (`setup_windows.ps1`, `prepare_pc.ps1`, `build_pc.ps1`). Soporta teclado y **XInput (hasta 2 mandos)**. El
+  launcher se ha probado bajo Wine/GE-Proton 11-16.
+- **Android:** launcher nativo con importación desde `.nsp`/`.xci` + `prod.keys`, cuentas del servidor, usuarios
+  locales, PID genérico, modo rendimiento (`NX_SCENE_SCALE`, 50 % por defecto), resoluciones 480p–1080p, controles
+  táctiles ligeros con editor y **mandos Bluetooth/USB (hasta 2, layout Nintendo o Xbox/PC)**.
 - **Online / servidor:** NEX + NNCS/NAT traversal + combate P2P + panel web y SQLite funcionando. Incluye salas,
   combate clasificatorio (emparejamiento, PSR/grado/EXP y ranking), clasificación, mensajes rápidos/chat de sala y
   cuentas. El despliegue WAN está preparado para VPS Linux. Pendiente: TLS real en el canal de control del juego y
@@ -62,22 +79,22 @@ emparejamiento y combate clasificatorio, y clasificación con PSR/grado guardado
 
 ## Cómo funciona todo
 
-### 1. Recompilación y runtime (PC)
+### 1. Recompilación y runtime (Linux, Windows y Android)
 
-1. `games/p4au/tools/prepare_pc.sh` importa tu `.nsp`/`.xci` con tus claves en `private/p4au/`, extrae los shaders
-   BNSH del juego, recompila los módulos `main` y `sdk` de AArch64 a C++ (`recomp/`) y traduce los shaders Maxwell a
-   SPIR-V con el traductor de Ryujinx.
-2. `games/p4au/tools/build_pc.sh` compila ese C++ generado junto con el runtime (`runtime/`) y el código propio de
-   P4AU (`games/p4au/`) en `private/p4au/build/p4au`.
+1. `games/p4au/tools/prepare_pc.sh` (y `prepare_pc.ps1` en Windows) importa tu `.nsp`/`.xci` con tus claves en
+   `private/p4au/`, extrae los shaders BNSH del juego, recompila los módulos `main` y `sdk` de AArch64 a C++ (`recomp/`)
+   y traduce los shaders Maxwell a SPIR-V con el traductor de Ryujinx.
+2. `games/p4au/tools/build_pc.sh` / `build_pc.ps1` compila ese C++ generado junto con el runtime (`runtime/`) y el
+   código propio de P4AU (`games/p4au/`) en `private/p4au/build/p4au` (Linux) o `p4au.exe` (Windows).
 3. El runtime reimplementa los servicios de Switch (`svc_*`, `hle_*`), entrada, audio (incluido `hwopus` con
    libopus), películas (decodificación software H.264/AAC con FFmpeg) y la API gráfica NVN sobre Vulkan
    (`runtime/src/nvn/`).
 4. En Android se usa la misma base con el runtime nativo (`NX_NCE`): el APK no lleva código del juego, sino el
-   exefs del dump del jugador y los shaders traducidos en `private/p4au/`.
+   exefs del dump del jugador y los shaders traducidos en el propio teléfono.
 
-### 2. Launcher PC
+### 2. Launcher PC (Linux y Windows)
 
-El launcher es `games/p4au/launcher/launcher.py` (Python, no se compila). Por defecto apunta al servidor público
+El launcher de Linux es `games/p4au/launcher/launcher.py` (Python, no se compila). Por defecto apunta al servidor público
 `189.49.111.202:8080` con NNCS `189.49.111.202:10025` en ambos campos (configurable en **Online**). Abre un dashboard
 web local (`dashboard.html` + `webui.py` en `127.0.0.1`, dentro de una ventana Yad WebKit o el navegador) con:
 
@@ -161,7 +178,7 @@ libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`
 
 ### 4. Android
 
-- El launcher Android está en `games/p4au/java/io/github/p4aurecomp/` (`Launcher`, `ImportActivity`,
+- Launcher Android en `games/p4au/java/io/github/p4aurecomp/` (`Launcher`, `ImportActivity`,
   `ControlsEditor`, `Importer`, `LogProvider`) con manifiesto en `games/p4au/AndroidManifest.xml` e iconos en
   `games/p4au/icon/`.
 - Incluye inicio/registro/cierre de sesión, opción **Recordar usuario y contraseña** (guardado local + auto-login),
@@ -174,14 +191,11 @@ libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`
   el runtime). Al eliminar un perfil se borra también su partida guardada.
 - Los campos de texto del juego (tarjeta-P: apodo, título y comentario) abren el teclado nativo: diálogo del
   escritorio en PC y el teclado del sistema en Android.
-- Compilación (requiere SDK/NDK, JDK y Vulkan headers en `private/third_party`):
-
-```bash
-# traductor de shaders para importar la ROM en el teléfono (genera private/build/spirv_harness_android/)
-bash android/build_harness_android.sh
-bash android/build_apk.sh --nce --install       # APK en private/p4au/apk_nce/p4au.apk
-bash android/build_apk.sh --abis arm64-v8a      # build con código recompilado (no NCE)
-```
+- **Mandos y controles Android:** soporta mandos Bluetooth/USB estándar (sticks, cruceta, botones, gatillos y
+  Start/Select), hasta **2 mandos** (P1/P2). Al usar un mando se ocultan los controles táctiles; el launcher permite
+  elegir el layout de botones **Nintendo** o **Xbox/PC**. También funciona con teclado físico.
+- El APK se compila en Linux con el Android SDK/NDK, JDK y Vulkan headers en `private/third_party` (ver
+  [Compilar en Android](#compilar-en-android)).
 
 El APK incluye `libspirvharness.so` para traducir los shaders al importar el `.nsp`/`.xci` en el propio teléfono;
 sin ese archivo, `ImportActivity` falla en el paso de traducción.
@@ -194,7 +208,7 @@ CMakeLists.txt            build de P4AU (PC Linux / Windows / Android)
 docs/
   online-privado.md       protocolo del menú RED: NEX/PRUDPLite/RMC, NAT, cuentas, límites
   servidor-dedicado.md    despliegue, panel, API, SQLite, firewall, WAN/VPS y Docker/systemd
-  media/                  capturas del launcher PC
+  media/                  capturas de los launchers y del juego
 games/p4au/               código propio de P4AU (game.cpp), launcher PC/Windows/Android, import Android, iconos y tools
 runtime/                  runtime compartido SwitchGamesRecomp (servicios HLE, NVN→Vulkan, audio, red, etc.)
 recomp/                   recompilador AArch64→C++
@@ -338,7 +352,9 @@ Cloudflare Access. Para una comunidad pública conviene activar `require_account
 - **Cobertura RMC:** los métodos no implementados se cuentan en el panel y `/api/metrics` (`rmc_unhandled`).
 - **Pruebas WAN reales:** falta validar entre dos redes distintas con IPs públicas.
 
-## Compilar en Linux/PC
+## Compilación por plataforma
+
+### Compilar en Linux
 
 Dependencias del sistema (probado en Linux x86-64 con Vulkan 1.3): `clang`, `cmake` ≥ 3.25, `ninja`, `pkg-config`,
 `patch`, `git`, `curl`, `tar`, `xz`, Python 3 con `venv`, **SDL3**, loader Vulkan y **FFmpeg dev** (`libavcodec`,
@@ -364,11 +380,50 @@ Opciones de build: `-DNX_TESTS=ON` añade tests C++ unitarios (`ctest`), `NX_OPT
 experimentales; `-ffp-contract=off` se mantiene para conservar el redondeo del juego. `prepare_pc.sh --skip-import`
 reutiliza un `private/p4au` ya importado.
 
+### Compilar en Windows
+
+Requisitos: Windows x86-64 con Visual Studio 2022 Build Tools (**Desktop development with C++**, MSVC x64 + Windows
+SDK), CMake, Ninja, `clang-cl` (componente C++ Clang tools o Android NDK), Python 3.11+ y driver Vulkan.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\setup_windows.ps1
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_pc.ps1
+# resultado: private\p4au\build\p4au.exe
+```
+
+El launcher nativo se regenera con `build_launcher_windows.ps1` (Windows) o `build_launcher_windows.sh` (Linux).
+
+### Compilar en Android
+
+Requisitos en Linux: Android SDK (platform 35, build-tools 35.0.0, NDK 28.2.13676358), JDK 11+, CMake, Ninja,
+Python 3 y Vulkan-Headers 1.4.357 en `private/third_party`.
+
+```bash
+# traductor de shaders para importar la ROM en el teléfono (genera private/build/spirv_harness_android/)
+bash android/build_harness_android.sh
+bash android/build_apk.sh --nce --install       # APK NCE arm64-v8a (recomendada) en private/p4au/apk_nce/p4au.apk
+bash android/build_apk.sh --abis arm64-v8a      # build con código recompilado (no NCE) en private/p4au/apk/p4au.apk
+```
+
+La APK NCE no contiene código del juego: al ejecutarla, el launcher importa tu `.nsp`/`.xci` + `prod.keys` y traduce
+los shaders en el teléfono, cargando el `exefs` del dump del jugador con el runtime nativo.
+
+## Controles y mandos
+
+- **Linux:** teclado y mandos estándar vía SDL3 (hasta 2); el jugador 1 usa teclado/mando 1 y el jugador 2 el mando 2.
+- **Windows:** teclado y **XInput** (hasta 2 mandos, P1 y P2).
+- **Android:** controles táctiles en pantalla + **mandos Bluetooth/USB** (hasta 2, P1/P2) con layout Nintendo o
+  Xbox/PC; los controles táctiles se ocultan al usar un mando. También admite teclado físico.
+
 ## Tests
 
 ```bash
-# Store SQLite y handlers RMC (Ranking2, MatchmakeReferee, notificación 109000)
-private/venv/bin/python -m unittest tests/test_p4au_online.py -v
+# Store SQLite, handlers RMC (Ranking2, MatchmakeReferee, notificaciones), chat, ranked y usuarios
+private/venv/bin/python -m unittest discover -s tests -v
+
+# Tests C++ del runtime (con -DNX_TESTS=ON)
+ctest --test-dir private/p4au/build --output-on-failure
 
 # Comprobación de dependencias del launcher
 python3 games/p4au/launcher/launcher.py --check
