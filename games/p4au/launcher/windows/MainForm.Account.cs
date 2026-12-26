@@ -6,7 +6,10 @@ public partial class MainForm
     private CardPanel _accountCard;
     private Label _accStatusTitle, _accStatusDetail, _accResult, _accNickHint;
     private RoundedTextBox _tbAccUser, _tbAccPass, _tbAccNick;
+    private CheckBox _chkAccRemember;
     private P4Button _btnAccLogin, _btnAccRegister, _btnAccLogout, _btnAccCheck;
+    private bool _accountFieldsLoading;
+    private bool _accountAutoBusy;
 
     private Panel BuildAccountView()
     {
@@ -20,7 +23,7 @@ public partial class MainForm
         title.Location = new Point(20, 16);
         var lead = Theme.MakeLabel(
             "Opcional para jugar online. Con cuenta se usa un PID aleatorio estable y se guardan rankings. " +
-            "La contrasena nunca se guarda en el launcher; solo el token de sesion.",
+            "Por defecto solo se guarda el token de sesion; activa Recordar para guardar usuario y contrasena en este equipo.",
             8.8f, Theme.Dim);
         lead.AutoSize = false;
         lead.Location = new Point(20, 40);
@@ -45,6 +48,29 @@ public partial class MainForm
         _accNickHint.AutoSize = false;
         _accNickHint.AutoEllipsis = true;
 
+        _chkAccRemember = new CheckBox
+        {
+            Text = "Recordar usuario y contrasena en este dispositivo (solo local)",
+            AutoSize = false,
+            BackColor = Theme.Panel,
+            ForeColor = Theme.Dim,
+            Font = Theme.F(8.6f),
+            FlatStyle = FlatStyle.Flat,
+            CheckAlign = ContentAlignment.MiddleLeft,
+            TextAlign = ContentAlignment.MiddleLeft,
+            UseMnemonic = false,
+            Cursor = Cursors.Hand,
+        };
+        _chkAccRemember.CheckedChanged += (_, _) =>
+        {
+            if (_accountFieldsLoading || _cfg == null) return;
+            var acct = _cfg.Account ?? new AccountConfig();
+            acct.Remember = _chkAccRemember.Checked;
+            if (!acct.Remember) acct.Password = "";
+            _cfg.Account = acct;
+            SaveConfig();
+        };
+
         _btnAccLogin = new P4Button("Iniciar sesion", ButtonKind.Accent) { Font = Theme.F(9.2f, FontStyle.Bold), Radius = 10, Height = 38 };
         _btnAccLogin.Click += async (_, _) => await AccountActionAsync("login");
         _btnAccRegister = new P4Button("Crear cuenta", ButtonKind.Secondary) { Font = Theme.F(9.2f, FontStyle.Bold), Radius = 10, Height = 38 };
@@ -56,7 +82,7 @@ public partial class MainForm
         {
             title, lead, _accStatusTitle, _accStatusDetail, _btnAccCheck, _btnAccLogout,
             lblUser, lblPass, _tbAccUser, _tbAccPass, lblNick, _tbAccNick, _accNickHint,
-            _btnAccLogin, _btnAccRegister, _accResult,
+            _chkAccRemember, _btnAccLogin, _btnAccRegister, _accResult,
         });
         _accountView.Controls.Add(_accountCard);
         return _accountView;
@@ -69,8 +95,8 @@ public partial class MainForm
         if (avail < 400) avail = Math.Max(700, ClientSize.Width - 230);
         int w = Math.Min(820, Math.Max(520, avail - 56));
         int x = Math.Max(20, (avail - w) / 2);
-        _accountCard.SetBounds(x, 22, w, 460);
-        _accountView.AutoScrollMinSize = new Size(0, 22 + 460 + 22);
+        _accountCard.SetBounds(x, 16, w, 480);
+        _accountView.AutoScrollMinSize = new Size(0, 16 + 480 + 16);
     }
 
     private void LayoutAccountCard()
@@ -81,30 +107,32 @@ public partial class MainForm
         foreach (var c in _accountCard.Controls)
         {
             if (c is Label lbl && lbl.Text.StartsWith("Opcional para jugar"))
-                lbl.SetBounds(20, 40, inner, 36);
+                lbl.SetBounds(20, 40, inner, 44);
         }
-        _accStatusDetail.SetBounds(20, 108, inner, 40);
-        _btnAccCheck.SetBounds(20, 158, 146, 32);
-        _btnAccLogout.SetBounds(176, 158, 200, 32);
+        _accStatusTitle.Location = new Point(20, 90);
+        _accStatusDetail.SetBounds(20, 112, inner, 38);
+        _btnAccCheck.SetBounds(20, 154, 146, 32);
+        _btnAccLogout.SetBounds(176, 154, 200, 32);
 
         int col = (inner - 16) / 2;
         int x2 = 20 + col + 16;
         foreach (var c in _accountCard.Controls)
         {
             if (c is Label lbl && lbl.Text == "Usuario de la cuenta")
-                lbl.Location = new Point(20, 208);
+                lbl.Location = new Point(20, 204);
             else if (c is Label lbl2 && lbl2.Text == "Contrasena")
-                lbl2.Location = new Point(x2, 208);
+                lbl2.Location = new Point(x2, 204);
             else if (c is Label lbl3 && lbl3.Text.StartsWith("Nickname"))
-                lbl3.Location = new Point(20, 272);
+                lbl3.Location = new Point(20, 268);
         }
-        _tbAccUser.SetBounds(20, 226, col, 36);
-        _tbAccPass.SetBounds(x2, 226, col, 36);
-        _tbAccNick.SetBounds(20, 290, col, 36);
-        _accNickHint.SetBounds(x2, 294, col, 30);
-        _btnAccLogin.SetBounds(20, 350, 144, 38);
-        _btnAccRegister.SetBounds(176, 350, 130, 38);
-        _accResult.SetBounds(20, 402, inner, 36);
+        _tbAccUser.SetBounds(20, 222, col, 36);
+        _tbAccPass.SetBounds(x2, 222, col, 36);
+        _tbAccNick.SetBounds(20, 286, col, 36);
+        _accNickHint.SetBounds(x2, 290, col, 30);
+        _chkAccRemember.SetBounds(20, 330, inner, 24);
+        _btnAccLogin.SetBounds(20, 362, 144, 38);
+        _btnAccRegister.SetBounds(176, 362, 130, 38);
+        _accResult.SetBounds(20, 412, inner, 36);
     }
 
     private void SetAccountResult(string text, Color color)
@@ -158,7 +186,17 @@ public partial class MainForm
                     await ApiClient.SendAsync("POST", _cfg.Server, "/api/account/logout", new System.Text.Json.Nodes.JsonObject(), acct.Token);
                 _cfg.Account = new AccountConfig();
                 SaveConfig();
-                _tbAccPass.Value = "";
+                _accountFieldsLoading = true;
+                try
+                {
+                    _tbAccUser.Value = "";
+                    _tbAccPass.Value = "";
+                    _chkAccRemember.Checked = false;
+                }
+                finally
+                {
+                    _accountFieldsLoading = false;
+                }
                 SetAccountResult("Sesion cerrada y cuenta olvidada en este launcher.", Theme.Green);
                 RefreshState();
                 return;
@@ -166,6 +204,11 @@ public partial class MainForm
 
             string username = _tbAccUser.Value.Trim();
             string password = _tbAccPass.Value;
+            bool remember = _chkAccRemember.Checked;
+            var current = _cfg.Account ?? new AccountConfig();
+            if (password.Length == 0 && remember && !string.IsNullOrEmpty(current.Password) &&
+                string.Equals(username, (current.Username ?? "").Trim(), StringComparison.Ordinal))
+                password = current.Password;
             if (username.Length == 0 || password.Length == 0)
             {
                 SetAccountResult("Usuario y contrasena son obligatorios.", Theme.Red);
@@ -191,14 +234,17 @@ public partial class MainForm
                     Token = ApiClient.JsonStr(res.Obj, "token"),
                     Nickname = ApiClient.JsonStr(res.Obj, "nickname"),
                     Username = ApiClient.JsonStr(res.Obj, "username"),
+                    Remember = remember,
+                    Password = remember ? password : "",
                 };
                 if (string.IsNullOrEmpty(_cfg.Account.Nickname))
                     _cfg.Account.Nickname = nickname.Length > 0 ? nickname : username;
                 if (string.IsNullOrEmpty(_cfg.Account.Username))
                     _cfg.Account.Username = username;
                 SaveConfig();
-                _tbAccPass.Value = "";
-                SetAccountResult(op == "register" ? "Cuenta creada e iniciada." : "Sesion iniciada.", Theme.Green);
+                _tbAccPass.Value = remember ? password : "";
+                SetAccountResult((op == "register" ? "Cuenta creada e iniciada." : "Sesion iniciada.") +
+                    (remember ? " Credenciales guardadas en este equipo." : ""), Theme.Green);
                 RefreshState();
             }
             else
@@ -210,6 +256,69 @@ public partial class MainForm
         {
             _accountBusy = false;
             RefreshAccountState();
+        }
+    }
+
+    private async Task<bool> AutoLoginIfRememberedAsync()
+    {
+        if (_accountAutoBusy) return false;
+        var acct = _cfg.Account;
+        if (acct == null || !acct.Remember) return false;
+        string username = (acct.Username ?? "").Trim();
+        string password = acct.Password ?? "";
+        if (username.Length == 0 || password.Length == 0) return false;
+        _accountAutoBusy = true;
+        try
+        {
+            if (!string.IsNullOrEmpty(acct.Token))
+            {
+                var me = await ApiClient.SendAsync("GET", _cfg.Server, "/api/account/me",
+                    token: acct.Token, timeoutSec: 4);
+                if (me.Ok && me.Obj != null)
+                {
+                    string u = ApiClient.JsonStr(me.Obj, "username");
+                    string n = ApiClient.JsonStr(me.Obj, "nickname");
+                    string pid = ApiClient.JsonStr(me.Obj, "pid");
+                    bool changed = false;
+                    if (u.Length > 0 && acct.Username != u) { acct.Username = u; changed = true; }
+                    if (n.Length > 0 && acct.Nickname != n) { acct.Nickname = n; changed = true; }
+                    if (pid.Length > 0 && acct.Pid != pid) { acct.Pid = pid; changed = true; }
+                    if (changed) SaveConfig();
+                    RefreshState();
+                    return true;
+                }
+                if (me.Status == 0) return false; // network unavailable: keep the current token
+            }
+            var payload = new System.Text.Json.Nodes.JsonObject
+            {
+                ["username"] = username,
+                ["password"] = password,
+            };
+            var res = await ApiClient.SendAsync("POST", _cfg.Server, "/api/account/login", payload, timeoutSec: 6);
+            if (res.Ok && res.Obj != null)
+            {
+                acct.Pid = ApiClient.JsonStr(res.Obj, "pid");
+                acct.Token = ApiClient.JsonStr(res.Obj, "token");
+                acct.Nickname = ApiClient.JsonStr(res.Obj, "nickname");
+                acct.Username = ApiClient.JsonStr(res.Obj, "username");
+                if (string.IsNullOrEmpty(acct.Nickname)) acct.Nickname = username;
+                if (string.IsNullOrEmpty(acct.Username)) acct.Username = username;
+                acct.Remember = true;
+                acct.Password = password;
+                _cfg.Account = acct;
+                SaveConfig();
+                RefreshState();
+                if (_currentView == "account")
+                    SetAccountResult("Sesion renovada automaticamente.", Theme.Green);
+                return true;
+            }
+            if (_currentView == "account" && !string.IsNullOrEmpty(res.Error))
+                SetAccountResult("No se pudo renovar la sesion: " + res.Error, Theme.Red);
+            return false;
+        }
+        finally
+        {
+            _accountAutoBusy = false;
         }
     }
 

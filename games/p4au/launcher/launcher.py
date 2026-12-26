@@ -8,7 +8,8 @@ only when system build dependencies have to be installed, and guides the user th
   * playing with the private server settings and optional account
   * testing the NEX/NNCS connection, opening the dedicated-server panel and editing server/user settings
 
-Config is saved in private/p4au/launcher.json (never stores the account password; only the server session token).
+Config is saved in private/p4au/launcher.json (only the server session token by default; the account
+password is stored locally only when the player enables "recordar usuario y contraseña").
 """
 from __future__ import annotations
 
@@ -673,6 +674,9 @@ def play_game(ui, cfg):
     env["NX_NET_DNS"] = (f"nncs1-%.n.n.srv.nintendo.net={nncs1},"
                          f"nncs2-%.n.n.srv.nintendo.net={nncs2},*={server}")
     acct = cfg.get("account") or {}
+    if acct.get("remember") and (not acct.get("token") or not acct.get("pid")):
+        ensure_account_session(cfg)
+        acct = cfg.get("account") or {}
     old_pid = cfg.get("local_pid")
     local_pid = ensure_local_pid(cfg)
     if cfg.get("local_pid") != old_pid:
@@ -732,6 +736,7 @@ def account_show_status(ui, cfg):
                                       "una cuenta para tener un PID estable y rankings.")
         return
     text = f"Usuario: {acct.get('username', '')}\nNickname: {acct.get('nickname', '')}\nPID: {acct['pid']}"
+    text += "\nRecordar usuario y contraseña: " + ("sí" if acct.get("remember") else "no")
     token = acct.get("token", "")
     if token:
         status, obj = http_json(cfg.get("server", DEFAULT_SERVER), "GET", "/api/account/me", token=token)
@@ -759,6 +764,9 @@ def account_action(ui, cfg, register=False):
         nickname = ui.entry("Crear cuenta", "Nickname visible (opcional):", default_nick)
         if nickname is None:
             return
+    remember = ui.question("Cuenta del servidor",
+                           "¿Recordar usuario y contraseña en este dispositivo?\n"
+                           "Se guardarán en private/p4au/launcher.json (solo local).")
     payload = {"username": username, "password": password}
     if register:
         payload["nickname"] = nickname or username
@@ -769,6 +777,8 @@ def account_action(ui, cfg, register=False):
             "token": str(obj.get("token", "")),
             "nickname": str(obj.get("nickname") or nickname or username),
             "username": str(obj.get("username") or username),
+            "remember": bool(remember),
+            "password": password if remember else "",
         }
         save_config(cfg)
         ui.info("Cuenta del servidor",
@@ -788,6 +798,50 @@ def account_logout(ui, cfg):
     cfg["account"] = {}
     save_config(cfg)
     ui.info("Cuenta del servidor", "Sesión cerrada y cuenta olvidada en este launcher.")
+
+
+def ensure_account_session(cfg, timeout=4):
+    """Auto-login with locally remembered credentials when the token is missing or expired."""
+    acct = cfg.get("account") or {}
+    if not isinstance(acct, dict) or not acct.get("remember"):
+        return False
+    username = str(acct.get("username") or "").strip()
+    password = str(acct.get("password") or "")
+    if not username or not password:
+        return False
+    server = cfg.get("server", DEFAULT_SERVER)
+    token = str(acct.get("token") or "")
+    if token:
+        status, obj = http_json(server, "GET", "/api/account/me", token=token, timeout=timeout)
+        if status == 200 and obj.get("ok"):
+            changed = False
+            for key in ("pid", "username", "nickname"):
+                val = str(obj.get(key) or "")
+                if val and acct.get(key) != val:
+                    acct[key] = val
+                    changed = True
+            if changed:
+                cfg["account"] = acct
+                save_config(cfg)
+            return True
+        if status == 0:
+            return False  # network unavailable: keep the existing token/session
+    status, obj = http_json(server, "POST", "/api/account/login",
+                            {"username": username, "password": password}, timeout=timeout)
+    if status == 200 and obj.get("ok"):
+        acct.update({
+            "pid": str(obj.get("pid", "")),
+            "token": str(obj.get("token", "")),
+            "nickname": str(obj.get("nickname") or username),
+            "username": str(obj.get("username") or username),
+            "remember": True,
+            "password": password,
+        })
+        cfg["account"] = acct
+        save_config(cfg)
+        return True
+    log_line(f"cuenta: no se pudo iniciar sesion automaticamente: {obj.get('error', f'HTTP {status}')}")
+    return False
 
 
 def account_menu(ui, cfg):
@@ -887,6 +941,9 @@ def dashboard_state(cfg):
             "pid": str(acct.get("pid", "")) if has_account else "",
             "username": str(acct.get("username", "")) if has_account else "",
             "nickname": str(acct.get("nickname", "")) if has_account else "",
+            "remember": bool(acct.get("remember")),
+            "saved_username": str(acct.get("username", "")) if acct.get("remember") else "",
+            "has_saved_password": bool(acct.get("remember") and acct.get("password")),
         },
         "motd": str(cfg.get("last_motd") or ""),
         "last_rom": str(cfg.get("last_rom") or ""),
@@ -926,18 +983,37 @@ def dashboard_regenerate_pid(cfg):
 
 
 def dashboard_account(cfg, op, data):
-    if op not in ("login", "register", "logout"):
+    if op not in ("login", "register", "logout", "remember"):
         return {"ok": False, "error": "Operación no válida."}
     server = cfg.get("server", DEFAULT_SERVER)
+    acct = cfg.get("account") or {}
     if op == "logout":
-        acct = cfg.get("account") or {}
         if acct.get("token"):
             http_json(server, "POST", "/api/account/logout", {}, token=acct["token"])
         cfg["account"] = {}
         save_config(cfg)
-        return {"ok": True, "message": "Sesión cerrada."}
+        return {"ok": True, "message": "Sesión cerrada y cuenta olvidada."}
+    if op == "remember":
+        remember = bool(data.get("remember"))
+        new_acct = dict(acct)
+        new_acct["remember"] = remember
+        if not remember:
+            new_acct.pop("password", None)
+        cfg["account"] = new_acct
+        save_config(cfg)
+        if remember:
+            msg = ("Se recordarán usuario y contraseña en este equipo."
+                   if new_acct.get("password") else "Se recordarán las credenciales al iniciar sesión.")
+        else:
+            msg = "Ya no se guardará la contraseña en este equipo."
+        return {"ok": True, "message": msg}
     username = str(data.get("username", "")).strip()
     password = str(data.get("password", ""))
+    remember = bool(data.get("remember"))
+    saved_username = str(acct.get("username") or "").strip()
+    saved_password = str(acct.get("password") or "")
+    if not password and acct.get("remember") and saved_password and username == saved_username:
+        password = saved_password
     if not username or not password:
         return {"ok": False, "error": "Usuario y contraseña son obligatorios."}
     payload = {"username": username, "password": password}
@@ -952,6 +1028,8 @@ def dashboard_account(cfg, op, data):
             "token": str(obj.get("token", "")),
             "nickname": str(obj.get("nickname") or nickname or username),
             "username": str(obj.get("username") or username),
+            "remember": remember,
+            "password": password if remember else "",
         }
         save_config(cfg)
         return {"ok": True, "message": "Cuenta creada e iniciada." if op == "register" else "Sesión iniciada."}
@@ -1065,6 +1143,7 @@ def main():
         print("private:", "ok" if priv_ok else priv_out)
         return 0 if (sys_ok and priv_ok) else 1
     try:
+        ensure_account_session(cfg)
         if "--terminal" not in sys.argv and run_web_menu(ui, cfg):
             return 0
         main_menu(ui, cfg)

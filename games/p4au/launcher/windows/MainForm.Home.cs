@@ -40,7 +40,13 @@ public partial class MainForm
             Font = Theme.F(13.5f, FontStyle.Bold),
             Radius = 12,
         };
-        _btnPlay.Click += (_, _) => LaunchGame();
+        _btnPlay.Click += async (_, _) =>
+        {
+            if (_cfg.Account != null && _cfg.Account.Remember &&
+                (string.IsNullOrEmpty(_cfg.Account.Token) || string.IsNullOrEmpty(_cfg.Account.Pid)))
+                await AutoLoginIfRememberedAsync();
+            LaunchGame();
+        };
         _btnHeroInstall = new P4Button("Instalar juego", ButtonKind.Secondary)
         {
             Font = Theme.F(9.5f, FontStyle.Bold),

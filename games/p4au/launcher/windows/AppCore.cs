@@ -144,6 +144,8 @@ public sealed class AccountConfig
     [JsonPropertyName("token")] public string Token { get; set; } = "";
     [JsonPropertyName("nickname")] public string Nickname { get; set; } = "";
     [JsonPropertyName("username")] public string Username { get; set; } = "";
+    [JsonPropertyName("remember")] public bool Remember { get; set; }
+    [JsonPropertyName("password")] public string Password { get; set; } = "";
 }
 
 public sealed class LauncherConfig
@@ -194,6 +196,8 @@ public static class ConfigStore
         cfg.Account.Token ??= "";
         cfg.Account.Nickname ??= "";
         cfg.Account.Username ??= "";
+        cfg.Account.Password ??= "";
+        if (!cfg.Account.Remember) cfg.Account.Password = "";
         cfg.LastMotd ??= "";
         cfg.LastRom ??= "";
         cfg.LastKeys ??= "";

@@ -254,7 +254,7 @@ button{cursor:pointer}
         <div class="grid">
           <div class="card">
             <h2>Cuenta del servidor</h2>
-            <p class="lead">Opcional. Sirve para rankings, DataStore y baneos persistentes. La contraseña nunca se guarda.</p>
+            <p class="lead">Opcional. Sirve para rankings, DataStore y baneos persistentes. La contraseña solo se guarda en este equipo si activas «Recordar».</p>
             <div class="kv" style="margin-top:14px">
               <div class="item"><span class="k">Estado</span><span class="v" id="accountStatus">Sin iniciar</span></div>
               <div class="item"><span class="k">PID de cuenta</span><span class="v mono" id="accountPid">—</span></div>
@@ -264,6 +264,10 @@ button{cursor:pointer}
               <div class="field"><label>Contraseña</label><input id="accPass" type="password" autocomplete="off" placeholder="••••••••"></div>
               <div class="field"><label>Nickname (solo al crear cuenta)</label><input id="accNick" autocomplete="off" placeholder="Nickname visible"></div>
             </div>
+            <label class="row" style="margin-top:12px;gap:8px;cursor:pointer;align-items:center">
+              <input id="accRemember" type="checkbox" style="width:auto;flex:0 0 auto;accent-color:var(--accent)">
+              <span class="small muted">Recordar usuario y contraseña en este dispositivo (se guarda en local)</span>
+            </label>
             <div class="row" style="margin-top:15px">
               <button class="btn accent" id="btnLogin">Iniciar sesión</button>
               <button class="btn" id="btnRegister">Crear cuenta</button>
@@ -397,7 +401,10 @@ function render(s){
   $('#onlinePidSource').textContent = hasAcct ? 'Cuenta del servidor' : 'PID genérico local';
   $('#accountStatus').textContent = hasAcct ? ((acct.nickname || acct.username || 'Cuenta') + ' · sesión iniciada') : 'Sin iniciar';
   $('#accountPid').textContent = hasAcct ? acct.pid : '—';
-  if (hasAcct) setVal('#accUser', acct.username || '');
+  $('#accRemember').checked = !!acct.remember;
+  if (hasAcct) setVal('#accUser', acct.username || acct.saved_username || '');
+  else if (acct.saved_username && !$('#accUser').value) setVal('#accUser', acct.saved_username);
+  $('#accPass').placeholder = acct.has_saved_password ? '•••••••• (guardada)' : '••••••••';
   $('#installStatus').textContent = installed ? 'Juego instalado y listo' : 'No instalado';
   $('#installRom').textContent = s.last_rom || '—';
   $('#installKeys').textContent = s.last_keys || '—';
@@ -474,18 +481,30 @@ async function newPid(){
 $('#btnNewPid').onclick = newPid;
 
 async function accountOp(op){
-  const payload = {op:op, username:$('#accUser').value.trim(), password:$('#accPass').value, nickname:$('#accNick').value.trim()};
+  const payload = {op:op, username:$('#accUser').value.trim(), password:$('#accPass').value,
+                   nickname:$('#accNick').value.trim(), remember:$('#accRemember').checked};
   const r = await api('/api/account', {method:'POST', body:JSON.stringify(payload)});
   const box = $('#accountMsg');
   const msg = r.message || r.error || (r.ok ? 'Listo' : 'Error');
   showProbe(box, {lines:[msg]});
   box.className = 'probe show';
-  if (r.ok) { $('#accPass').value = ''; toast(msg, 'good'); refresh(); }
-  else toast(msg, 'bad');
+  if (r.ok) {
+    if (op === 'logout') { $('#accUser').value = ''; $('#accRemember').checked = false; }
+    $('#accPass').value = '';
+    toast(msg, 'good');
+    refresh();
+  } else toast(msg, 'bad');
 }
 $('#btnLogin').onclick = () => accountOp('login');
 $('#btnRegister').onclick = () => accountOp('register');
 $('#btnLogout').onclick = () => accountOp('logout');
+$('#accRemember').onchange = async () => {
+  const r = await api('/api/account', {method:'POST', body:JSON.stringify({
+    op:'remember', remember:$('#accRemember').checked, username:$('#accUser').value.trim()})});
+  toast(r.message || r.error || 'Listo', r.ok ? 'good' : 'bad');
+  if (r.ok) refresh();
+  else $('#accRemember').checked = !$('#accRemember').checked;
+};
 
 async function doAction(action, btn){
   if (busy) return;

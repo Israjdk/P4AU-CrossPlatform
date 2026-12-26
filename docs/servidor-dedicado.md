@@ -113,7 +113,8 @@ usar una cuenta persistente del servidor:
 - `require_accounts: true` hace que la autenticación NEX exija una cuenta registrada **y un token de sesión válido**:
   sin token o con token caducado/incorrecto la autenticación se rechaza.
 - Los tokens de cuenta (`POST /api/account/login` -> `token`) se guardan hasheados y se usan en
-  `GET /api/account/me` / `POST /api/account/logout`. Los launchers PC y Android los guardan (nunca la contraseña)
+  `GET /api/account/me` / `POST /api/account/logout`. Los launchers PC y Android guardan el token de sesión y, si se
+  activa la opción local de recordar, también usuario y contraseña en el dispositivo (para auto-login)
   y exportan `NX_NEX_TOKEN`; `hle_net.cpp` entrega ese valor en `LoadNetworkServiceAccountIdTokenCache`, el juego lo
   pone en `AuthenticationInfo.token` y el servidor verifica que corresponde al PID de la cuenta antes de emitir el
   ticket Kerberos. Un token inválido o caducado se rechaza (`AUTH rejected invalid/expired token`).

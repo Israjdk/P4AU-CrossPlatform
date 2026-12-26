@@ -80,7 +80,11 @@ public partial class MainForm : Form
         BuildPages();
         ApplyConfigToFields();
         ShowView("home");
-        Shown += (_, _) => RefreshState();
+        Shown += async (_, _) =>
+        {
+            RefreshState();
+            await AutoLoginIfRememberedAsync();
+        };
     }
 
     private void BuildShell()
@@ -242,6 +246,9 @@ public partial class MainForm : Form
                 break;
             case "account":
                 LayoutAccountView();
+                if (_cfg.Account != null && _cfg.Account.Remember &&
+                    (string.IsNullOrEmpty(_cfg.Account.Token) || string.IsNullOrEmpty(_cfg.Account.Pid)))
+                    _ = AutoLoginIfRememberedAsync();
                 break;
             case "install":
                 LayoutInstallView();
@@ -262,6 +269,21 @@ public partial class MainForm : Form
         _tbLocalPid.Value = _cfg.LocalPid;
         if (_tbRom != null) _tbRom.Value = _cfg.LastRom;
         if (_tbKeys != null) _tbKeys.Value = _cfg.LastKeys;
+        if (_tbAccUser != null && _chkAccRemember != null)
+        {
+            _accountFieldsLoading = true;
+            try
+            {
+                var acct = _cfg.Account ?? new AccountConfig();
+                _tbAccUser.Value = acct.Username ?? "";
+                _tbAccPass.Value = acct.Remember ? (acct.Password ?? "") : "";
+                _chkAccRemember.Checked = acct.Remember;
+            }
+            finally
+            {
+                _accountFieldsLoading = false;
+            }
+        }
     }
 
     private bool SaveConfig()

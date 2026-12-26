@@ -66,8 +66,10 @@ web local (`dashboard.html` + `webui.py` en `127.0.0.1`, dentro de una ventana Y
 - **Jugar:** lanza el juego; configura el servidor y el PID efectivo.
 - **Online:** edita servidor NEX, NNCS 1/2, usuario local, PID genérico, prueba conexión (HTTP + probes UDP) y abre
   el panel del servidor.
-- **Cuenta:** iniciar sesión, crear cuenta o cerrar sesión en el servidor privado. La contraseña nunca se guarda;
-  solo el token de sesión en `private/p4au/launcher.json`.
+- **Cuenta:** iniciar sesión, crear cuenta o cerrar sesión en el servidor privado. Por defecto solo se guarda el token
+  de sesión en `private/p4au/launcher.json`; la opción **Recordar usuario y contraseña** (desactivada por defecto)
+  guarda también las credenciales en local y renueva la sesión automáticamente. El launcher de Windows y el de
+  Android tienen la misma opción (SharedPreferences en Android).
 - **Instalar:** pide ROM y `prod.keys`, instala dependencias del sistema con `sudo` si faltan y prepara/compila el
   juego con progreso y registro en `private/p4au/launcher_install.log`.
 - **Compilar:** recompila el binario con el código actual.
@@ -139,7 +141,8 @@ libopus 1.5.2, .NET SDK 10.0.401 y el traductor Ryubing en `private\third_party`
 - El launcher Android está en `games/p4au/java/io/github/p4aurecomp/` (`Launcher`, `ImportActivity`,
   `ControlsEditor`, `Importer`, `LogProvider`) con manifiesto en `games/p4au/AndroidManifest.xml` e iconos en
   `games/p4au/icon/`.
-- Incluye inicio/registro/cierre de sesión, bloqueo contra el mismo servidor, PID genérico persistente, modo
+- Incluye inicio/registro/cierre de sesión, opción **Recordar usuario y contraseña** (guardado local + auto-login),
+  bloqueo contra el mismo servidor, PID genérico persistente, modo
   rendimiento con `NX_SCENE_SCALE` y exportación de `NX_NEX_PID`/`NX_NEX_TOKEN`. El launcher viene preconfigurado
   por defecto con el servidor público `189.49.111.202:8080` (NNCS `189.49.111.202:10025`); la configuración se
   puede cambiar en **Online**, con diálogo desplazable para pantallas apaisadas y teclado.
@@ -266,7 +269,8 @@ POST /api/account/logout    Authorization: Bearer <token>
 
 `register`/`login` devuelven `pid` (aleatorio de 62 bits) y `token`. Con `require_accounts: true`, la autenticación
 NEX rechaza cualquier conexión sin token válido o con PID que no corresponda a la cuenta. Los launchers PC y Android
-guardan el token (nunca la contraseña) y lo pasan al juego. También se puede gestionar por CLI:
+guardan el token de sesión (y, solo si el usuario activa «Recordar usuario y contraseña», también las credenciales en
+local) y lo pasan al juego. También se puede gestionar por CLI:
 
 ```bash
 private/venv/bin/python tools/p4au_account.py --server 127.0.0.1:8080 register usuario clave --nickname Nick

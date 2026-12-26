@@ -30,6 +30,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -245,7 +246,7 @@ public class Launcher extends Activity {
         }
     }
 
-    String[] accountHttp(String op, String username, String password, String nickname) {
+    String[] accountHttp(String op, String username, String password, String nickname, boolean remember) {
         String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
         if (server.isEmpty()) return new String[]{"0", t("Configura primero el servidor NEX.", "Configure the NEX server first.")};
         String base = server.startsWith("http://") || server.startsWith("https://") ? server : "http://" + server;
@@ -305,6 +306,8 @@ public class Launcher extends Activity {
                         .remove("nex_account_token")
                         .remove("nex_account_username")
                         .remove("nex_account_nickname")
+                        .remove("nex_account_remember")
+                        .remove("nex_account_saved_password")
                         .apply();
                 return new String[]{"1", t("Sesión cerrada.", "Signed out.")};
             }
@@ -313,13 +316,16 @@ public class Launcher extends Activity {
             if (pid.isEmpty() || newToken.isEmpty()) return new String[]{"0", t("Respuesta inválida del servidor", "Invalid server response")};
             String nick = obj.optString("nickname", nickname.isEmpty() ? username : nickname);
             String uname = obj.optString("username", username);
-            prefs().edit()
+            SharedPreferences.Editor ed = prefs().edit()
                     .putString("nex_account_pid", pid)
                     .putString("nex_account_token", newToken)
                     .putString("nex_account_username", uname)
                     .putString("nex_account_nickname", nick)
-                    .remove("nex_pid")
-                    .apply();
+                    .remove("nex_pid");
+            ed.putBoolean("nex_account_remember", remember);
+            if (remember) ed.putString("nex_account_saved_password", password);
+            else ed.remove("nex_account_saved_password");
+            ed.apply();
             String msg = ("register".equals(op) ? t("Cuenta creada e iniciada: ", "Account created and signed in: ")
                     : t("Sesión iniciada: ", "Signed in: ")) + nick + " · PID " + pid;
             return new String[]{"1", msg};
@@ -328,6 +334,58 @@ public class Launcher extends Activity {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    String accountMe(String token) {
+        String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
+        if (server.isEmpty() || token.isEmpty()) return "expired";
+        String base = server.startsWith("http://") || server.startsWith("https://") ? server : "http://" + server;
+        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(base + "/api/account/me");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            int code = conn.getResponseCode();
+            if (code == 200) return "ok";
+            if (code == 401) return "expired";
+            return "error";
+        } catch (Exception e) {
+            return "error";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // If the player enabled "remember username and password", renew the session locally without asking again.
+    void autoLoginRememberedAsync() {
+        final SharedPreferences p = prefs();
+        if (!p.getBoolean("nex_account_remember", false)) return;
+        final String username = p.getString("nex_account_username", "").trim();
+        final String password = p.getString("nex_account_saved_password", "");
+        if (username.isEmpty() || password.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String token = p.getString("nex_account_token", "").trim();
+                boolean needLogin = true;
+                if (!token.isEmpty()) {
+                    String st = accountMe(token);
+                    if ("ok".equals(st)) needLogin = false;
+                    else if ("error".equals(st)) return; // offline: keep the current session/token
+                }
+                if (needLogin) {
+                    String[] res = accountHttp("login", username, password, "", true);
+                    if (!"1".equals(res[0])) return;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { syncUi(); }
+                });
+            }
+        }).start();
     }
 
     EditText formInput(String hint, String value) {
@@ -376,18 +434,35 @@ public class Launcher extends Activity {
             info.setText(t("Conectado como ", "Signed in as ") + accNick + " · PID " + accPid);
         }
         box.addView(info);
-        TextView note = labelView(t("Opcional. Guarda el token de sesión (nunca la contraseña) para usar tu PID genérico de cuenta.",
-                        "Optional. Stores the session token (never the password) to use your account's generic PID."),
+        TextView note = labelView(t("Opcional. Guarda el token de sesión para usar tu PID genérico de cuenta. Si activas Recordar, también guarda usuario y contraseña en este dispositivo.",
+                        "Optional. Stores the session token to use your account's generic PID. With Remember enabled it also keeps your username and password on this device."),
                 12, MUTED);
         note.setPadding(0, 0, 0, dp(2));
         box.addView(note);
-        final EditText user = formInput(t("usuario", "username"), prefs().getString("nex_account_username", ""));
+        final boolean savedRemember = prefs().getBoolean("nex_account_remember", false);
+        String savedUser = prefs().getString("nex_account_username", "");
+        String savedPass = savedRemember ? prefs().getString("nex_account_saved_password", "") : "";
+        final EditText user = formInput(t("usuario", "username"), savedUser);
         addFormField(box, t("Usuario", "Username"), user);
-        final EditText pass = formInput(t("contraseña", "password"), "");
+        final EditText pass = formInput(t("contraseña", "password"), savedPass);
         pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         addFormField(box, t("Contraseña", "Password"), pass);
         final EditText nick = formInput(t("nickname (solo al crear cuenta)", "nickname (register only)"), "");
         addFormField(box, t("Nickname", "Nickname"), nick);
+        final CheckBox remember = new CheckBox(this);
+        remember.setText(t("Recordar usuario y contraseña en este dispositivo", "Remember username and password on this device"));
+        remember.setTextColor(TEXT);
+        remember.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, dp(13));
+        remember.setChecked(savedRemember);
+        remember.setPadding(0, dp(8), 0, dp(2));
+        remember.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton b, boolean checked) {
+                SharedPreferences.Editor ed = prefs().edit().putBoolean("nex_account_remember", checked);
+                if (!checked) ed.remove("nex_account_saved_password");
+                ed.apply();
+            }
+        });
+        box.addView(remember);
         final Button login = button(t("Iniciar sesión", "Sign in"), true);
         final Button register = button(t("Crear cuenta", "Create account"), false);
         final Button logout = button(t("Cerrar sesión", "Sign out"), false);
@@ -412,6 +487,7 @@ public class Launcher extends Activity {
                 final String u = user.getText().toString().trim();
                 final String p = pass.getText().toString();
                 final String n = nick.getText().toString().trim();
+                final boolean rememberCreds = remember.isChecked();
                 if (!"logout".equals(op) && (u.isEmpty() || p.isEmpty())) {
                     info.setText(t("Usuario y contraseña son obligatorios.", "Username and password are required."));
                     return;
@@ -420,13 +496,19 @@ public class Launcher extends Activity {
                 info.setText(t("Conectando con el servidor…", "Connecting to the server…"));
                 new Thread(new Runnable() {
                     @Override public void run() {
-                        final String[] res = accountHttp(op, u, p, n);
+                        final String[] res = accountHttp(op, u, p, n, rememberCreds);
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
                                 login.setEnabled(true); register.setEnabled(true); logout.setEnabled(true);
                                 info.setText(res[1]);
                                 if ("1".equals(res[0])) {
-                                    pass.setText("");
+                                    if ("logout".equals(op)) {
+                                        remember.setChecked(false);
+                                        user.setText("");
+                                        pass.setText("");
+                                    } else if (!rememberCreds) {
+                                        pass.setText("");
+                                    }
                                     syncUi();
                                     Toast.makeText(Launcher.this, res[1], Toast.LENGTH_SHORT).show();
                                 }
@@ -1047,6 +1129,7 @@ public class Launcher extends Activity {
         buildUi();
         refresh();
         hideSystemBars();
+        autoLoginRememberedAsync();
     }
 
     @Override
