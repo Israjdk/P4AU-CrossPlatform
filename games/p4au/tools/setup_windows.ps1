@@ -69,6 +69,44 @@ function Find-ClangCl([string]$vsPath) {
     return $null
 }
 
+function Test-Python([string]$exe, [string[]]$prefix) {
+    if (-not $exe -or -not (Test-Path $exe)) { return $false }
+    try {
+        $pyArgs = @()
+        if ($prefix) { $pyArgs += $prefix }
+        $pyArgs += @("-c", "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)")
+        & $exe @pyArgs *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Find-Python {
+    $candidates = @()
+    $cmd = Get-Command py -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += [pscustomobject]@{ Exe = $cmd.Source; Prefix = @("-3") } }
+    foreach ($name in @("python", "python3", "python3.13", "python3.12", "python3.11")) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) { $candidates += [pscustomobject]@{ Exe = $cmd.Source; Prefix = @() } }
+    }
+    $patterns = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python3*\python.exe"),
+        (Join-Path $env:ProgramFiles "Python3*\python.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Python3*\python.exe"),
+        "C:\Python3*\python.exe"
+    )
+    foreach ($pat in $patterns) {
+        Get-ChildItem -Path $pat -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object {
+            $candidates += [pscustomobject]@{ Exe = $_.FullName; Prefix = @() }
+        }
+    }
+    foreach ($c in $candidates) {
+        if (Test-Python $c.Exe $c.Prefix) { return $c }
+    }
+    return $null
+}
+
 if (-not $Check) {
     New-Item -ItemType Directory -Force (Join-Path $root "private") | Out-Null
     New-Item -ItemType Directory -Force $tp | Out-Null
@@ -84,19 +122,26 @@ if (-not (Test-Path $venvPy)) {
     if ($Check) {
         $missing += "Python venv en private\venv (Python 3.11+ requerido)"
     } else {
-        $pythonCmd = $null
-        $pythonPrefix = @()
-        $cmd = Get-Command python -ErrorAction SilentlyContinue
-        if ($cmd) {
-            $pythonCmd = $cmd.Source
-        } else {
-            $cmd = Get-Command py -ErrorAction SilentlyContinue
-            if ($cmd) { $pythonCmd = $cmd.Source; $pythonPrefix = @("-3") }
+        $python = Find-Python
+        if (-not $python) {
+            Info "Python 3.11+ no encontrado; descargando e instalando Python 3.12.8 para el usuario actual"
+            $installer = Join-Path $tp "python-3.12.8-amd64.exe"
+            Download "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" $installer
+            $installArgs = @("/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_test=0", "Include_launcher=0", "Shortcuts=0")
+            $proc = Start-Process -FilePath $installer -ArgumentList $installArgs -Wait -PassThru
+            Remove-Item $installer -Force -ErrorAction SilentlyContinue
+            if ($proc.ExitCode -ne 0) {
+                Fail "El instalador de Python termino con codigo $($proc.ExitCode). Instala Python 3.11+ manualmente desde https://www.python.org/downloads/windows/ (marca 'Add python.exe to PATH') y vuelve a intentarlo."
+            }
+            $python = Find-Python
         }
-        if (-not $pythonCmd) {
-            Fail "Python 3 no encontrado. Instala Python 3.11+ (marca 'Add python.exe to PATH') y vuelve a intentarlo."
+        if (-not $python) {
+            Fail "Python 3.11+ no encontrado. Instala Python 3.11 o superior desde https://www.python.org/downloads/windows/ (marca 'Add python.exe to PATH') y vuelve a intentarlo."
         }
-        & $pythonCmd @pythonPrefix -m venv $venvDir
+        $pythonArgs = @()
+        if ($python.Prefix) { $pythonArgs += $python.Prefix }
+        $pythonArgs += @("-m", "venv", $venvDir)
+        & $python.Exe @pythonArgs
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPy)) { Fail "No se pudo crear el venv de Python." }
     }
 }
