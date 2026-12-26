@@ -23,9 +23,10 @@ afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
   (`setup_windows.ps1`, `prepare_pc.ps1`, `build_pc.ps1`). El launcher se ha probado bajo Wine/GE-Proton 11-16.
 - **Android:** el mismo online privado funciona desde el teléfono, con cuentas del servidor, PID genérico, modo
   rendimiento (`NX_SCENE_SCALE`, 50 % por defecto), resoluciones 480p–1080p y controles táctiles ligeros.
-- **Online / servidor:** NEX + NNCS/NAT traversal + combate P2P + panel web y SQLite funcionando en LAN. El
-  despliegue WAN está preparado para VPS Linux. Pendiente: TLS real en el canal de control del juego y validar
-  conectividad P2P/NNCS entre dos redes reales.
+- **Online / servidor:** NEX + NNCS/NAT traversal + combate P2P + panel web y SQLite funcionando. Incluye salas,
+  combate clasificatorio (emparejamiento, PSR/grado/EXP y ranking), clasificación, mensajes rápidos/chat de sala y
+  cuentas. El despliegue WAN está preparado para VPS Linux. Pendiente: TLS real en el canal de control del juego y
+  validar conectividad P2P/NNCS entre dos redes reales.
 - **Cuentas:** registro/login con contraseña (PBKDF2), token de sesión validado contra SQLite y PID genérico aleatorio
   de 62 bits. `require_accounts` puede activarse para exigir cuenta y token válidos.
 
@@ -41,6 +42,23 @@ afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
 
 Capturas reales del dashboard del launcher de escritorio (`games/p4au/launcher/dashboard.html`) con la configuración
 del servidor público.
+
+## Capturas — juego
+
+| Sala con mensajes rápidos | Selección de mensaje rápido |
+| --- | --- |
+| ![Sala con mensaje rápido](docs/media/game_sala_mensaje_rapido.jpg) | ![Selección de mensaje rápido](docs/media/game_mensajes_rapidos.jpg) |
+
+| Clasificatorio — rival encontrado | Combate clasificatorio |
+| --- | --- |
+| ![Clasificatorio — rival encontrado](docs/media/game_clasificatorio_rival.jpg) | ![Combate clasificatorio](docs/media/game_combate.jpg) |
+
+| Clasificación: PSR, grado y récord | Menú tras la partida ranked |
+| --- | --- |
+| ![Clasificación](docs/media/game_clasificacion.jpg) | ![Menú clasificatorio tras la partida](docs/media/game_clasificatorio_menu.jpg) |
+
+Capturas reales del juego (PC, runtime nativo) con el online privado: sala y chat de mensajes rápidos,
+emparejamiento y combate clasificatorio, y clasificación con PSR/grado guardados en el servidor.
 
 ## Cómo funciona todo
 
