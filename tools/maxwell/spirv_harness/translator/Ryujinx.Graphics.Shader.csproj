@@ -15,6 +15,7 @@
     <EnableDefaultItems>false</EnableDefaultItems>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     <RyuSrc>$(MSBuildThisFileDirectory)../../../../private/third_party/ryubing/src/</RyuSrc>
+    <RyuSrc Condition="Exists('$(MSBuildThisFileDirectory)../../../../dependencias_windows/ryubing/src/')">$(MSBuildThisFileDirectory)../../../../dependencias_windows/ryubing/src/</RyuSrc>
     <ShaderSrc>$(RyuSrc)Ryujinx.Graphics.Shader/</ShaderSrc>
     <PatchedDir>$(BaseIntermediateOutputPath)patched/</PatchedDir>
   </PropertyGroup>

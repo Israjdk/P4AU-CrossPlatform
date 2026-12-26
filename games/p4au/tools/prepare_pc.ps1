@@ -11,6 +11,8 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 Set-Location $root
+$depsWin = Join-Path $root "dependencias_windows"
+if (-not (Test-Path $depsWin)) { $depsWin = Join-Path $root "private\third_party" }
 
 function Info([string]$msg) { Write-Host "== $msg" }
 function Fail([string]$msg) { Write-Error $msg; exit 1 }
@@ -97,10 +99,10 @@ Info "Extrayendo shaders BNSH"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Info "Compilando el traductor de shaders (.NET 10)"
-$dotnet = Join-Path $root "private\third_party\dotnet\dotnet.exe"
+$dotnet = Join-Path $depsWin "dotnet\dotnet.exe"
 if (-not (Test-Path $dotnet)) {
     $cmd = Find-Tool "dotnet" @()
-    if (-not $cmd) { Fail "No encontro .NET SDK 10 (private\third_party\dotnet\dotnet.exe ni dotnet en PATH). Ejecuta setup_windows.ps1." }
+    if (-not $cmd) { Fail "No encontro .NET SDK 10 (dependencias_windows\dotnet\dotnet.exe ni dotnet en PATH). Ejecuta setup_windows.ps1." }
     $dotnet = $cmd
 }
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"

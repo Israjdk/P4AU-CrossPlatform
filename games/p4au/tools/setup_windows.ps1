@@ -10,7 +10,12 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 Set-Location $root
-$tp = Join-Path $root "private\third_party"
+$winDeps = Join-Path $root "dependencias_windows"
+if (Test-Path $winDeps) {
+    $tp = $winDeps
+} else {
+    $tp = Join-Path $root "private\third_party"
+}
 
 function Info([string]$msg) { Write-Host "== $msg" }
 function Fail([string]$msg) { Write-Error $msg; exit 1 }
@@ -124,12 +129,13 @@ if (-not (Test-Path $venvPy)) {
     } else {
         $python = Find-Python
         if (-not $python) {
-            Info "Python 3.11+ no encontrado; descargando e instalando Python 3.12.8 para el usuario actual"
+            Info "Python 3.11+ no encontrado; instalando Python 3.12.8 para el usuario actual"
             $installer = Join-Path $tp "python-3.12.8-amd64.exe"
-            Download "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" $installer
+            if (-not (Test-Path $installer)) {
+                Download "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe" $installer
+            }
             $installArgs = @("/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_test=0", "Include_launcher=0", "Shortcuts=0")
             $proc = Start-Process -FilePath $installer -ArgumentList $installArgs -Wait -PassThru
-            Remove-Item $installer -Force -ErrorAction SilentlyContinue
             if ($proc.ExitCode -ne 0) {
                 Fail "El instalador de Python termino con codigo $($proc.ExitCode). Instala Python 3.11+ manualmente desde https://www.python.org/downloads/windows/ (marca 'Add python.exe to PATH') y vuelve a intentarlo."
             }
@@ -174,7 +180,7 @@ $vulkanDir = Join-Path $tp "Vulkan-Headers-1.4.357"
 $vulkanHeader = Join-Path $vulkanDir "include\vulkan\vulkan.h"
 if (-not (Test-Path $vulkanHeader)) {
     if ($Check) {
-        $missing += "Vulkan-Headers 1.4.357 en private\third_party"
+        $missing += "Vulkan-Headers 1.4.357 en dependencias_windows (o private\third_party)"
     } else {
         $zip = Join-Path $tp "vulkan-headers.zip"
         Download "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.357.zip" $zip
@@ -190,7 +196,7 @@ $opusDir = Join-Path $tp "opus-1.5.2"
 $opusCmake = Join-Path $opusDir "CMakeLists.txt"
 if (-not (Test-Path $opusCmake)) {
     if ($Check) {
-        $missing += "libopus 1.5.2 en private\third_party"
+        $missing += "libopus 1.5.2 en dependencias_windows (o private\third_party)"
     } else {
         $tar = Join-Path $tp "opus-1.5.2.tar.gz"
         Download "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz" $tar
@@ -209,7 +215,7 @@ $dotnetDir = Join-Path $tp "dotnet"
 $dotnetExe = Join-Path $dotnetDir "dotnet.exe"
 if (-not (Test-Path $dotnetExe)) {
     if ($Check) {
-        $missing += ".NET SDK 10 en private\third_party\dotnet"
+        $missing += ".NET SDK 10 en dependencias_windows\dotnet (o private\third_party\dotnet)"
     } else {
         $localZip = Join-Path $tp "dotnet-sdk-10.0.401-win-x64.zip"
         $zip = $localZip
@@ -233,7 +239,7 @@ $ryubingDir = Join-Path $tp "ryubing"
 $ryubingProj = Join-Path $ryubingDir "src\Ryujinx.Graphics.Shader\Ryujinx.Graphics.Shader.csproj"
 if (-not (Test-Path $ryubingProj)) {
     if ($Check) {
-        $missing += "Ryubing/Ryujinx shader translator en private\third_party\ryubing"
+        $missing += "Ryubing/Ryujinx shader translator en dependencias_windows\ryubing (o private\third_party\ryubing)"
     } else {
         $zip = Join-Path $tp "ryubing.zip"
         Download "https://codeberg.org/Software_arch/Ryubing/archive/a82350bb77.zip" $zip

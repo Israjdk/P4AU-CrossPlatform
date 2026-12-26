@@ -7,8 +7,10 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 Set-Location $root
+$depsWin = Join-Path $root "dependencias_windows"
+if (-not (Test-Path $depsWin)) { $depsWin = Join-Path $root "private\third_party" }
 
-$dotnet = Join-Path $root "private\third_party\dotnet\dotnet.exe"
+$dotnet = Join-Path $depsWin "dotnet\dotnet.exe"
 if (-not (Test-Path $dotnet)) {
     $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
     if (-not $cmd) { Write-Error "No se encontro .NET SDK 10. Ejecuta setup_windows.ps1."; exit 1 }

@@ -9,6 +9,8 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 Set-Location $root
+$depsWin = Join-Path $root "dependencias_windows"
+if (-not (Test-Path $depsWin)) { $depsWin = Join-Path $root "private\third_party" }
 
 function Fail([string]$msg) { Write-Error $msg; exit 1 }
 
@@ -81,7 +83,7 @@ if (-not $clang) {
     Fail "No se encontro clang-cl. Instala 'C++ Clang tools for Windows' en Visual Studio o el Android NDK."
 }
 
-$vulkan = Join-Path $root "private\third_party\Vulkan-Headers-1.4.357"
+$vulkan = Join-Path $depsWin "Vulkan-Headers-1.4.357"
 if (-not (Test-Path (Join-Path $vulkan "include\vulkan\vulkan.h"))) {
     if ($env:VULKAN_SDK -and (Test-Path (Join-Path $env:VULKAN_SDK "Include\vulkan\vulkan.h"))) {
         $vulkan = $env:VULKAN_SDK

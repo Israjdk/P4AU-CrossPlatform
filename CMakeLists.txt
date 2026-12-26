@@ -304,6 +304,9 @@ endif()
 # libopus (BSD) for hwopus (runtime/src/hle_opus.cpp), when its source is in private/third_party (P4AU's voices and
 # music). Without it the decoder gives silence.
 set(NX_OPUS_DIR "${CMAKE_SOURCE_DIR}/private/third_party/opus-1.5.2")
+if(NOT EXISTS "${NX_OPUS_DIR}/CMakeLists.txt" AND EXISTS "${CMAKE_SOURCE_DIR}/dependencias_windows/opus-1.5.2/CMakeLists.txt")
+    set(NX_OPUS_DIR "${CMAKE_SOURCE_DIR}/dependencias_windows/opus-1.5.2")
+endif()
 if(EXISTS "${NX_OPUS_DIR}/CMakeLists.txt")
     set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
     set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
