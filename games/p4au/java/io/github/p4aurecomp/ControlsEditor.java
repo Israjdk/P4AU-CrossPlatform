@@ -5,13 +5,14 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -25,8 +26,11 @@ import java.util.Map;
  * runtime/src/touch_layout.cpp). The d-pad and the six-button panel (R Y X / ZR B A) move as a whole; L, ZL, L3, R3,
  * - and + one by one (L3 = One More Cancel, R3 = Burst);
  * the stick's ring too (STICK: the stick takes the touches of the half of the screen it is on). Controls that touch
- * each other are drawn red. Full screen like the game (same theme and system bars hidden the same way), so the
- * fractions of the screen mean the same.
+ * each other are drawn red.
+ *
+ * The editor shows a landscape preview with the same aspect ratio as the game (so the 0..1 fractions mean the same)
+ * and keeps the help text and the Restore/Cancel/Save buttons in compact bars above and below the preview: they never
+ * overlap or steal touches from the controls being moved.
  */
 public class ControlsEditor extends Activity {
     // The game's layout (a copy of kP4AU and the stick's place in runtime/src/touch_layout.cpp): name, label, x, y
@@ -65,27 +69,32 @@ public class ControlsEditor extends Activity {
         reset("1".equals(config.get("NX_TOUCH_MIRROR")));
         parse(config.get("NX_TOUCH_LAYOUT"));
 
-        FrameLayout root = new FrameLayout(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(16, 14, 4));
-        view = new EditorView(this);
-        root.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        root.setPadding(dp(8), dp(4), dp(8), dp(4));
 
-        LinearLayout middle = new LinearLayout(this);
-        middle.setOrientation(LinearLayout.VERTICAL);
-        middle.setGravity(Gravity.CENTER_HORIZONTAL);
+        // Compact help strip: fixed px size (dp) so a huge system font scale cannot cover the controls.
         TextView help = new TextView(this);
-        help.setText(t("Arrastra los controles a donde quieras.\nLa cruceta y el panel R Y X / ZR B A se mueven juntos; L3 (OMC) y R3 (Burst) por separado. En rojo: se tocan.",
-                "Drag the controls where you want them.\nThe d-pad and the R Y X / ZR B A panel move together; L3 (OMC) and R3 (Burst) separately. Red: they touch."));
-        help.setTextColor(Color.rgb(230, 230, 230));
-        help.setTextSize(15);
+        help.setText(t("Arrastra cada boton a su sitio. La cruceta y el panel de 6 botones se mueven juntos; L3 y R3 por separado. Rojo = se tocan.",
+                "Drag each button into place. The d-pad and the 6-button panel move together; L3 and R3 separately. Red = overlap."));
+        help.setTextColor(Color.rgb(220, 220, 230));
+        help.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(11.5f));
         help.setGravity(Gravity.CENTER);
-        middle.addView(help);
+        help.setMaxLines(2);
+        help.setLineSpacing(0f, 1.05f);
+        help.setPadding(dp(4), dp(2), dp(4), dp(4));
+        root.addView(help, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        view = new EditorView(this);
+        root.addView(view, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER);
-        bar.setPadding(0, dp(12), 0, 0);
-        Button restore = button(t("Restablecer", "Reset"), Color.rgb(70, 70, 70));
-        Button cancel = button(t("Cancelar", "Cancel"), Color.rgb(70, 70, 70));
-        Button save = button(t("Guardar", "Save"), Color.rgb(255, 205, 0));
+        bar.setPadding(0, dp(4), 0, dp(2));
+        Button restore = button(t("Restablecer", "Reset"), Color.rgb(62, 62, 76), Color.WHITE);
+        Button cancel = button(t("Cancelar", "Cancel"), Color.rgb(62, 62, 76), Color.WHITE);
+        Button save = button(t("Guardar", "Save"), Color.rgb(255, 205, 0), Color.rgb(20, 20, 24));
         restore.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -112,13 +121,13 @@ public class ControlsEditor extends Activity {
             }
         });
         for (Button b : new Button[] {restore, cancel, save}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.leftMargin = dp(6);
-            lp.rightMargin = dp(6);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = dp(4);
+            lp.rightMargin = dp(4);
             bar.addView(b, lp);
         }
-        middle.addView(bar);
-        root.addView(middle, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        root.addView(bar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         setContentView(root);
         hideSystemBars();
     }
@@ -136,13 +145,21 @@ public class ControlsEditor extends Activity {
                 | View.SYSTEM_UI_FLAG_FULLSCREEN);
     }
 
-    Button button(String text, int color) {
+    Button button(String text, int color, int textColor) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
+        b.setTextColor(textColor);
         b.setBackgroundColor(color);
-        b.setMinWidth(dp(120));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(12));
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setIncludeFontPadding(false);
+        b.setPadding(dp(12), dp(6), dp(12), dp(6));
+        b.setStateListAnimator(null);
         return b;
     }
 
@@ -176,24 +193,50 @@ public class ControlsEditor extends Activity {
         return s.toString();
     }
 
-    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     final class EditorView extends View {
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF preview = new RectF();
         int group = -1;
         float lastX, lastY;
 
         EditorView(Context c) {
             super(c);
             paint.setTypeface(Typeface.DEFAULT_BOLD);
+            setBackgroundColor(Color.rgb(9, 9, 14));
         }
 
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            updatePreview();
+        }
+
+        void updatePreview() {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            int dw = getResources().getDisplayMetrics().widthPixels;
+            int dh = getResources().getDisplayMetrics().heightPixels;
+            float aspect = Math.max(1, Math.max(dw, dh)) / (float) Math.max(1, Math.min(dw, dh));
+            float pw = w, ph = w / aspect;
+            if (ph > h) {
+                ph = h;
+                pw = h * aspect;
+            }
+            float left = (w - pw) / 2f, top = (h - ph) / 2f;
+            preview.set(left, top, left + pw, top + ph);
+        }
+
+        float previewWidth() { return Math.max(1f, preview.width()); }
+        float previewHeight() { return Math.max(1f, preview.height()); }
+
         float radius(int i) {  // pixels: the stick's ring keeps its size, the buttons follow NX_TOUCH_SIZE
-            return pos[i][2] * (i == STICK ? 1 : sizeScale) * getHeight();
+            return pos[i][2] * (i == STICK ? 1 : sizeScale) * previewHeight();
         }
 
         boolean touches(int i) {
-            float w = getWidth(), h = getHeight();
+            float w = previewWidth(), h = previewHeight();
             for (int j = 0; j < NAMES.length; j++)
                 if (GROUP[j] != GROUP[i]
                         && Math.hypot((pos[i][0] - pos[j][0]) * w, (pos[i][1] - pos[j][1]) * h) < radius(i) + radius(j))
@@ -203,9 +246,19 @@ public class ControlsEditor extends Activity {
 
         @Override
         protected void onDraw(Canvas c) {
-            float w = getWidth(), h = getHeight();
+            if (preview.width() <= 0) updatePreview();
+            float left = preview.left, top = preview.top;
+            float w = previewWidth(), h = previewHeight();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.rgb(14, 14, 22));
+            c.drawRect(preview, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1));
+            paint.setColor(Color.argb(70, 255, 255, 255));
+            c.drawRect(preview, paint);
+
             for (int i = 0; i < NAMES.length; i++) {
-                float cx = pos[i][0] * w, cy = pos[i][1] * h, r = radius(i);
+                float cx = left + pos[i][0] * w, cy = top + pos[i][1] * h, r = radius(i);
                 boolean bad = touches(i), held = GROUP[i] == group;
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(bad ? Color.argb(150, 230, 0, 18) : Color.argb(held ? 140 : 80, 255, 255, 255));
@@ -225,27 +278,36 @@ public class ControlsEditor extends Activity {
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            float w = getWidth(), h = getHeight();
+            if (preview.width() <= 0) updatePreview();
+            float left = preview.left, top = preview.top;
+            float w = previewWidth(), h = previewHeight();
+            float x = e.getX(), y = e.getY();
+            if (x < left || x > preview.right || y < top || y > preview.bottom) {
+                group = -1;
+                invalidate();
+                return false;
+            }
+            float px = (x - left) / w, py = (y - top) / h;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
                     group = -1;
                     float best = 1e9f;
                     for (int i = 0; i < NAMES.length; i++) {
-                        float d = (float) Math.hypot(e.getX() - pos[i][0] * w, e.getY() - pos[i][1] * h) / radius(i);
+                        float d = (float) Math.hypot(px - pos[i][0], py - pos[i][1]) * h / radius(i);
                         if (d < 1.3f && d < best) {
                             best = d;
                             group = GROUP[i];
                         }
                     }
-                    lastX = e.getX();
-                    lastY = e.getY();
+                    lastX = x;
+                    lastY = y;
                     invalidate();
                     return true;
                 }
                 case MotionEvent.ACTION_MOVE: {
                     if (group < 0) return true;
-                    float dx = (e.getX() - lastX) / w, dy = (e.getY() - lastY) / h;
-                    // The whole group stays on screen: the move is cut where its first member would leave it.
+                    float dx = (x - lastX) / w, dy = (y - lastY) / h;
+                    // The whole group stays inside the preview: the move is cut where its first member would leave it.
                     for (int i = 0; i < NAMES.length; i++) {
                         if (GROUP[i] != group) continue;
                         float rx = radius(i) / w, ry = radius(i) / h;
@@ -257,8 +319,8 @@ public class ControlsEditor extends Activity {
                             pos[i][0] += dx;
                             pos[i][1] += dy;
                         }
-                    lastX = e.getX();
-                    lastY = e.getY();
+                    lastX = x;
+                    lastY = y;
                     invalidate();
                     return true;
                 }

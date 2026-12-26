@@ -370,7 +370,8 @@ class RmcTests(unittest.TestCase):
         other.pid = other_pid
         sent_other = []
         other.send_nex = lambda data: sent_other.append(data)
-        sess = type("Sess", (), {"owner": self.pid, "host": self.pid, "num_participants": 2})()
+        sess = type("Sess", (), {"owner": self.pid, "host": self.pid, "num_participants": 2,
+                                 "flags": 0x10})()
         try:
             srv.MATCH_SESSIONS[gid] = sess
             srv.MATCH_PARTICIPANTS[gid] = [self.pid, other_pid]
@@ -389,13 +390,22 @@ class RmcTests(unittest.TestCase):
             self.assertEqual(sess.host, other_pid)
             self.assertEqual(sess.num_participants, 1)
             self.assertEqual(srv.MATCH_PARTICIPANTS[gid], [other_pid])
-            self.assertEqual(len(sent_other), 1)
+            self.assertEqual(len(sent_other), 3)
             ev = self._notification(sent_other.pop(0))
-            self.assertEqual(ev.type, 3002)
+            self.assertEqual(ev.type, 3008)
             self.assertEqual(ev.pid, self.pid)
             self.assertEqual(ev.param1, gid)
             self.assertEqual(ev.param2, self.pid)
-            self.assertEqual(ev.param3, 1)
+            self.assertEqual(ev.param3, 0)
+            ev = self._notification(sent_other.pop(0))
+            self.assertEqual(ev.type, 4000)
+            self.assertEqual(ev.pid, self.pid)
+            self.assertEqual(ev.param1, gid)
+            self.assertEqual(ev.param2, other_pid)
+            ev = self._notification(sent_other.pop(0))
+            self.assertEqual(ev.type, 110000)
+            self.assertEqual(ev.pid, self.pid)
+            self.assertEqual(ev.param1, gid)
             # The remaining (now owner) player leaves too: the room is dissolved and it gets 109000.
             out = streams.StreamOut(self.session.settings)
             out.u32(gid)
@@ -410,6 +420,107 @@ class RmcTests(unittest.TestCase):
             ev = self._notification(sent_other.pop(0))
             self.assertEqual(ev.type, 109000)
             self.assertEqual(ev.pid, other_pid)
+            self.assertEqual(ev.param1, gid)
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
+    def test_p4au_guest_end_participation_notifies_leaver_and_owner(self):
+        """P4AU rooms use flags 0x600: EndParticipation sends 3008 to every original participant,
+        including the leaver, otherwise the leaver's UI hangs/crashes while the host updates slowly."""
+        from nintendo.nex import notification, streams
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        old_conns = dict(srv.CONNECTIONS)
+        gid = 513
+        host_pid = 987660
+        guest_pid = 987661
+        host = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23460))
+        guest = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23461))
+        host.pid, guest.pid = host_pid, guest_pid
+        host.client = {"type": 10, "port": 31, "srv_port": 30}
+        guest.client = {"type": 10, "port": 32, "srv_port": 30}
+        sent_host, sent_guest = [], []
+        host.send_nex = lambda data: sent_host.append(data)
+        guest.send_nex = lambda data: sent_guest.append(data)
+        sess = type("Sess", (), {"owner": host_pid, "host": host_pid, "num_participants": 2,
+                                 "flags": 0x600})()
+        try:
+            srv.MATCH_SESSIONS[gid] = sess
+            srv.MATCH_PARTICIPANTS[gid] = [host_pid, guest_pid]
+            srv.CONNECTIONS[host_pid] = host
+            srv.CONNECTIONS[guest_pid] = guest
+            out = streams.StreamOut(guest.settings)
+            out.u32(gid)
+            out.string("bye")
+            guest.dispatch_nex({"request": True, "protocol": 0x32, "call_id": 80, "method": 1,
+                                "body": out.get()})
+            ok, call_id, method, body = _rmc_response_ok(sent_guest.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(call_id, 80)
+            self.assertEqual(body, b"\x01")
+            self.assertEqual(sess.owner, host_pid)
+            self.assertEqual(sess.host, host_pid)
+            self.assertEqual(sess.num_participants, 1)
+            self.assertEqual(srv.MATCH_PARTICIPANTS[gid], [host_pid])
+            self.assertEqual(len(sent_host), 1)
+            self.assertEqual(len(sent_guest), 1)
+            st = streams.StreamIn(sent_host.pop(0)[13:], host.settings)
+            ev_host = st.extract(notification.NotificationEvent)
+            st = streams.StreamIn(sent_guest.pop(0)[13:], guest.settings)
+            ev_guest = st.extract(notification.NotificationEvent)
+            for ev in (ev_host, ev_guest):
+                self.assertEqual(ev.type, 3008)
+                self.assertEqual(ev.pid, guest_pid)
+                self.assertEqual(ev.param1, gid)
+                self.assertEqual(ev.param2, guest_pid)
+                self.assertEqual(ev.text, "bye")
+                self.assertEqual(ev.param3, 0)
+        finally:
+            srv.MATCH_SESSIONS.clear()
+            srv.MATCH_SESSIONS.update(old_sessions)
+            srv.MATCH_PARTICIPANTS.clear()
+            srv.MATCH_PARTICIPANTS.update(old_parts)
+            srv.CONNECTIONS.clear()
+            srv.CONNECTIONS.update(old_conns)
+
+    def test_p4au_owner_end_participation_dissolves_room(self):
+        from nintendo.nex import notification, streams
+        old_sessions = dict(srv.MATCH_SESSIONS)
+        old_parts = {k: list(v) for k, v in srv.MATCH_PARTICIPANTS.items()}
+        old_conns = dict(srv.CONNECTIONS)
+        gid = 514
+        guest_pid = 987662
+        guest = srv.PrudpSession(DummyConn(), ("127.0.0.1", 23462))
+        guest.pid = guest_pid
+        guest.client = {"type": 10, "port": 32, "srv_port": 30}
+        sent_guest = []
+        guest.send_nex = lambda data: sent_guest.append(data)
+        sess = type("Sess", (), {"owner": self.pid, "host": self.pid, "num_participants": 2, "flags": 0x600})()
+        try:
+            srv.MATCH_SESSIONS[gid] = sess
+            srv.MATCH_PARTICIPANTS[gid] = [self.pid, guest_pid]
+            srv.CONNECTIONS[self.pid] = self.session
+            srv.CONNECTIONS[guest_pid] = guest
+            out = streams.StreamOut(self.session.settings)
+            out.u32(gid)
+            out.string("host leaves")
+            self.session.dispatch_nex({"request": True, "protocol": 0x32, "call_id": 81, "method": 1,
+                                       "body": out.get()})
+            ok, _, _, body = _rmc_response_ok(self.sent.pop(0))
+            self.assertTrue(ok)
+            self.assertEqual(body, b"\x01")
+            self.assertNotIn(gid, srv.MATCH_SESSIONS)
+            self.assertNotIn(gid, srv.MATCH_PARTICIPANTS)
+            self.assertEqual(len(sent_guest), 1)
+            st = streams.StreamIn(sent_guest.pop(0)[13:], guest.settings)
+            ev = st.extract(notification.NotificationEvent)
+            self.assertEqual(ev.type, 109000)
+            self.assertEqual(ev.pid, self.pid)
             self.assertEqual(ev.param1, gid)
         finally:
             srv.MATCH_SESSIONS.clear()
@@ -470,7 +581,8 @@ class RmcTests(unittest.TestCase):
         sent2, sent3 = [], []
         s2.send_nex = lambda data: sent2.append(data)
         s3.send_nex = lambda data: sent3.append(data)
-        sess = type("Sess", (), {"owner": self.pid, "host": self.pid, "num_participants": 3})()
+        sess = type("Sess", (), {"owner": self.pid, "host": self.pid, "num_participants": 3,
+                                 "flags": 0x10})()
         try:
             srv.MATCH_SESSIONS[gid] = sess
             srv.MATCH_PARTICIPANTS[gid] = [self.pid, p2, p3]
@@ -482,12 +594,20 @@ class RmcTests(unittest.TestCase):
             self.assertEqual(sess.host, p2)
             self.assertEqual(sess.num_participants, 2)
             for sent in (sent2, sent3):
-                self.assertEqual(len(sent), 1)
+                self.assertEqual(len(sent), 3)
                 ev = self._notification(sent.pop(0))
-                self.assertEqual(ev.type, 3002)
+                self.assertEqual(ev.type, 3007)
                 self.assertEqual(ev.pid, self.pid)
                 self.assertEqual(ev.param1, gid)
-                self.assertEqual(ev.param3, 2)
+                self.assertEqual(ev.param2, self.pid)
+                self.assertEqual(ev.param3, 0)
+                ev = self._notification(sent.pop(0))
+                self.assertEqual(ev.type, 4000)
+                self.assertEqual(ev.param1, gid)
+                self.assertEqual(ev.param2, p2)
+                ev = self._notification(sent.pop(0))
+                self.assertEqual(ev.type, 110000)
+                self.assertEqual(ev.param1, gid)
         finally:
             srv.MATCH_SESSIONS.clear()
             srv.MATCH_SESSIONS.update(old_sessions)

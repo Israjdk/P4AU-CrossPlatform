@@ -308,17 +308,26 @@ juego (`0x1234ABCD5678EF90`):
   genérico en `<data root>/local_pid` en vez de usar el PID integrado.
 - El servidor registra `PRUDP duplicate pid=...: closed previous connection ...` si detecta una colisión.
 
-### Notificaciones NEX (2026-12-25): disolver sala no debe colgar la UI
+### Notificaciones NEX (2026-12-25): salir/disolver sala sin colgar la UI
 
 Las notificaciones usan los tipos estándar de NEX (`NotificationEvent.type = categoría*1000 + subtipo`):
 
-- `3001` (nuevo participante): el cliente la espera tras crear/unirse a una sala; sin ella la UI se queda en
-  "Creando...".
-- `3002` (participación cancelada): aviso a los participantes restantes cuando alguien sale.
-- `109000` (gathering unregistered): debe enviarse a **todos** los participantes, incluido el dueño, al atender
-  `MatchMaking::UnregisterGathering`/`UnregisterGatherings`. Sin esta notificación la confirmación de "disolver
-  sala" desaparece pero la pantalla de la sala queda congelada indefinidamente (la UI espera el evento). El servidor
-  la envía después de la respuesta `bool true` con `pid=owner`, `param1=gid` (`tests/test_p4au_online.py` lo cubre).
+- `3001` (nuevo participante): se envía a todos los participantes y a cada participante existente sobre el nuevo;
+  el cliente la espera tras crear/unirse a una sala (sin ella la UI se queda en "Creando...").
+- `3002` (participación cancelada): `MatchMaking::CancelParticipation`.
+- `3007` (participante desconectado): limpieza al cerrarse la conexión.
+- `3008` (participación terminada): `MatchMakingExt::EndParticipation` (protocolo 0x32). Las salas de P4AU se crean
+  con `Gathering::m_uiFlags = 0x600` (flags de notificar eventos de participación a todos): `3008` debe enviarse a
+  **todos** los participantes originales, **incluido el que se sale**, después de la respuesta `bool true`. Sin ese
+  `3008` el cliente que se sale se queda colgado/crashea y el host tarda en actualizar la sala.
+- En `3002`/`3007`/`3008`: `pidSource = participante`, `param1 = gid`, `param2 = participante`, `text = mensaje`,
+  `param3 = 0`. Si la sala no tiene el flag de notificar a todos, solo se avisa al dueño (salvo migración de dueño).
+- `4000` (cambio de dueño) y `110000` (cambio de host): al migrar la propiedad si la sala tiene el flag
+  `MigrateOwner` (0x10). Sin ese flag, si el dueño sale o se desconecta la sala se disuelve y se manda `109000` a los
+  restantes (comportamiento de P4AU).
+- `109000` (gathering unregistered): al atender `MatchMaking::UnregisterGathering`/`UnregisterGatherings` se envía a
+  todos los participantes, incluido el dueño, tras la respuesta `bool true`; sin ella la confirmación de "disolver
+  sala" desaparece pero la pantalla queda congelada esperando el evento (`tests/test_p4au_online.py` lo cubre).
 
 ## Limitaciones conocidas
 

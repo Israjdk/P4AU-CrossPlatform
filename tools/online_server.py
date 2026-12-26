@@ -180,60 +180,156 @@ AUTH_SESSIONS = []   # [(session_key, client_pid, settings)] from ValidateAndReq
 CONNECTIONS = {}     # client_pid -> PrudpSession (secure server connection), for notifications
 
 
+# NEX notification types (Protocol 14 NotificationEvent.type).
+NOTIF_PARTICIPANT_JOINED = 3001
+NOTIF_PARTICIPATION_CANCELLED = 3002
+NOTIF_PARTICIPANT_DISCONNECTED = 3007
+NOTIF_PARTICIPATION_ENDED = 3008
+NOTIF_OWNERSHIP_CHANGED = 4000
+NOTIF_GATHERING_UNREGISTERED = 109000
+NOTIF_HOST_CHANGED = 110000
+# Gathering flags (Gathering::m_uiFlags). P4AU creates rooms with 0x600, which asks the server to deliver
+# participation events to every participant (including the one leaving).
+GATHERING_FLAG_MIGRATE_OWNER = 0x10
+GATHERING_FLAG_NOTIFY_ALL = 0x200
+GATHERING_FLAG_NOTIFY_ALL_REPRODUCIBLE = 0x400
+
+
 def _remove_room_participant(gid, pid):
     """Remove pid from a gathering without leaving stale owner/host pointers.
 
-    Returns the state the caller needs to notify the other clients (outside LOCK). A room whose last
-    participant leaves is deleted; if the owner/host leaves while others remain, ownership migrates to a
-    remaining participant so that client can still dissolve/leave the room.
+    Standard NEX behaviour: the last participant closes the room; when the owner leaves, the room is
+    unregistered unless the gathering has the MigrateOwner flag (0x10), in which case ownership/host move
+    to a remaining participant. Returns the state the caller needs to notify the clients outside LOCK.
     """
     with LOCK:
         sess = MATCH_SESSIONS.get(gid)
         parts = MATCH_PARTICIPANTS.get(gid)
         old_parts = list(parts or [])
-        if parts is not None and pid in parts:
+        was_member = parts is not None and pid in parts
+        if was_member:
             parts.remove(pid)
         owner = int(getattr(sess, "owner", 0) or 0) if sess is not None else 0
         host = int(getattr(sess, "host", 0) or 0) if sess is not None else 0
-        host_changed = False
+        flags = int(getattr(sess, "flags", 0) or 0) if sess is not None else 0
         remaining = list(parts or [])
-        dissolved = not remaining
-        if sess is not None:
-            if remaining:
-                sess.num_participants = len(remaining)
-                if host == pid or owner == pid:
-                    new_owner = remaining[0]
-                    sess.host = new_owner
-                    sess.owner = new_owner
-                    owner = host = new_owner
-                    host_changed = True
-            else:
-                MATCH_SESSIONS.pop(gid, None)
+        owner_left = was_member and owner == pid
+        host_left = was_member and host == pid
+        owner_changed = False
+        host_changed = False
+        dissolved = False
+        reason = ""
+        new_owner = owner or host or pid
+        if was_member:
+            if sess is not None:
+                if not remaining:
+                    MATCH_SESSIONS.pop(gid, None)
+                    MATCH_PARTICIPANTS.pop(gid, None)
+                    dissolved = True
+                    reason = "empty"
+                elif owner_left and not (flags & GATHERING_FLAG_MIGRATE_OWNER):
+                    # Without MigrateOwner the gathering dies with its owner (P4AU uses flags 0x600,
+                    # so a host leaving the lobby closes the room for everyone).
+                    MATCH_SESSIONS.pop(gid, None)
+                    MATCH_PARTICIPANTS.pop(gid, None)
+                    dissolved = True
+                    reason = "owner_left"
+                    new_owner = pid
+                else:
+                    sess.num_participants = len(remaining)
+                    if owner_left or host_left:
+                        if owner_left:
+                            new_owner = remaining[0]
+                            sess.owner = new_owner
+                            owner_changed = True
+                        if host_left or owner_left:
+                            if host_left:
+                                new_host = remaining[0] if owner_left else (owner or remaining[0])
+                                sess.host = new_host
+                                host_changed = True
+                        owner = int(getattr(sess, "owner", 0) or 0)
+                        host = int(getattr(sess, "host", 0) or 0)
+                        new_owner = owner or host or new_owner
+            elif parts is not None and not parts:
                 MATCH_PARTICIPANTS.pop(gid, None)
-        elif parts is not None and not parts:
-            MATCH_PARTICIPANTS.pop(gid, None)
+                dissolved = True
+                reason = "empty"
         return {
             "gid": gid,
             "pid": pid,
             "old_parts": old_parts,
             "remaining": remaining,
+            "was_member": was_member,
+            "flags": flags,
             "dissolved": dissolved,
+            "reason": reason,
             "owner": owner or host or pid,
+            "host": host,
+            "new_owner": new_owner,
+            "owner_left": owner_left,
+            "owner_changed": owner_changed,
             "host_changed": host_changed,
         }
 
 
-def _notify_room_leave(session, info, message="", include_leaver_for_dissolve=True):
-    """Send the NEX notifications a leave/room dissolution needs (3002 / 109000)."""
+def _participation_targets(info, include_leaver=True):
+    """Who receives 3002/3007/3008 notifications for a participation change.
+
+    With the notify-all gathering flags every original participant receives them (including the player
+    who left; P4AU waits for its own 3008 after EndParticipation). Otherwise only the owner does.
+    """
+    old_parts = list(info.get("old_parts") or [])
+    pid = info["pid"]
+    remaining = list(info.get("remaining") or [])
+    flags = int(info.get("flags") or 0)
+    if flags & (GATHERING_FLAG_NOTIFY_ALL | GATHERING_FLAG_NOTIFY_ALL_REPRODUCIBLE):
+        targets = old_parts
+    elif info.get("owner_changed"):
+        targets = remaining
+    else:
+        owner = int(info.get("owner") or 0)
+        targets = [owner] if owner else []
+    if not include_leaver:
+        targets = [t for t in targets if t != pid]
+    seen = set()
+    out = []
+    for t in targets:
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def _send_notif(conn, kind, source_pid, gid, p2=0, text="", p3=0, label="notification"):
+    try:
+        conn.send_notification(kind, source_pid, gid, p2, text or "", p3)
+        return True
+    except Exception as e:
+        emit(f"{now()} MM    {label} kind={kind} gid={gid} to pid={getattr(conn, 'pid', '?')} failed: {e}")
+        return False
+
+
+def _notify_room_leave(session, info, kind=NOTIF_PARTICIPATION_ENDED, message="", include_leaver=True,
+                       include_leaver_for_dissolve=True):
+    """Send the NEX notifications for a leave/dissolution.
+
+    EndParticipation -> 3008, CancelParticipation -> 3002, disconnect -> 3007, and 109000 when the
+    gathering is unregistered. Field layout matches NEX: pidSource=leaver, param1=gid, param2=leaver pid.
+    """
+    if not info.get("was_member"):
+        return
     pid = info["pid"]
     gid = info["gid"]
-    remaining = info["remaining"]
     if info["dissolved"]:
-        targets = list(info["old_parts"])
-        if not targets:
-            return
-        if pid not in targets:
-            targets.append(pid)
+        if info["reason"] == "owner_left":
+            # The owner left without MigrateOwner: everyone still in the room gets 109000.
+            targets = list(info["remaining"])
+        elif info["reason"] == "empty":
+            # The last participant leaving can still need 109000 (P4AU waits for it before closing the room
+            # screen); on disconnect the leaver is gone, so there is nobody to notify.
+            targets = list(info["old_parts"]) if include_leaver_for_dissolve else []
+        else:
+            targets = list(info["old_parts"]) if include_leaver_for_dissolve else list(info["remaining"])
         for target in targets:
             if target == pid and not include_leaver_for_dissolve:
                 continue
@@ -242,21 +338,30 @@ def _notify_room_leave(session, info, message="", include_leaver_for_dissolve=Tr
                 conn = session
             if conn is None:
                 continue
-            try:
-                conn.send_notification(109000, info["owner"], gid, 0, "", 0)
-            except Exception as e:
-                emit(f"{now()} MM    unregister notification gid={gid} to pid={target} failed: {e}")
+            _send_notif(conn, NOTIF_GATHERING_UNREGISTERED, pid, gid, 0, "", 0, "unregister notification")
         return
-    for target in remaining:
+
+    # Participation event (3008/3002/3007): source = the leaving participant.
+    for target in _participation_targets(info, include_leaver=include_leaver):
         conn = CONNECTIONS.get(target)
         if conn is None and target == pid:
             conn = session
         if conn is None:
             continue
-        try:
-            conn.send_notification(3002, pid, gid, pid, message or "", len(remaining))
-        except Exception as e:
-            emit(f"{now()} MM    leave notification gid={gid} to pid={target} failed: {e}")
+        _send_notif(conn, kind, pid, gid, pid, message, 0, "participation notification")
+
+    # Ownership/host migration notifications (only when MigrateOwner is set and the owner left).
+    if info.get("owner_changed") or info.get("host_changed"):
+        # Participation events above already reached targets; ownership changed goes to remaining players.
+        for target in list(info["remaining"]):
+            conn = CONNECTIONS.get(target)
+            if conn is None:
+                continue
+            if info.get("owner_changed"):
+                _send_notif(conn, NOTIF_OWNERSHIP_CHANGED, pid, gid,
+                            int(info.get("new_owner") or 0), "", 0, "ownership notification")
+            if info.get("host_changed"):
+                _send_notif(conn, NOTIF_HOST_CHANGED, pid, gid, 0, "", 0, "host notification")
 
 DATASTORE = {}       # data_id -> bytes (uploaded object body)
 DATASTORE_META = {}  # data_id -> dict (name, size, owner, persistence, ...)
@@ -666,24 +771,17 @@ class PrudpSession:
         """Send one NEX RMC message as a reliable PRUDP DATA packet (assumed to fit in one fragment)."""
         if not self.client:
             return
-        pkt = {
-            "type": TYPE_DATA,
-            "flags": FLAG_RELIABLE | FLAG_NEED_ACK | FLAG_HAS_SIZE,
-            "type_name": "DATA",
-            "src_type": self.client["type"],
-            "src_port": self.client["srv_port"],
-            "dst_type": self.client["type"],
-            "dst_port": self.client["port"],
-            "packet_id": self.send_seq,
-            "fragment_id": 0,
-        }
-        self.send_seq = (self.send_seq + 1) & 0xFFFF
-        emit(f"{now()} NEX-> message {len(message)}B (seq {pkt['packet_id']})")
-        data = lite_encode(pkt["type"], pkt["flags"], pkt["src_type"], pkt["src_port"],
-                           pkt["dst_type"], pkt["dst_port"], pkt["packet_id"], [], message,
-                           pkt["fragment_id"])
+        # Allocate the PRUDP packet id and write the frame under the same lock: notifications can be
+        # pushed from another session's thread (e.g. a leaver notifying the host), and an out-of-order
+        # packet id would make the client wait/retransmit before delivering it.
         with self.send_lock:
+            packet_id = self.send_seq
+            self.send_seq = (self.send_seq + 1) & 0xFFFF
+            data = lite_encode(TYPE_DATA, FLAG_RELIABLE | FLAG_NEED_ACK | FLAG_HAS_SIZE,
+                               self.client["type"], self.client["srv_port"],
+                               self.client["type"], self.client["port"], packet_id, [], message, 0)
             ws_send(self.conn, 0x2, data)
+        emit(f"{now()} NEX-> message {len(message)}B (seq {packet_id})")
 
     def handle_nex(self, message):
         req = rmc_request_decode(message)
@@ -712,8 +810,9 @@ class PrudpSession:
     def send_request(self, protocol, method, body, label=""):
         """Send a server-initiated RMC request (e.g. Notification, InitiateProbe) to this client."""
         global NEXT_RMC_CALL
-        call_id = NEXT_RMC_CALL
-        NEXT_RMC_CALL += 1
+        with LOCK:
+            call_id = NEXT_RMC_CALL
+            NEXT_RMC_CALL += 1
         proto = protocol if protocol < 0x80 else 0x7F
         if protocol < 0x80:
             head = struct.pack("<BBII", proto | 0x80, 0, 0, 0)  # placeholder, rewritten below
@@ -773,7 +872,7 @@ class PrudpSession:
                 info = _remove_room_participant(gid, pid)
                 room_infos.append(info)
                 if info["dissolved"]:
-                    emit(f"{now()} MM    room gid={gid} closed (no participants left)")
+                    emit(f"{now()} MM    room gid={gid} closed ({info['reason']}); remaining={info['remaining']}")
                 else:
                     emit(f"{now()} MM    pid={pid} removed from room gid={gid}; remaining={info['remaining']}")
             try:
@@ -781,9 +880,11 @@ class PrudpSession:
             except Exception:
                 pass
         for info in room_infos:
-            if not info["dissolved"]:
-                host_msg = "El host ha salido; la sala sigue abierta" if info["host_changed"] else ""
-                _notify_room_leave(self, info, host_msg, include_leaver_for_dissolve=False)
+            if not info.get("was_member"):
+                continue
+            host_msg = "El host ha salido; la sala sigue abierta" if info.get("host_changed") else ""
+            _notify_room_leave(self, info, kind=NOTIF_PARTICIPANT_DISCONNECTED, message=host_msg,
+                               include_leaver=False, include_leaver_for_dissolve=False)
         emit(f"{now()} NEX   session closed pid={pid}")
 
     def dispatch_nex(self, req):
@@ -1758,7 +1859,7 @@ def _matchmaking(self, req):
         return
     self.send_result(req, out.get())
     if method == 12:
-        _notify_room_leave(self, info, msg)
+        _notify_room_leave(self, info, kind=NOTIF_PARTICIPATION_CANCELLED, message=msg)
 
 
 def _matchmaking_ext(self, req):
@@ -1775,7 +1876,7 @@ def _matchmaking_ext(self, req):
              f"remaining={info['remaining']} dissolved={info['dissolved']} owner={info['owner']}")
         out.bool(True)
         self.send_result(req, out.get())
-        _notify_room_leave(self, info, msg)
+        _notify_room_leave(self, info, kind=NOTIF_PARTICIPATION_ENDED, message=msg)
         return
     elif method == 2:  # EndParticipation? no: protocol 0x32 method 2 is GetParticipants in this variant
         gid = st.u32()
