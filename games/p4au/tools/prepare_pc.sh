@@ -16,13 +16,21 @@ keys="$1"; tkeys="$2"; nsp="$3"
 skipImport=0; [ "${4:-}" = "--skip-import" ] && skipImport=1
 title=010075A016A3A000   # P4AU US 1.0.0 (v0)
 
+# Free the old full extracted RomFS (~15 GB): the launcher reads the NSP/XCI in place.
+if [ -d private/p4au/extract/romfs ]; then
+    find private/p4au/extract/romfs -mindepth 1 -maxdepth 1 ! -name data -exec rm -rf {} +
+    if [ -d private/p4au/extract/romfs/data ]; then
+        find private/p4au/extract/romfs/data -mindepth 1 -maxdepth 1 ! -name shader -exec rm -rf {} +
+    fi
+fi
+
 if [ "$skipImport" = 0 ]; then
     if [ ! -x private/build/importer/nximport ]; then
         CC=clang CXX=clang++ cmake -S android/importer -B private/build/importer -G Ninja
         ninja -C private/build/importer nximport
     fi
-    echo "== import (~2.5 min for the NSP, 9,061 files, ~15.5 GB)"
-    private/build/importer/nximport --exefs --title "$title" --out private/p4au "$keys" "$tkeys" "$nsp"
+    echo "== import (solo exefs y shaders; el juego se lee de la ROM sin duplicarla, ~20 MB)"
+    private/build/importer/nximport --exefs --shaders-only --title "$title" --out private/p4au "$keys" "$tkeys" "$nsp"
 fi
 
 echo "== recomp main (~25 s)"

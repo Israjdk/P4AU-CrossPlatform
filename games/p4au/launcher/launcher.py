@@ -755,6 +755,13 @@ def play_game(ui, cfg):
         "NX_HANDHELD": "1",
         "NX_LOG": str(DATA_ROOT / "nx.log"),
     })
+    # Read the game directly from the player's NSP/XCI instead of the old ~15 GB extracted RomFS copy.
+    last_rom = str(cfg.get("last_rom") or "")
+    last_keys = str(cfg.get("last_keys") or "")
+    if last_rom and last_keys and Path(last_rom).is_file() and Path(last_keys).is_file():
+        env["NX_GAME_NSP"] = last_rom
+        env["NX_KEYS"] = last_keys
+        env["NX_TITLE_KEYS"] = last_keys
     server = cfg.get("server") or DEFAULT_SERVER
     nncs1 = cfg.get("nncs1") or DEFAULT_NNCS1
     nncs2 = cfg.get("nncs2") or DEFAULT_NNCS2

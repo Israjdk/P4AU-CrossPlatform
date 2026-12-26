@@ -57,6 +57,10 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 6. Cuando termine, pulsa **Jugar** en el launcher. El online privado ya viene configurado
    (`189.49.111.202:8080` / NNCS `189.49.111.202:10025`).
 
+> La instalación ocupa solo **~50 MB**: no se duplica la ROM. El launcher pasa `NX_GAME_NSP` y `NX_KEYS` al runtime,
+> que lee el `.nsp`/`.xci` original en su sitio. Si tenías una instalación anterior con `private\p4au\extract` de
+> ~15 GB, al ejecutar de nuevo **Instalar** se borra automáticamente el volcado antiguo y solo quedan los shaders.
+
 > En el primer arranque de la instalación, Zig y CMake se extraen dentro de `dependencias_windows\`; no se descarga
 > nada de internet. Si prefieres compilar desde el código fuente sin el ZIP, consulta
 > [Compilar en Windows](#compilar-en-windows).
@@ -430,7 +434,7 @@ el traductor de Ryujinx (`--check-system` / `--check-private` para comprobar).
 # 1) Dependencias (o instálalas a mano y ejecuta solo bash tools/setup_linux.sh)
 bash tools/setup_linux.sh --system
 
-# 2) Importar tu dump, recompilar main/sdk y traducir shaders (~15,5 GB en private/p4au)
+# 2) Importar tu dump, recompilar main/sdk y traducir shaders (~50 MB en private/p4au; la ROM se lee en su sitio)
 bash games/p4au/tools/prepare_pc.sh <prod.keys> <title.keys> <game.nsp>
 
 # 3) Compilar (genera private/p4au/build/p4au)

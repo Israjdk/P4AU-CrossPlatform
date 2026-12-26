@@ -1486,20 +1486,28 @@ int import_main(Run& run, const std::vector<InputFile>& inputs, std::string& err
     walk_romfs(dirs, files, 0, "", list, dir_list, 0);
     std::sort(list.begin(), list.end(), [](const RomfsFile& a, const RomfsFile& b) { return a.off < b.off; });
     uint64_t total = 0, remaining = 0;
+    size_t selected = 0;
     for (auto& f : list) {
         if (data_off + f.off + f.size > rom->size) fail("RomFS file %s lies outside the image", f.path.c_str());
+        if (opt.shaders_only && f.path.rfind("data/shader/", 0) != 0) continue;
+        selected++;
         total += f.size;
         if (!done_ok("extract/romfs/" + f.path, f.size)) remaining += f.size;
     }
-    run.log("romfs: %zu files, %zu folders, %.2f GB (%.2f GB still to write)", list.size(), dir_list.size(), double(total) / 1e9,
-            double(remaining) / 1e9);
+    run.log("romfs%s: %zu files, %zu folders, %.2f GB (%.2f GB still to write)",
+            opt.shaders_only ? " (shaders only)" : "", opt.shaders_only ? selected : list.size(), dir_list.size(),
+            double(total) / 1e9, double(remaining) / 1e9);
     check_space(root, remaining);
     mkdirs(root + "/extract/romfs");
-    for (auto& dname : dir_list) mkdirs(root + "/extract/romfs/" + dname);
+    for (auto& dname : dir_list) {
+        if (opt.shaders_only && dname.rfind("data/shader", 0) != 0) continue;
+        mkdirs(root + "/extract/romfs/" + dname);
+    }
     run.pr = {"romfs", 0, total, ""};
     run.report(true);
     std::vector<uint8_t> buf(kChunk);
     for (auto& f : list) {
+        if (opt.shaders_only && f.path.rfind("data/shader/", 0) != 0) continue;
         std::string rel = "extract/romfs/" + f.path;
         run.pr.item = f.path;
         if (done_ok(rel, f.size)) {
@@ -1538,7 +1546,7 @@ int import_main(Run& run, const std::vector<InputFile>& inputs, std::string& err
     }
     run.pr.phase = "done";
     run.report(true);
-    run.log("import complete: %zu RomFS files, %.2f GB", list.size(), double(total) / 1e9);
+    run.log("import complete: %zu RomFS files, %.2f GB", opt.shaders_only ? selected : list.size(), double(total) / 1e9);
     return 0;
 }
 

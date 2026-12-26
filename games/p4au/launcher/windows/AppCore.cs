@@ -656,6 +656,14 @@ public static class GameLauncher
         psi.Environment["NX_SHOW_FPS"] = "1";
         psi.Environment["NX_HANDHELD"] = "1";
         psi.Environment["NX_LOG"] = Path.Combine(paths.DataRoot, "nx.log");
+        // Read the game directly from the player's NSP/XCI instead of the old ~15 GB extracted RomFS copy.
+        if (!string.IsNullOrWhiteSpace(cfg.LastRom) && File.Exists(cfg.LastRom) &&
+            !string.IsNullOrWhiteSpace(cfg.LastKeys) && File.Exists(cfg.LastKeys))
+        {
+            psi.Environment["NX_GAME_NSP"] = cfg.LastRom;
+            psi.Environment["NX_KEYS"] = cfg.LastKeys;
+            psi.Environment["NX_TITLE_KEYS"] = cfg.LastKeys;
+        }
         string server = string.IsNullOrWhiteSpace(cfg.Server) ? Defaults.Server : cfg.Server;
         string nncs1 = string.IsNullOrWhiteSpace(cfg.Nncs1) ? Defaults.Nncs1 : cfg.Nncs1;
         string nncs2 = string.IsNullOrWhiteSpace(cfg.Nncs2) ? Defaults.Nncs2 : cfg.Nncs2;

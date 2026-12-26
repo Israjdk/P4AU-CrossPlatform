@@ -60,6 +60,16 @@ if (-not (Test-Path $py)) {
 
 $title = "010075A016A3A000"
 
+# Free the old full extracted RomFS (~15 GB): the launcher reads the NSP/XCI in place.
+$romfsOld = Join-Path $root "private\p4au\extract\romfs"
+if (Test-Path $romfsOld) {
+    Get-ChildItem -Path $romfsOld -Force | Where-Object { $_.Name -ne "data" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    $romfsData = Join-Path $romfsOld "data"
+    if (Test-Path $romfsData) {
+        Get-ChildItem -Path $romfsData -Force | Where-Object { $_.Name -ne "shader" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if (-not $SkipImport) {
     $importer = Join-Path $root "private\build\importer\nximport.exe"
     if (-not (Test-Path $importer)) {
@@ -88,8 +98,8 @@ if (-not $SkipImport) {
             }
         }
     }
-    Info "Importando la ROM (puede tardar ~2-3 min y ocupar ~15 GB)"
-    & $importer --exefs --title $title --out private/p4au $Keys $TitleKeys $Rom
+    Info "Importando la ROM (solo exefs y shaders; el juego se lee de la ROM sin duplicarla, ~20 MB)"
+    & $importer --exefs --shaders-only --title $title --out private/p4au $Keys $TitleKeys $Rom
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
