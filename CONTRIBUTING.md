@@ -12,6 +12,9 @@ Linux, Windows y Android.
 Los issues se abren en:
 https://github.com/Israjdk/P4AU-CrossPlatform/issues
 
+Para dudas rápidas, partidas, pruebas o hablar con la comunidad, también puedes entrar al Discord:
+https://discord.gg/W3YZJttT
+
 ## Cómo reportar un bug o fallo
 
 Incluye en el issue:

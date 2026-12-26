@@ -33,6 +33,12 @@ APK para Android y zips para Linux y Windows. Los zips incluyen launcher, códig
 privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
 claves, firmware ni datos del juego.**
 
+## Comunidad
+
+¿Dudas, partidas, pruebas, avisos o soporte? Entra al **Discord del proyecto**:
+
+**https://discord.gg/W3YZJttT**
+
 ## Estado
 
 - **Linux:** 60 fps, launcher gráfico en Python (sin compilar), instalación guiada desde ROM + `prod.keys`,
