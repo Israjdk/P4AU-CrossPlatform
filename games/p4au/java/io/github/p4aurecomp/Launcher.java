@@ -72,7 +72,7 @@ import org.json.JSONObject;
  */
 public class Launcher extends Activity {
     static final String DATA = "Persona 4 Arena Ultimax";
-    static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5;
+    static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5, PICK_UPDATE = 6;
 
     static final int BG = Color.rgb(12, 14, 20);
     static final int CARD = Color.rgb(24, 27, 36);
@@ -88,6 +88,10 @@ public class Launcher extends Activity {
     static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
     static final String DEFAULT_NEX_SERVER = "189.49.111.202:8080";
     static final String DEFAULT_NEX_NNCS = "189.49.111.202:10025";
+    static final String APP_VERSION = "1.1";
+    static final String GITHUB_LATEST_API =
+            "https://api.github.com/repos/Israjdk/P4AU-CrossPlatform/releases/latest";
+    boolean updateChecked = false, updateDownloading = false;
 
     final boolean es = isSpanish();
     final Map<String, String> config = new LinkedHashMap<>();
@@ -96,7 +100,7 @@ public class Launcher extends Activity {
 
     TextView status;
     Button play;
-    TextView gameSummary, keysSummary, onlineSummary, localUsersSummary, accountSummary, perfNote, driverName;
+    TextView gameSummary, updateSummary, keysSummary, onlineSummary, localUsersSummary, accountSummary, perfNote, driverName;
     static final long USER_UID_HI = 0x4e58485553455231L;
     static final int MAX_LOCAL_USERS = 8;
 
@@ -135,24 +139,30 @@ public class Launcher extends Activity {
     SharedPreferences prefs() { return getSharedPreferences("game", MODE_PRIVATE); }
     String gameUri() { return prefs().getString("uri", null); }
     String gameName() { return prefs().getString("name", ""); }
+    String updateUri() { return prefs().getString("update_uri", null); }
+    String updateName() { return prefs().getString("update_name", ""); }
+    String importKey() { return gameName() + "|" + updateName(); }
 
     static File keysFile(Context c, String name) { return new File(new File(c.getFilesDir(), "keys"), name); }
     boolean hasKeys() { return keysFile(this, "prod.keys").length() > 0; }
 
-    boolean gameReadable() {
-        if (gameUri() == null) return false;
-        try (ParcelFileDescriptor f = getContentResolver().openFileDescriptor(Uri.parse(gameUri()), "r")) {
+    boolean readableUri(String uri) {
+        if (uri == null) return false;
+        try (ParcelFileDescriptor f = getContentResolver().openFileDescriptor(Uri.parse(uri), "r")) {
             return f != null;
         } catch (Exception e) {
             return false;
         }
     }
 
+    boolean gameReadable() { return readableUri(gameUri()); }
+    boolean updateReadable() { return readableUri(updateUri()); }
+
     boolean prepared() {
         File note = new File(dataDir(), "spirv/import.txt");
         if (!note.canRead()) return false;
         try (BufferedReader r = new BufferedReader(new FileReader(note))) {
-            return gameName().equals(r.readLine());
+            return importKey().equals(r.readLine());
         } catch (Exception e) {
             return false;
         }
@@ -175,18 +185,29 @@ public class Launcher extends Activity {
     }
 
     void prepare() {
+        if (updateUri() == null || gameUri() == null) return;
         Intent i = new Intent(this, ImportActivity.class);
         i.putExtra(ImportActivity.EXTRA_URI, gameUri());
         i.putExtra(ImportActivity.EXTRA_NAME, gameName());
+        i.putExtra(ImportActivity.EXTRA_UPDATE_URI, updateUri());
+        i.putExtra(ImportActivity.EXTRA_UPDATE_NAME, updateName());
         startActivityForResult(i, PREPARE);
     }
 
     boolean openGameForRuntime() {
         try {
+            if (updateUri() == null) return false;
             ParcelFileDescriptor f = getContentResolver().openFileDescriptor(Uri.parse(gameUri()), "r");
-            if (f == null) return false;
+            ParcelFileDescriptor uf = getContentResolver().openFileDescriptor(Uri.parse(updateUri()), "r");
+            if (f == null || uf == null) {
+                if (f != null) f.close();
+                if (uf != null) uf.close();
+                return false;
+            }
             Os.setenv("NX_GAME_FD", String.valueOf(f.detachFd()), true);
             Os.setenv("NX_GAME_NAME", gameName(), true);
+            Os.setenv("NX_UPDATE_FD", String.valueOf(uf.detachFd()), true);
+            Os.setenv("NX_UPDATE_NAME", updateName(), true);
             Os.setenv("NX_KEYS", keysFile(this, "prod.keys").getPath(), true);
             File tk = keysFile(this, "title.keys");
             if (tk.exists()) Os.setenv("NX_TITLE_KEYS", tk.getPath(), true);
@@ -831,7 +852,20 @@ public class Launcher extends Activity {
         String name = displayName(uri);
         prefs().edit().putString("uri", uri.toString()).putString("name", name).apply();
         refresh();
-        if (hasKeys() && !prepared()) prepare();
+        if (updateUri() == null || !updateReadable()) pick(PICK_UPDATE, "*/*", false);
+        else if (hasKeys() && !prepared()) prepare();
+    }
+
+    void onUpdatePicked(Uri uri) {
+        try {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+        }
+        String name = displayName(uri);
+        prefs().edit().putString("update_uri", uri.toString()).putString("update_name", name).apply();
+        refresh();
+        if (gameUri() == null) pick(PICK_GAME, "*/*", false);
+        else if (hasKeys() && !prepared()) prepare();
     }
 
     // A home screen shortcut with the player's picture (cropped to a square; an adaptive icon, so the home screen gives
@@ -898,7 +932,7 @@ public class Launcher extends Activity {
         } else {
             Toast.makeText(this, t("Claves guardadas", "Keys saved"), Toast.LENGTH_SHORT).show();
             refresh();
-            if (gameUri() != null && !prepared()) prepare();
+            if (gameUri() != null && updateUri() != null && !prepared()) prepare();
         }
     }
 
@@ -1371,6 +1405,156 @@ public class Launcher extends Activity {
         refresh();
         hideSystemBars();
         autoLoginRememberedAsync();
+        checkForUpdates();
+    }
+
+    static int[] parseVersion(String value) {
+        String text = value == null ? "" : value.trim();
+        if (text.startsWith("v") || text.startsWith("V")) text = text.substring(1);
+        int dash = text.indexOf('-');
+        if (dash >= 0) text = text.substring(0, dash);
+        String[] parts = text.split("\\.");
+        int[] outv = new int[4];
+        for (int i = 0; i < Math.min(parts.length, 4); i++) {
+            try { outv[i] = Integer.parseInt(parts[i]); } catch (Exception ignored) { outv[i] = 0; }
+        }
+        return outv;
+    }
+
+    static boolean isNewerVersion(String latest, String current) {
+        int[] a = parseVersion(latest), b = parseVersion(current);
+        for (int i = 0; i < 4; i++) if (a[i] != b[i]) return a[i] > b[i];
+        return false;
+    }
+
+    void toastUpdate(String message) {
+        runOnUiThread(() -> {
+            if (!isFinishing()) Toast.makeText(Launcher.this, message, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    void checkForUpdates() {
+        checkForUpdates(false);
+    }
+
+    void checkForUpdates(boolean manual) {
+        if (!manual && (updateChecked || "1".equals(System.getenv("P4AU_NO_UPDATE_CHECK")))) return;
+        updateChecked = true;
+        if (updateDownloading) return;
+        if (manual) toastUpdate(t("Buscando actualización en GitHub...", "Checking GitHub for updates..."));
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(GITHUB_LATEST_API).openConnection();
+                c.setConnectTimeout(6000);
+                c.setReadTimeout(6000);
+                c.setRequestProperty("User-Agent", "P4AU-Launcher/" + APP_VERSION);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                if (c.getResponseCode() != 200) {
+                    if (manual) toastUpdate(t("No se pudo consultar GitHub.", "Could not check GitHub."));
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                }
+                JSONObject rel = new JSONObject(sb.toString());
+                final String tag = rel.optString("tag_name", "");
+                if (!isNewerVersion(tag, APP_VERSION)) {
+                    if (manual) toastUpdate(t("Ya tienes la última versión (" + APP_VERSION + ").",
+                            "You already have the latest version (" + APP_VERSION + ")."));
+                    return;
+                }
+                String url = "", name = "";
+                org.json.JSONArray assets = rel.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.optJSONObject(i);
+                        if (a == null) continue;
+                        String n = a.optString("name", ""), u = a.optString("browser_download_url", "");
+                        if (n.startsWith("P4AU-Android-") && n.endsWith(".apk") && !u.isEmpty()) {
+                            name = n; url = u; break;
+                        }
+                    }
+                }
+                if (url.isEmpty()) {
+                    if (manual) toastUpdate(t("La release no incluye APK para Android.",
+                            "The release does not include an Android APK."));
+                    return;
+                }
+                final String fUrl = url, fName = name, fTag = tag;
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    new AlertDialog.Builder(Launcher.this)
+                            .setTitle(t("Actualización disponible", "Update available"))
+                            .setMessage(t("Hay una nueva versión de P4AU (" + fTag + ").\nActualmente tienes "
+                                            + APP_VERSION + ".\n\n¿Descargar e instalar la actualización ahora?",
+                                    "P4AU " + fTag + " is available.\nYou have " + APP_VERSION
+                                            + ".\n\nDownload and install now?"))
+                            .setPositiveButton(t("Actualizar", "Update"),
+                                    (d, w) -> downloadUpdate(fUrl, fName, fTag))
+                            .setNegativeButton(t("Ahora no", "Later"), null)
+                            .show();
+                });
+            } catch (Exception e) {
+                if (manual) toastUpdate(t("No se pudo consultar GitHub.", "Could not check GitHub."));
+            }
+        }, "p4au-update-check").start();
+    }
+
+    void downloadUpdate(String url, String name, String tag) {
+        if (updateDownloading) return;
+        updateDownloading = true;
+        Toast.makeText(this, t("Descargando actualización " + tag + "...", "Downloading update " + tag + "..."),
+                Toast.LENGTH_LONG).show();
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(12000);
+                c.setReadTimeout(120000);
+                c.setRequestProperty("User-Agent", "P4AU-Launcher/" + APP_VERSION);
+                if (c.getResponseCode() != 200) throw new IllegalStateException("HTTP " + c.getResponseCode());
+                File apk = new File(getCacheDir(), UpdateProvider.APK);
+                try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                runOnUiThread(() -> { updateDownloading = false; installUpdate(tag); });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    updateDownloading = false;
+                    Toast.makeText(Launcher.this, t("No se pudo descargar la actualización: ", "Update download failed: ")
+                            + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "p4au-update-download").start();
+    }
+
+    void installUpdate(String tag) {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(this, t("Permite instalar aplicaciones desconocidas para P4AU y vuelve a intentar la actualización.",
+                    "Allow installing unknown apps for P4AU, then try the update again."), Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+        Uri uri = UpdateProvider.apkUri();
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(uri, "application/vnd.android.package-archive");
+        i.setClipData(android.content.ClipData.newRawUri("apk", uri));
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+            Toast.makeText(this, t("Instalando actualización " + tag + "...", "Installing update " + tag + "..."),
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, t("No se pudo abrir el instalador: ", "Could not open installer: ") + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
@@ -1432,6 +1616,11 @@ public class Launcher extends Activity {
         addSummaryRow(gameCard, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), gameSummary,
                 t("Elegir", "Choose"), new View.OnClickListener() {
                     @Override public void onClick(View v) { pick(PICK_GAME, "*/*", false); }
+                });
+        updateSummary = new TextView(this);
+        addSummaryRow(gameCard, t("Actualización 1.0.2 (.nsp / .xci)", "Update 1.0.2 (.nsp / .xci)"), updateSummary,
+                t("Elegir", "Choose"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { pick(PICK_UPDATE, "*/*", false); }
                 });
         keysSummary = new TextView(this);
         addSummaryRow(gameCard, t("Claves (prod.keys)", "Keys (prod.keys)"), keysSummary,
@@ -1600,10 +1789,18 @@ public class Launcher extends Activity {
         });
         addRow(sysCard, t("Registros de errores", "Debug logs"),
                 t("Guarda logcat + nx.log en Descargas.", "Saves logcat + nx.log to Downloads."), logBtn);
+
+        Button updateAppBtn = button(t("Buscar actualización", "Check for updates"), false);
+        updateAppBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { checkForUpdates(true); }
+        });
+        addRow(sysCard, t("Actualización de la app", "App update"),
+                t("Versión " + APP_VERSION + " · detecta y descarga nuevas releases de GitHub.",
+                        "Version " + APP_VERSION + " · detects and downloads new GitHub releases."), updateAppBtn);
         content.addView(sysCard);
 
-        TextView footer = labelView(t("Build privada · datos del juego en el teléfono, nada se publica.",
-                        "Private build · game data stays on the phone, nothing is published."), 11, MUTED);
+        TextView footer = labelView(t("P4AU Launcher v" + APP_VERSION + " · Build privada · datos del juego en el teléfono, nada se publica.",
+                        "P4AU Launcher v" + APP_VERSION + " · Private build · game data stays on the phone, nothing is published."), 11, MUTED);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(4), 0, dp(4));
         content.addView(footer);
@@ -1656,7 +1853,8 @@ public class Launcher extends Activity {
             return false;
         }
         if (gameUri() != null) {
-            if (!hasKeys()) pick(PICK_KEYS, "*/*", true);
+            if (updateUri() == null || !updateReadable()) pick(PICK_UPDATE, "*/*", false);
+            else if (!hasKeys()) pick(PICK_KEYS, "*/*", true);
             else if (!prepared()) prepare();
             else return true;
             return false;
@@ -1739,6 +1937,11 @@ public class Launcher extends Activity {
                 String gn = gameName();
                 gameSummary.setText(gn == null || gn.isEmpty() ? t("Sin archivo seleccionado", "No file selected") : gn);
             }
+            if (updateSummary != null) {
+                String un = updateName();
+                updateSummary.setText(un == null || un.isEmpty() ? t("Falta la actualización 1.0.2",
+                        "Update 1.0.2 missing") : un);
+            }
             if (keysSummary != null)
                 keysSummary.setText(hasKeys() ? t("prod.keys cargado", "prod.keys loaded") : t("Falta prod.keys", "prod.keys missing"));
             if (onlineSummary != null) {
@@ -1783,6 +1986,10 @@ public class Launcher extends Activity {
         } else if (gameUri() != null && !gameReadable()) {
             status.setText(t("No se puede leer el archivo del juego seleccionado: ", "Selected game file cannot be read: ") + gameName());
             play.setText(t("Elegir juego", "Choose game"));
+        } else if (gameUri() != null && (updateUri() == null || !updateReadable())) {
+            status.setText(t("Falta la actualización 1.0.2 (.nsp / .xci). Elígela para poder preparar el juego.",
+                    "Update 1.0.2 (.nsp / .xci) is missing. Choose it to prepare the game."));
+            play.setText(t("Elegir update", "Choose update"));
         } else if (gameUri() != null && !hasKeys()) {
             status.setText(t("Falta prod.keys para preparar el juego.", "prod.keys is needed to prepare the game."));
             play.setText(t("Elegir prod.keys", "Choose prod.keys"));
@@ -1814,6 +2021,10 @@ public class Launcher extends Activity {
         if (result != RESULT_OK || data == null) return;
         if (request == PICK_GAME && data.getData() != null) {
             onGamePicked(data.getData());
+            return;
+        }
+        if (request == PICK_UPDATE && data.getData() != null) {
+            onUpdatePicked(data.getData());
             return;
         }
         if (request == PICK_KEYS) {

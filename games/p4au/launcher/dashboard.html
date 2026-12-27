@@ -145,7 +145,9 @@ button{cursor:pointer}
       <div class="mini">
         <div class="dotline"><span class="dot" id="sideDot"></span><span id="sideStatus">Comprobando…</span></div>
         <div class="sub" id="sideServer">—</div>
+        <div class="sub" id="sideVersion">Launcher v1.1</div>
       </div>
+      <button class="ghost" id="btnUpdate">Buscar actualización</button>
       <button class="ghost" id="btnQuit">Salir del launcher</button>
     </div>
   </aside>
@@ -301,10 +303,11 @@ button{cursor:pointer}
       <section class="view" id="view-install">
         <div class="card">
           <h2>Instalar Persona 4 Arena Ultimax</h2>
-          <p class="lead">Solo necesitas tu ROM (<span class="mono">.nsp</span> o <span class="mono">.xci</span>) y tu archivo <span class="mono">prod.keys</span>. El launcher importa, recompila y traduce los shaders mostrando el progreso.</p>
+          <p class="lead">Necesitas tu ROM base (<span class="mono">.nsp</span> o <span class="mono">.xci</span>), la actualización <strong>1.0.2</strong> y tu archivo <span class="mono">prod.keys</span>. El launcher importa, recompila y traduce los shaders mostrando el progreso.</p>
           <div class="kv">
             <div class="item"><span class="k">Estado</span><span class="v" id="installStatus">—</span></div>
             <div class="item"><span class="k">Última ROM</span><span class="v mono small" id="installRom">—</span></div>
+            <div class="item"><span class="k">Última actualización</span><span class="v mono small" id="installUpdate">—</span></div>
             <div class="item"><span class="k">Últimas claves</span><span class="v mono small" id="installKeys">—</span></div>
           </div>
           <div class="row" style="margin-top:16px">
@@ -418,10 +421,12 @@ function render(s){
   $('#accPass').placeholder = acct.has_saved_password ? '•••••••• (guardada)' : '••••••••';
   $('#installStatus').textContent = installed ? 'Juego instalado y listo' : 'No instalado';
   $('#installRom').textContent = s.last_rom || '—';
+  $('#installUpdate').textContent = s.last_update || '—';
   $('#installKeys').textContent = s.last_keys || '—';
   $('#buildStatus').textContent = s.prepared ? 'Código preparado' : 'Sin preparar';
   $('#buildExe').textContent = s.game_exe || '—';
   $('#logPath').textContent = s.log_path || '';
+  if ($('#sideVersion')) $('#sideVersion').textContent = 'Launcher v' + (s.version || '1.1');
   const cards = (s.users || []).map((u, i) =>
     '<span class="usercard ' + (i === s.user_index ? 'active' : '') + '">' +
     '<button class="userselect" data-user="' + i + '"><span>' + (i + 1) + '</span> ' + esc(u) + '</button>' +
@@ -441,7 +446,7 @@ function goto(view){
   $$('.nav button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
   const names = {home:'Inicio', online:'Online', account:'Cuenta', install:'Instalar', build:'Compilar'};
-  const subs = {home:'Panel principal', online:'Servidor y PID', account:'Cuenta opcional', install:'ROM + prod.keys', build:'Recompilar'};
+  const subs = {home:'Panel principal', online:'Servidor y PID', account:'Cuenta opcional', install:'ROM + update 1.0.2 + prod.keys', build:'Recompilar'};
   $('#crumb').innerHTML = esc(names[view] || 'Inicio') + ' <span>' + esc(subs[view] || '') + '</span>';
   $('.content').scrollTop = 0;
 }
@@ -546,7 +551,7 @@ async function doAction(action, btn){
     const r = await api('/api/action', {method:'POST', body:JSON.stringify({action:action})});
     if (!r.ok) { toast(r.error || 'Acción no disponible', 'bad'); busy = false; if (btn) btn.disabled = false; return; }
     if (action === 'quit') return;
-    toast(action === 'play' ? 'Lanzando P4AU…' : (action === 'install' ? 'Abriendo instalador…' : 'Iniciando compilación…'));
+    toast(action === 'play' ? 'Lanzando P4AU…' : (action === 'install' ? 'Abriendo instalador…' : (action === 'update' ? 'Buscando actualización…' : 'Iniciando compilación…')));
   } catch(e) {
     toast('Error: ' + e, 'bad');
     busy = false;
@@ -557,6 +562,7 @@ $('#btnPlay').onclick = () => doAction('play', $('#btnPlay'));
 $('#btnPlayInstall').onclick = () => doAction('install', $('#btnPlayInstall'));
 $$('[data-action]').forEach(b => b.onclick = () => doAction(b.dataset.action, b));
 $('#btnQuit').onclick = () => doAction('quit');
+$('#btnUpdate').onclick = () => doAction('update');
 
 async function showLog(){
   const r = await api('/api/log');

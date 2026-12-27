@@ -32,7 +32,7 @@ public partial class MainForm : Form
     private Label _crumbTitle, _crumbSub;
     private PillLabel _chipServer, _chipPid;
     private SideStatus _sideStatus;
-    private P4Button _btnQuit;
+    private P4Button _btnUpdate, _btnQuit;
     private string _currentView = "home";
     private bool _probeBusy;
     private bool _accountBusy;
@@ -67,7 +67,7 @@ public partial class MainForm : Form
         }
 
         Icon = AppIcon;
-        Text = "P4AU Launcher - Persona 4 Arena Ultimax";
+        Text = $"P4AU Launcher {SelfUpdate.CurrentVersion} - Persona 4 Arena Ultimax";
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         Font = Theme.F(9.5f);
@@ -85,6 +85,8 @@ public partial class MainForm : Form
         {
             RefreshState();
             await AutoLoginIfRememberedAsync();
+            if (Environment.GetEnvironmentVariable("P4AU_NO_UPDATE_CHECK") != "1")
+                await SelfUpdate.CheckAndPromptAsync(this, _paths, SetHeroStatus);
         };
     }
 
@@ -158,6 +160,18 @@ public partial class MainForm : Form
         _sidebar.Controls.Add(_sideStatus);
         _sideStatus.Update("Comprobando...", _cfg.Server, null);
 
+        _btnUpdate = new P4Button("Buscar actualización", ButtonKind.Ghost)
+        {
+            Font = Theme.F(8.5f, FontStyle.Bold),
+            Radius = 10,
+            BackColor = Theme.SidebarBg,
+        };
+        _btnUpdate.Click += async (_, _) =>
+        {
+            _btnUpdate.Enabled = false;
+            try { await SelfUpdate.CheckAndPromptAsync(this, _paths, SetHeroStatus, true); }
+            finally { if (!IsDisposed) _btnUpdate.Enabled = true; }
+        };
         _btnQuit = new P4Button("Salir del launcher", ButtonKind.Ghost)
         {
             Font = Theme.F(8.5f, FontStyle.Bold),
@@ -165,9 +179,19 @@ public partial class MainForm : Form
             BackColor = Theme.SidebarBg,
         };
         _btnQuit.Click += (_, _) => Close();
+        _sidebar.Controls.Add(_btnUpdate);
         _sidebar.Controls.Add(_btnQuit);
         _sidebar.Resize += (_, _) => LayoutSidebar();
         LayoutSidebar();
+    }
+
+    private void SetHeroStatus(string text, Color color)
+    {
+        if (_heroStatusLabel != null)
+        {
+            _heroStatusLabel.Text = text ?? "";
+            _heroStatusLabel.ForeColor = color;
+        }
     }
 
     private void LayoutSidebar()
@@ -181,10 +205,13 @@ public partial class MainForm : Form
             y += 47;
         }
         int h = _sidebar.ClientSize.Height;
+        const int updateH = 34;
         const int quitH = 36;
         const int statusH = 78;
         int quitY = h - 20 - quitH;
-        int statusY = quitY - 10 - statusH;
+        int updateY = quitY - 8 - updateH;
+        int statusY = updateY - 10 - statusH;
+        if (_btnUpdate != null) _btnUpdate.SetBounds(16, updateY, 198, updateH);
         if (_btnQuit != null) _btnQuit.SetBounds(16, quitY, 198, quitH);
         if (_sideStatus != null) _sideStatus.SetBounds(16, statusY, 198, statusH);
     }
@@ -269,6 +296,7 @@ public partial class MainForm : Form
         _tbNncs2.Value = _cfg.Nncs2;
         _tbLocalPid.Value = _cfg.LocalPid;
         if (_tbRom != null) _tbRom.Value = _cfg.LastRom;
+        if (_tbUpdate != null) _tbUpdate.Value = _cfg.LastUpdate;
         if (_tbKeys != null) _tbKeys.Value = _cfg.LastKeys;
         if (_tbAccUser != null && _chkAccRemember != null)
         {
@@ -310,7 +338,8 @@ public partial class MainForm : Form
             ? $"{DisplayName(_cfg.Account)} (PID {_cfg.Account.Pid})"
             : "Sin iniciar";
 
-        _sideStatus.Update(installed ? "Juego listo" : "Juego sin instalar", _cfg.Server, installed);
+        _sideStatus.Update(installed ? "Juego listo" : "Juego sin instalar",
+            _cfg.Server + "\nLauncher v" + SelfUpdate.CurrentVersion, installed);
         _chipServer.SetText("Servidor " + _cfg.Server);
         _chipPid.SetText("PID " + effectivePid);
         LayoutTopbar();
@@ -393,7 +422,18 @@ public partial class MainForm : Form
         {
             bool go = Dialogs.Confirm(this, "Jugar a P4AU",
                 $"El juego todavia no esta instalado en este equipo.\n\nSe espera en:\n{_paths.GameExe}\n\n" +
-                "Quieres ir a la pestana Instalar para importar tu ROM y compilarlo?");
+                "Quieres ir a la pestana Instalar para importar tu ROM + update 1.0.2 y compilarlo?");
+            if (go) ShowView("install");
+            return;
+        }
+        bool inputsOk = !string.IsNullOrWhiteSpace(_cfg.LastRom) && File.Exists(_cfg.LastRom) &&
+                        !string.IsNullOrWhiteSpace(_cfg.LastUpdate) && File.Exists(_cfg.LastUpdate) &&
+                        !string.IsNullOrWhiteSpace(_cfg.LastKeys) && File.Exists(_cfg.LastKeys);
+        if (!inputsOk)
+        {
+            bool go = Dialogs.Confirm(this, "Jugar a P4AU",
+                "Falta la ROM base, la actualizacion 1.0.2 o prod.keys en la configuracion.\n\n" +
+                "Quieres ir a la pestana Instalar para seleccionarlos y preparar el juego?");
             if (go) ShowView("install");
             return;
         }

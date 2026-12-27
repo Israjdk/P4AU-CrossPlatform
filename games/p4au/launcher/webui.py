@@ -4,7 +4,7 @@
 Serves a small offline HTML/CSS dashboard on 127.0.0.1 and displays it in a dedicated Yad WebKit window
 (falling back to the default browser when Yad is unavailable). The page talks JSON to this local server; the
 launcher keeps all game/build/network logic and only returns the action the user clicked (play/install/build/deps/
-quit). No external network resources or CDNs are used.
+update/quit). No external network resources or CDNs are used.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path
 
 DASHBOARD_PATH = Path(__file__).with_name("dashboard.html")
 ASSETS_DIR = Path(__file__).with_name("assets")
-ALLOWED_ACTIONS = {"play", "install", "build", "deps", "quit"}
+ALLOWED_ACTIONS = {"play", "install", "build", "deps", "update", "quit"}
 
 
 class DashboardServer:
@@ -36,7 +36,7 @@ class DashboardServer:
         lock = self.lock
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "P4AULauncher/1.0"
+            server_version = "P4AULauncher/1.1"
 
             def log_message(self, *args):
                 pass
@@ -172,7 +172,7 @@ def _has_display():
 def run_dashboard(callbacks):
     """Show the dashboard and block until an action is chosen or the window is closed.
 
-    Returns one of play/install/build/deps/quit, or None if no graphical web view could be opened.
+    Returns one of play/install/build/deps/update/quit, or None if no graphical web view could be opened.
     """
     if not _has_display():
         return None

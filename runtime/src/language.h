@@ -48,7 +48,11 @@ inline std::string language_read_file(const std::string& path) {
     char buf[64] = {0};
     size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
     std::fclose(f);
-    std::string s = language_lower_trimmed(std::string(buf, n));
+    size_t start = 0;
+    if (n >= 3 && static_cast<unsigned char>(buf[0]) == 0xEF && static_cast<unsigned char>(buf[1]) == 0xBB &&
+        static_cast<unsigned char>(buf[2]) == 0xBF)
+        start = 3;  // UTF-8 BOM written by Windows editors
+    std::string s = language_lower_trimmed(std::string(buf + start, n - start));
     size_t sp = s.find_first_of(" \t\r\n;");
     return sp == std::string::npos ? s : s.substr(0, sp);
 }
@@ -70,6 +74,12 @@ inline std::string language_from_system(std::string sys) {
 // device's language, else en-US.
 inline uint64_t desired_language() {
     std::string value = language_lower_trimmed(plat::setting("language"));
+    if (value.empty()) {
+        // On Android plat::setting reads config.txt ("language=..."), while NX_LANGUAGE lines are also exported as
+        // environment variables; honour the environment override on every platform.
+        const char* env = std::getenv("NX_LANGUAGE");
+        if (env && *env) value = language_lower_trimmed(env);
+    }
     if (value.empty()) value = language_read_file(plat::data_root() + "/language.txt");
     if (value.empty()) value = language_from_system(plat::system_language());
     struct Entry { const char* code; const char* names; };

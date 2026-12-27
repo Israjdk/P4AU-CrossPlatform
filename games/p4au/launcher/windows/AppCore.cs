@@ -158,6 +158,7 @@ public sealed class LauncherConfig
     [JsonPropertyName("local_pid")] public string LocalPid { get; set; } = "";
     [JsonPropertyName("last_motd")] public string LastMotd { get; set; } = "";
     [JsonPropertyName("last_rom")] public string LastRom { get; set; } = "";
+    [JsonPropertyName("last_update")] public string LastUpdate { get; set; } = "";
     [JsonPropertyName("last_keys")] public string LastKeys { get; set; } = "";
 }
 
@@ -200,6 +201,7 @@ public static class ConfigStore
         if (!cfg.Account.Remember) cfg.Account.Password = "";
         cfg.LastMotd ??= "";
         cfg.LastRom ??= "";
+        cfg.LastUpdate ??= "";
         cfg.LastKeys ??= "";
         cfg.LocalPid ??= "";
 
@@ -662,11 +664,13 @@ public static class GameLauncher
         psi.Environment["NX_SHOW_FPS"] = "1";
         psi.Environment["NX_HANDHELD"] = "1";
         psi.Environment["NX_LOG"] = Path.Combine(paths.DataRoot, "nx.log");
-        // Read the game directly from the player's NSP/XCI instead of the old ~15 GB extracted RomFS copy.
+        // Read the base game + update 1.0.2 directly from the player's NSP/XCI (in place).
         if (!string.IsNullOrWhiteSpace(cfg.LastRom) && File.Exists(cfg.LastRom) &&
+            !string.IsNullOrWhiteSpace(cfg.LastUpdate) && File.Exists(cfg.LastUpdate) &&
             !string.IsNullOrWhiteSpace(cfg.LastKeys) && File.Exists(cfg.LastKeys))
         {
             psi.Environment["NX_GAME_NSP"] = cfg.LastRom;
+            psi.Environment["NX_UPDATE_NSP"] = cfg.LastUpdate;
             psi.Environment["NX_KEYS"] = cfg.LastKeys;
             psi.Environment["NX_TITLE_KEYS"] = cfg.LastKeys;
         }

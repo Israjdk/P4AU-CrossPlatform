@@ -54,18 +54,37 @@ const Font& font(uint32_t type) {
 #if defined(__APPLE__)
     candidates.push_back("/System/Library/Fonts/Supplemental/Arial Unicode.ttf");
     candidates.push_back("/System/Library/Fonts/Supplemental/Arial.ttf");
+    candidates.push_back("/System/Library/Fonts/PingFang.ttc");
+    candidates.push_back("/System/Library/Fonts/AppleSDGothicNeo.ttc");
 #elif defined(__ANDROID__)
+    // Android ships Noto CJK as the fallback for Chinese/Japanese/Korean text.
     candidates.push_back("/system/fonts/Roboto-Regular.ttf");
+    candidates.push_back("/system/fonts/NotoSansCJK-Regular.ttc");
+    candidates.push_back("/system/fonts/NotoSansCJK-Regular.ttf");
+    candidates.push_back("/system/fonts/NotoSansSC-Regular.otf");
+    candidates.push_back("/system/fonts/NotoSansTC-Regular.otf");
+    candidates.push_back("/system/fonts/NotoSansKR-Regular.otf");
+    candidates.push_back("/system/fonts/DroidSansFallback.ttf");
 #elif defined(_WIN32)
     // Arial Unicode (Office installs it) covers the most; else Arial, as on the Mac.
     candidates.push_back("C:/Windows/Fonts/arialuni.ttf");
     candidates.push_back("C:/Windows/Fonts/arial.ttf");
+    candidates.push_back("C:/Windows/Fonts/msyh.ttc");
+    candidates.push_back("C:/Windows/Fonts/meiryo.ttc");
+    candidates.push_back("C:/Windows/Fonts/malgun.ttf");
+    candidates.push_back("C:/Windows/Fonts/segoeui.ttf");
 #elif defined(__linux__)
-    // Liberation Sans has Arial's metrics; else the common distribution fonts.
+    // Liberation Sans has Arial's metrics; else the common distribution fonts (distros differ on the directory:
+    // Arch/CachyOS keeps DejaVu in TTF/ and Noto in noto/, Debian uses truetype/).
     candidates.push_back("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
     candidates.push_back("/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf");
     candidates.push_back("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf");
+    candidates.push_back("/usr/share/fonts/noto/NotoSans-Regular.ttf");
     candidates.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+    candidates.push_back("/usr/share/fonts/TTF/DejaVuSans.ttf");
+    candidates.push_back("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc");
+    candidates.push_back("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc");
+    candidates.push_back("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc");
 #endif
     std::vector<uint8_t> ttf;
     for (const auto& path : candidates) {

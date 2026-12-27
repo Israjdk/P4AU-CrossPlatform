@@ -1229,31 +1229,50 @@ def _ranking2(self, req):
             emit(f"{now()} RANK2 delete_common_data pid={pid} uid={uid}")
         elif method == 5:  # GetRanking(Ranking2GetParam)
             param = st.extract(nex_ranking2.Ranking2GetParam)
-            offset = max(0, int(param.offset))
+            offset = max(0, int(param.offset or 0))
             count = max(0, min(int(param.count or 100), 1000))
-            all_rows = store.ranking_get_scores(param.category, param.unique_id, limit=10000)
+            mode = int(param.mode)
+            self_pid = int(param.pid or self.pid or
+                           (SESSIONS[TARGET_PID][1] if TARGET_PID in SESSIONS else TARGET_PID))
+            all_rows = store.ranking_get_scores(param.category, param.unique_id, limit=100000)
+            if mode == 3:  # FRIENDS: the server does not persist a friend graph yet, so show only the caller.
+                all_rows = [r for r in all_rows if int(r["pid"]) == self_pid]
+            for idx, row in enumerate(all_rows):
+                row["rank"] = idx + 1
             total = len(all_rows)
-            rows = all_rows[offset:offset + count]
-            for idx, row in enumerate(rows):
-                row["rank"] = offset + idx + 1
+            if mode == 1:  # GLOBAL_AROUND_SELF: a window centred on the caller's own entry.
+                own_idx = next((i for i, r in enumerate(all_rows) if int(r["pid"]) == self_pid), None)
+                if own_idx is None:
+                    start = offset
+                else:
+                    start = max(0, min(own_idx - count // 2, max(0, total - count)))
+                rows = all_rows[start:start + count]
+                offset_used = start
+            else:
+                rows = all_rows[offset:offset + count]
+                offset_used = offset
             info = make_ranking_info(rows, param.unique_id, season=1, lowest_rank=total)
             info.num_entries = total
-            emit(f"{now()} RANK2 get_ranking pid={param.pid} cat={param.category} uid={param.unique_id} "
-                 f"mode={param.mode} offset={offset} count={count} -> {len(rows)}/{total}")
+            emit(f"{now()} RANK2 get_ranking pid={self_pid} cat={param.category} uid={param.unique_id} "
+                 f"mode={mode} offset={offset_used} count={count} sort={param.sort_flags} "
+                 f"opt={param.option_flags} -> {len(rows)}/{total}")
             out.add(info)
         elif method == 6:  # GetRankingByPrincipalId(param, pids)
             param = st.extract(nex_ranking2.Ranking2GetByListParam)
-            pids = st.list(st.pid)
-            rows = store.ranking_get_scores(param.category, 0, pids=pids, limit=1000)
-            offset = max(0, int(param.offset))
-            length = max(0, min(int(param.length or len(rows)), 1000))
-            all_count = len(rows)
-            selected = rows[offset:offset + length]
-            for idx, row in enumerate(rows):
+            pids = [int(p) for p in st.list(st.pid)]
+            all_rows = store.ranking_get_scores(param.category, 0, limit=100000)
+            for idx, row in enumerate(all_rows):
                 row["rank"] = idx + 1
+            by_pid = {int(r["pid"]): r for r in all_rows}
+            ordered = [by_pid[p] for p in pids if p in by_pid]
+            offset = max(0, int(param.offset or 0))
+            length = max(0, min(int(param.length or len(ordered)), 1000))
+            selected = ordered[offset:offset + length]
+            all_count = len(all_rows)
             info = make_ranking_info(selected, 0, season=1, lowest_rank=all_count)
             info.num_entries = all_count
-            emit(f"{now()} RANK2 get_ranking_by_pid cat={param.category} pids={pids} -> {len(selected)}/{all_count}")
+            emit(f"{now()} RANK2 get_ranking_by_pid cat={param.category} pids={pids} "
+                 f"offset={offset} length={length} -> {len(selected)}/{all_count}")
             out.add(info)
         elif method == 7:  # GetCategorySetting(category)
             category = st.u32()
@@ -1361,6 +1380,35 @@ def make_ds_meta(did):
     return meta
 
 
+def make_empty_ds_meta():
+    now = nex_common.DateTime.now()
+    meta = nex_datastore.DataStoreMetaInfo()
+    meta.data_id = 0
+    meta.owner_id = 0
+    meta.size = 0
+    meta.name = ""
+    meta.data_type = 0
+    meta.meta_binary = b""
+    meta.permission = nex_datastore.DataStorePermission()
+    meta.permission.permission = 0
+    meta.permission.recipients = []
+    meta.delete_permission = nex_datastore.DataStorePermission()
+    meta.delete_permission.permission = 0
+    meta.delete_permission.recipients = []
+    meta.create_time = now
+    meta.update_time = now
+    meta.period = 0
+    meta.status = 0
+    meta.referred_count = 0
+    meta.refer_data_id = 0
+    meta.flag = 0
+    meta.referred_time = now
+    meta.expire_time = now
+    meta.tags = []
+    meta.ratings = []
+    return meta
+
+
 def _datastore(self, req):
     global NEXT_DATA_ID
     s, method, body = self.settings, req["method"], req["body"]
@@ -1378,7 +1426,16 @@ def _datastore(self, req):
             emit(f"{now()} DS    prepare_post rejected: size {param.size} > quota {max_bytes}")
             self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690002))
             return
+        pers = param.persistence_init_param
+        pers_id = int(getattr(pers, "persistence_id", 0) or 0)
+        delete_last = bool(getattr(pers, "delete_last_object", False))
         with LOCK:
+            if pers_id and delete_last:
+                old = [did for did, meta in DATASTORE_META.items()
+                       if int(meta.get("persistence_id", 0) or 0) == pers_id
+                       and int(meta.get("owner", 0) or 0) == owner_pid]
+                for did in old:
+                    remove_datastore_object(did)
             if max_objects > 0 and len(DATASTORE_META) >= max_objects:
                 emit(f"{now()} DS    prepare_post rejected: object quota {max_objects}")
                 self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690002))
@@ -1389,7 +1446,7 @@ def _datastore(self, req):
             DATASTORE_META[data_id] = {
                 "name": param.name, "size": param.size, "data_type": param.data_type,
                 "owner": owner_pid,
-                "persistence_id": param.persistence_init_param.persistence_id,
+                "persistence_id": pers_id,
                 "period": param.period, "flag": param.flag,
                 "meta_binary": "",
             }
@@ -1415,15 +1472,17 @@ def _datastore(self, req):
              f"owner={pt.owner_id} persistence_id={pt.persistence_id} extra={param.extra_data}")
         if data_id == 0:
             # Resolve the latest persisted object for (owner, persistence slot).
-            match = None
-            for did, meta in DATASTORE_META.items():
-                if meta.get("persistence_id") == pt.persistence_id and meta.get("owner") == pt.owner_id:
-                    match = did
-            if match is None:
+            owner_id = int(pt.owner_id or 0) or int(self.pid or TARGET_PID)
+            match = _latest_persisted(owner_id, int(pt.persistence_id))
+            if not match:
                 emit(f"{now()} DS    prepare_get: no persisted object -> NotFound")
                 self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690004))
                 return
             data_id = match
+        if data_id not in DATASTORE_META:
+            emit(f"{now()} DS    prepare_get: id={data_id} unknown -> NotFound")
+            self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690004))
+            return
         info = nex_datastore.DataStoreReqGetInfo()
         info.url = f"https://{host}/datastore/{data_id}"
         info.headers = []
@@ -1440,6 +1499,12 @@ def _datastore(self, req):
             remove_datastore_object(param.data_id)
         else:
             save_datastore()
+            meta = DATASTORE_META.get(int(param.data_id)) or {}
+            if meta.get("name") == "dcode":
+                owner = int(meta.get("owner", 0) or 0) or int(self.pid or TARGET_PID)
+                imported = ensure_store().ranking_import_dcode(owner, DATASTORE.get(int(param.data_id), b""))
+                if imported:
+                    emit(f"{now()} RANK2 import dcode owner={owner} categories={imported}")
     elif method == 4:  # DeleteObject(DataStorePrepareDeleteParam)
         try:
             param = st.extract(nex_datastore.DataStorePrepareDeleteParam)
@@ -1462,7 +1527,7 @@ def _datastore(self, req):
         if data_id == 0:
             # data_id 0 addresses the latest persisted object in (owner, persistence slot): P4AU asks
             # for persistence_id=2 after a ranked match (its win/rank data).
-            data_id = _latest_persisted(owner_id, pers_id)
+            data_id = _latest_persisted(owner_id or int(self.pid or TARGET_PID), pers_id)
         if data_id <= 0 or data_id not in DATASTORE_META:
             emit(f"{now()} DS    get_meta: no persisted object -> NotFound")
             self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690004))
@@ -1547,8 +1612,12 @@ def _datastore(self, req):
         infos = []
         results = []
         for did in data_ids:
-            infos.append(make_ds_meta(did))
-            results.append(nex_common.Result.success())
+            if int(did) in DATASTORE_META:
+                infos.append(make_ds_meta(int(did)))
+                results.append(nex_common.Result.success())
+            else:
+                infos.append(make_empty_ds_meta())
+                results.append(nex_common.Result(0x80690004))
         out.list(infos, out.add)
         out.list(results, out.result)
     else:

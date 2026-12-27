@@ -469,38 +469,81 @@ class Store:
         return True
 
     # ---- Ranking2 -------------------------------------------------------------------------------------------------
+    # SQLite INTEGER is signed 64-bit while NEX sends u64 fields (unique_id, misc). Store them two's complement so
+    # values >= 2^63 don't raise OverflowError, and convert them back to unsigned when reading.
+    @staticmethod
+    def _u64_to_sql(value: int) -> int:
+        value = int(value) & 0xFFFFFFFFFFFFFFFF
+        return value - 0x10000000000000000 if value >= 0x8000000000000000 else value
+
+    @staticmethod
+    def _sql_to_u64(value) -> int:
+        return int(value or 0) & 0xFFFFFFFFFFFFFFFF
+
     def ranking_put_score(self, pid: int, unique_id: int, category: int, score: int, misc: int = 0):
         now = self._now()
+        uid = self._u64_to_sql(unique_id)
+        misc_sql = self._u64_to_sql(misc)
+        score = int(int(score) & 0xFFFFFFFF)
         with self.lock:
             row = self.db.execute(
                 "SELECT score FROM ranking_scores WHERE category=? AND unique_id=? AND pid=?",
-                (int(category), int(unique_id), int(pid)),
+                (int(category), uid, int(pid)),
             ).fetchone()
             if row is None:
                 self.db.execute(
                     "INSERT INTO ranking_scores(category, unique_id, pid, score, misc, updated_at) "
                     "VALUES(?, ?, ?, ?, ?, ?)",
-                    (int(category), int(unique_id), int(pid), int(score), int(misc), now),
+                    (int(category), uid, int(pid), score, misc_sql, now),
                 )
             else:
-                best = max(int(row["score"]), int(score))
-                self.db.execute(
-                    "UPDATE ranking_scores SET score=?, misc=?, updated_at=? "
-                    "WHERE category=? AND unique_id=? AND pid=?",
-                    (best, int(misc), now, int(category), int(unique_id), int(pid)),
-                )
+                old_score = int(row["score"])
+                if score > old_score:
+                    self.db.execute(
+                        "UPDATE ranking_scores SET score=?, misc=?, updated_at=? "
+                        "WHERE category=? AND unique_id=? AND pid=?",
+                        (score, misc_sql, now, int(category), uid, int(pid)),
+                    )
+                elif score == old_score:
+                    # Keep the same best score but refresh metadata (and timestamp for deterministic ordering).
+                    self.db.execute(
+                        "UPDATE ranking_scores SET misc=?, updated_at=? "
+                        "WHERE category=? AND unique_id=? AND pid=?",
+                        (misc_sql, now, int(category), uid, int(pid)),
+                    )
             self.db.commit()
 
+    def ranking_import_dcode(self, pid: int, blob: bytes):
+        """Import the records carried by P4AU's uploaded D-Code (DataStore object "dcode").
+
+        The 26624-byte network profile starts with a 64-byte header followed by fixed 320-byte record blocks.
+        Block 0 starts at 0x40 with 20 floor counters for Golden Arena courses; a pristine profile has floor 1
+        everywhere.  The game does not send Ranking2::PutScore for Golden Arena, it uploads this blob instead.
+        Returns the categories that were updated.
+        """
+        blob = bytes(blob or b"")
+        if len(blob) < 0x54:
+            return {}
+        floors = blob[0x40:0x54]
+        floor = max(floors) if floors else 0
+        if floor <= 1:
+            return {}
+        self.ranking_put_score(int(pid), 0, 53, int(floor), 0)
+        return {53: int(floor)}
+
     def ranking_get_scores(self, category: int, unique_id: int = 0, pids=None, limit: int = 100):
-        args = [int(category)]
+        uid = self._u64_to_sql(unique_id)
+        args = [int(category), uid]
         sql = (
             "SELECT s.category, s.unique_id, s.pid, s.score, s.misc, s.updated_at, "
-            "COALESCE(c.username, a.nickname, CAST(s.pid AS TEXT)) AS username, "
-            "COALESCE(c.mii, x'') AS mii, COALESCE(c.binary_data, x'') AS binary_data "
+            "COALESCE(c.username, c0.username, a.nickname, CAST(s.pid AS TEXT)) AS username, "
+            "COALESCE(c.mii, c0.mii, x'') AS mii, "
+            "COALESCE(c.binary_data, c0.binary_data, x'') AS binary_data "
             "FROM ranking_scores s "
             "LEFT JOIN ranking_common c ON c.pid=s.pid AND c.unique_id=s.unique_id "
+            "LEFT JOIN ranking_common c0 ON c0.pid=s.pid AND c0.unique_id=0 "
             "LEFT JOIN accounts a ON a.pid=s.pid "
-            "WHERE s.category=?"
+            "WHERE s.category=? AND s.unique_id=?"
         )
         if pids is not None:
             pids = [int(p) for p in pids]
@@ -508,21 +551,34 @@ class Store:
                 return []
             sql += " AND s.pid IN (%s)" % ",".join("?" for _ in pids)
             args.extend(pids)
-        sql += " ORDER BY s.score DESC, s.updated_at ASC LIMIT ?"
+        sql += " ORDER BY s.score DESC, s.updated_at ASC, s.pid ASC LIMIT ?"
         args.append(int(limit))
-        return [dict(r) for r in self._all(sql, args)]
+        rows = []
+        for r in self._all(sql, args):
+            d = dict(r)
+            d["unique_id"] = self._sql_to_u64(d.get("unique_id"))
+            d["misc"] = self._sql_to_u64(d.get("misc"))
+            rows.append(d)
+        return rows
 
     def ranking_all_scores(self, limit: int = 500):
         rows = self._all(
             "SELECT s.category, s.unique_id, s.pid, s.score, s.misc, s.updated_at, "
-            "COALESCE(c.username, a.nickname, CAST(s.pid AS TEXT)) AS username "
+            "COALESCE(c.username, c0.username, a.nickname, CAST(s.pid AS TEXT)) AS username "
             "FROM ranking_scores s "
             "LEFT JOIN ranking_common c ON c.pid=s.pid AND c.unique_id=s.unique_id "
+            "LEFT JOIN ranking_common c0 ON c0.pid=s.pid AND c0.unique_id=0 "
             "LEFT JOIN accounts a ON a.pid=s.pid "
-            "ORDER BY s.category, s.score DESC LIMIT ?",
+            "ORDER BY s.category, s.score DESC, s.updated_at ASC LIMIT ?",
             (int(limit),),
         )
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["unique_id"] = self._sql_to_u64(d.get("unique_id"))
+            d["misc"] = self._sql_to_u64(d.get("misc"))
+            out.append(d)
+        return out
 
     def referee_all_stats(self, limit: int = 500):
         rows = self._all(
@@ -534,31 +590,36 @@ class Store:
         return [dict(r) for r in rows]
 
     def ranking_common(self, pid: int, unique_id: int = 0):
+        uid = self._u64_to_sql(unique_id)
         row = self._one(
-            "SELECT COALESCE(c.username, a.nickname, 'player') AS username, "
-            "COALESCE(c.mii, x'') AS mii, COALESCE(c.binary_data, x'') AS binary_data "
+            "SELECT COALESCE(c.username, c0.username, a.nickname, 'player') AS username, "
+            "COALESCE(c.mii, c0.mii, x'') AS mii, "
+            "COALESCE(c.binary_data, c0.binary_data, x'') AS binary_data "
             "FROM (SELECT ? AS pid, ? AS unique_id) q "
             "LEFT JOIN ranking_common c ON c.pid=q.pid AND c.unique_id=q.unique_id "
+            "LEFT JOIN ranking_common c0 ON c0.pid=q.pid AND c0.unique_id=0 "
             "LEFT JOIN accounts a ON a.pid=q.pid",
-            (int(pid), int(unique_id)),
+            (int(pid), uid),
         )
         return dict(row) if row else {"username": "player", "mii": b"", "binary_data": b""}
 
     def ranking_set_common(self, pid: int, unique_id: int, username: str, mii: bytes, binary_data: bytes):
         now = self._now()
+        uid = self._u64_to_sql(unique_id)
         with self.lock:
             self.db.execute(
                 "INSERT INTO ranking_common(pid, unique_id, username, mii, binary_data, updated_at) "
                 "VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(pid, unique_id) DO UPDATE SET "
                 "username=excluded.username, mii=excluded.mii, binary_data=excluded.binary_data, "
                 "updated_at=excluded.updated_at",
-                (int(pid), int(unique_id), str(username)[:64], sqlite3.Binary(mii or b""),
+                (int(pid), uid, str(username)[:64], sqlite3.Binary(mii or b""),
                  sqlite3.Binary(binary_data or b""), now),
             )
             self.db.commit()
 
     def ranking_delete_common(self, pid: int, unique_id: int):
-        self._exec("DELETE FROM ranking_common WHERE pid=? AND unique_id=?", (int(pid), int(unique_id)))
+        uid = self._u64_to_sql(unique_id)
+        self._exec("DELETE FROM ranking_common WHERE pid=? AND unique_id=?", (int(pid), uid))
 
     # ---- MatchmakeReferee -----------------------------------------------------------------------------------------
     def _stats_fields(self):

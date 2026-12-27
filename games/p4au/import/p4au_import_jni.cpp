@@ -70,14 +70,16 @@ int fail(const std::string& e) {
     return 1;
 }
 
-int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const std::string& title_keys,
-        const std::string& data_dir, const std::string& work_dir, int jobs) {
+int run(int nsp_fd, const std::string& nsp_name, int update_fd, const std::string& update_name,
+        const std::string& keys, const std::string& title_keys, const std::string& data_dir,
+        const std::string& work_dir, int jobs) {
     g_phase = 1, g_done = 0, g_total = 0;
     set_error("");
 
-    // 1. Open game file and keys
+    // 1. Open base game + update and keys
     std::vector<nxi::InputFile> in;
     in.push_back({nsp_name, nsp_fd});
+    if (update_fd >= 0) in.push_back({update_name.empty() ? std::string("update.nsp") : update_name, update_fd});
     int kfd = open(keys.c_str(), O_RDONLY | O_CLOEXEC);
     if (kfd < 0) return fail("cannot read prod.keys");
     in.push_back({"prod.keys", kfd});
@@ -126,7 +128,8 @@ int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const 
     remove_tree(old);
     remove_tree(work_dir);
     if (FILE* f = std::fopen((out + "/import.txt").c_str(), "w")) {
-        std::fprintf(f, "%s\n%s\n%ld shaders\n", nsp_name.c_str(), id, blocks);
+        std::fprintf(f, "%s|%s\n%s\n%ld shaders\n", nsp_name.c_str(),
+                     update_fd >= 0 ? (update_name.empty() ? "update.nsp" : update_name.c_str()) : "", id, blocks);
         std::fclose(f);
     }
     g_phase = 5;
@@ -138,10 +141,11 @@ int run(int nsp_fd, const std::string& nsp_name, const std::string& keys, const 
 extern "C" {
 
 JNIEXPORT jint JNICALL Java_io_github_p4aurecomp_Importer_run(JNIEnv* env, jclass, jint nsp_fd, jstring nsp_name,
-                                                              jstring keys, jstring title_keys, jstring data_dir,
+                                                              jint update_fd, jstring update_name, jstring keys,
+                                                              jstring title_keys, jstring data_dir,
                                                               jstring work_dir, jint jobs) {
-    return run(nsp_fd, jstr(env, nsp_name), jstr(env, keys), jstr(env, title_keys), jstr(env, data_dir),
-               jstr(env, work_dir), jobs);
+    return run(nsp_fd, jstr(env, nsp_name), update_fd, jstr(env, update_name), jstr(env, keys),
+               jstr(env, title_keys), jstr(env, data_dir), jstr(env, work_dir), jobs);
 }
 
 JNIEXPORT jintArray JNICALL Java_io_github_p4aurecomp_Importer_progress(JNIEnv* env, jclass) {

@@ -56,7 +56,21 @@ void open_image() {
         shown = base_name(path);
         int f = open_read(path);
         if (f < 0) fatal("game: cannot open %s", path);
-        in.push_back({shown, f});
+        in.push_back({shown, f});  // stays open: GameImage reads the RomFS on demand from it
+    }
+    // Optional title update (NSP/XCI): the importer applies its ExeFS and BKTR-patched RomFS over the base game.
+    const char* ufd = std::getenv("NX_UPDATE_FD");
+    const char* upath = std::getenv("NX_UPDATE_NSP");
+    std::string update_shown;
+    if (ufd && *ufd) {
+        const char* name = std::getenv("NX_UPDATE_NAME");
+        update_shown = name && *name ? name : "update.nsp";
+        in.push_back({update_shown, std::atoi(ufd)});
+    } else if (upath && *upath) {
+        update_shown = base_name(upath);
+        int f = open_read(upath);
+        if (f < 0) fatal("game: cannot open update %s", upath);
+        in.push_back({update_shown, f});  // stays open: patched RomFS reads it on demand
     }
     std::vector<int> keys;  // read while opening, then closed
     const char* k = std::getenv("NX_KEYS");
@@ -71,8 +85,9 @@ void open_image() {
     g_image = nxi::GameImage::open(in, 0, err);
     for (int f : keys) close_fd(f);
     if (!g_image) fatal("game: %s could not be read: %s", shown.c_str(), err.c_str());
-    log("game: %s read in place (title %016llx): %zu RomFS files, ExeFS %zu files", shown.c_str(),
-        (unsigned long long)g_image->title_id(), g_image->file_count(), g_image->exefs().size());
+    log("game: %s%s%s read in place (title %016llx): %zu RomFS files, ExeFS %zu files", shown.c_str(),
+        update_shown.empty() ? "" : " + update ", update_shown.c_str(), (unsigned long long)g_image->title_id(),
+        g_image->file_count(), g_image->exefs().size());
 }
 
 }  // namespace

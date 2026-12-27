@@ -23,6 +23,7 @@ import java.io.File;
  */
 public class ImportActivity extends Activity {
     static final String EXTRA_URI = "uri", EXTRA_NAME = "name";
+    static final String EXTRA_UPDATE_URI = "update_uri", EXTRA_UPDATE_NAME = "update_name";
 
     TextView status;
     ProgressBar bar;
@@ -94,19 +95,26 @@ public class ImportActivity extends Activity {
     void start() {
         final Uri uri = Uri.parse(getIntent().getStringExtra(EXTRA_URI));
         final String name = getIntent().getStringExtra(EXTRA_NAME);
+        final String updateUri = getIntent().getStringExtra(EXTRA_UPDATE_URI);
+        final String updateName = getIntent().getStringExtra(EXTRA_UPDATE_NAME);
         final File keys = Launcher.keysFile(this, "prod.keys"), titleKeys = Launcher.keysFile(this, "title.keys");
         final File data = Launcher.dataDir(), work = new File(getCacheDir(), "import");
         running = true;
-        status.setText(t("Abriendo el juego…", "Opening the game…"));
+        status.setText(t("Abriendo el juego y la actualización…", "Opening the game and update…"));
         new Thread(new Runnable() {
             @Override
             public void run() {
                 int rc;
                 String error = "";
-                try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+                try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+                     ParcelFileDescriptor upfd = updateUri == null || updateUri.isEmpty() ? null
+                             : getContentResolver().openFileDescriptor(Uri.parse(updateUri), "r")) {
+                    if (updateUri != null && !updateUri.isEmpty() && upfd == null)
+                        throw new IllegalArgumentException("cannot open the update file");
                     int jobs = Math.max(2, Runtime.getRuntime().availableProcessors());
-                    rc = Importer.run(pfd.getFd(), name, keys.getPath(), titleKeys.exists() ? titleKeys.getPath() : "",
-                            data.getPath(), work.getPath(), jobs);
+                    rc = Importer.run(pfd.getFd(), name, upfd == null ? -1 : upfd.getFd(),
+                            upfd == null ? "" : updateName, keys.getPath(),
+                            titleKeys.exists() ? titleKeys.getPath() : "", data.getPath(), work.getPath(), jobs);
                     if (rc != 0) error = Importer.error();
                 } catch (Exception e) {
                     rc = 1;

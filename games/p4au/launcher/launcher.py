@@ -44,6 +44,149 @@ DEFAULT_SERVER = "189.49.111.202:8080"
 DEFAULT_NNCS1 = "189.49.111.202:10025"
 DEFAULT_NNCS2 = "189.49.111.202:10025"
 
+APP_VERSION = "1.1"
+GITHUB_REPO = "Israjdk/P4AU-CrossPlatform"
+GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+
+
+def version_tuple(value):
+    text = str(value or "").strip().lower().lstrip("v")
+    text = text.split("-", 1)[0]
+    out = []
+    for part in text.split("."):
+        try:
+            out.append(int(part))
+        except ValueError:
+            out.append(0)
+    while len(out) < 4:
+        out.append(0)
+    return tuple(out[:4])
+
+
+def is_newer_version(latest, current=APP_VERSION):
+    return version_tuple(latest) > version_tuple(current)
+
+
+def github_latest_release(timeout=8):
+    """Latest published GitHub release (or None when offline); P4AU_GITHUB_API overrides the URL for tests."""
+    url = os.environ.get("P4AU_GITHUB_API") or GITHUB_LATEST_API
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"P4AU-Launcher/{APP_VERSION}",
+        "Accept": "application/vnd.github+json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data.get("tag_name"):
+        return None
+    assets = []
+    for item in data.get("assets") or []:
+        if isinstance(item, dict) and item.get("browser_download_url"):
+            assets.append({"name": str(item.get("name") or ""), "url": str(item["browser_download_url"])})
+    return {
+        "tag": str(data.get("tag_name") or ""),
+        "name": str(data.get("name") or ""),
+        "body": str(data.get("body") or ""),
+        "assets": assets,
+    }
+
+
+def select_update_asset(release):
+    assets = release.get("assets") if isinstance(release, dict) else None
+    candidates = []
+    for asset in assets or []:
+        name = str(asset.get("name") or "")
+        low = name.lower()
+        if low.startswith("p4au-linux") and low.endswith(".zip"):
+            candidates.append(asset)
+    if not candidates:
+        for asset in assets or []:
+            name = str(asset.get("name") or "").lower()
+            if "linux" in name and name.endswith(".zip"):
+                candidates.append(asset)
+    return candidates[0] if candidates else None
+
+
+def download_file(url, dest, timeout=120):
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": f"P4AU-Launcher/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, dest.open("wb") as out:
+        shutil.copyfileobj(resp, out, length=1024 * 1024)
+    return dest
+
+
+def extract_update_zip(zip_path, root):
+    """Extract a release zip over the installation root without touching private/p4au user data."""
+    root = Path(root).resolve()
+    count = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if name.endswith("/"):
+                continue
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if not parts or ".." in parts:
+                continue
+            norm = "/".join(parts)
+            if norm.startswith(("private/p4au/", ".git/")):
+                continue
+            target = (root / norm).resolve()
+            if root != target and root not in target.parents:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+            mode = (info.external_attr >> 16) & 0o777
+            if mode & 0o111:
+                try:
+                    os.chmod(target, mode | 0o600)
+                except OSError:
+                    pass
+            count += 1
+    return count
+
+
+def check_for_update(ui, announce_none=False):
+    if os.environ.get("P4AU_NO_UPDATE_CHECK") == "1":
+        return False
+    release = github_latest_release()
+    if not release:
+        if announce_none:
+            ui.warn("Actualización", "No se pudo consultar GitHub. Comprueba tu conexión.")
+        return False
+    if not is_newer_version(release.get("tag"), APP_VERSION):
+        if announce_none:
+            ui.info("Actualización", f"Ya tienes la última versión ({APP_VERSION}).")
+        return False
+    asset = select_update_asset(release)
+    if not asset:
+        if announce_none:
+            ui.warn("Actualización", "La release no incluye paquete para Linux.")
+        return False
+    tag = release.get("tag") or ""
+    if not ui.question("Actualización disponible",
+                       f"Hay una nueva versión de P4AU ({tag}).\nActualmente tienes {APP_VERSION}.\n\n"
+                       "¿Descargar e instalar la actualización ahora?"):
+        return False
+    try:
+        work = data_root() / "update"
+        work.mkdir(parents=True, exist_ok=True)
+        zip_path = download_file(asset["url"], work / asset["name"])
+        extract_update_zip(zip_path, ROOT)
+        try:
+            zip_path.unlink()
+        except OSError:
+            pass
+    except Exception as e:
+        ui.error("Actualización", f"No se pudo actualizar:\n{e}")
+        return False
+    ui.info("Actualización instalada", f"P4AU se actualizó a {tag}. El launcher se reiniciará ahora.")
+    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+    return True
+
 DEFAULT_CONFIG = {
     "server": DEFAULT_SERVER,
     "nncs1": DEFAULT_NNCS1,
@@ -53,6 +196,7 @@ DEFAULT_CONFIG = {
     "local_pid": "",
     "last_motd": "",
     "last_rom": "",
+    "last_update": "",
     "last_keys": "",
 }
 
@@ -672,7 +816,7 @@ def install_game(ui, cfg):
     if last_rom:
         start_dir = str(Path(last_rom).parent)
     rom = ui.pick_file(
-        "1/2 · Selecciona la ROM de Persona 4 Arena Ultimax (.nsp o .xci)",
+        "1/3 · Selecciona la ROM base de Persona 4 Arena Ultimax (.nsp o .xci)",
         [("ROM de Switch (*.nsp, *.xci)", "*.nsp *.xci"), ("Todos los archivos", "*")],
         start_dir,
     )
@@ -681,9 +825,21 @@ def install_game(ui, cfg):
     if not Path(rom).is_file():
         ui.error("ROM", f"No encuentro el archivo:\n{rom}")
         return False
+    update_start = str(Path(cfg.get("last_update")).parent) if cfg.get("last_update") else str(Path(rom).parent)
+    update = ui.pick_file(
+        "2/3 · Selecciona la actualización 1.0.2 de Persona 4 Arena Ultimax (.nsp o .xci)",
+        [("Actualización de Switch (*.nsp, *.xci)", "*.nsp *.xci"), ("Todos los archivos", "*")],
+        update_start,
+    )
+    if not update:
+        ui.error("Actualización 1.0.2", "La actualización 1.0.2 es obligatoria para instalar P4AU.")
+        return False
+    if not Path(update).is_file():
+        ui.error("Actualización 1.0.2", f"No encuentro el archivo:\n{update}")
+        return False
     keys_start = str(Path(cfg.get("last_keys")).parent) if cfg.get("last_keys") else start_dir
     keys = ui.pick_file(
-        "2/2 · Selecciona tu archivo prod.keys",
+        "3/3 · Selecciona tu archivo prod.keys",
         [("Archivos de claves (*.keys, prod.keys, title.keys)", "*.keys prod.keys title.keys"),
          ("Todos los archivos", "*")],
         keys_start,
@@ -694,17 +850,18 @@ def install_game(ui, cfg):
         ui.error("prod.keys", f"No encuentro el archivo:\n{keys}")
         return False
     cfg["last_rom"] = rom
+    cfg["last_update"] = update
     cfg["last_keys"] = keys
     save_config(cfg)
     if not ensure_build_dependencies(ui):
         return False
     ui.info("Preparando el juego",
-            "Se va a importar la ROM, recompilar el juego y traducir los shaders.\n"
+            "Se va a importar la ROM base + la actualización 1.0.2, recompilar el juego y traducir los shaders.\n"
             "Esto usa bastante CPU, disco (~15 GB) y puede tardar varios minutos.\n"
             "La ventana de progreso mostrará el avance.")
     rc = run_progress(ui, "Importando y preparando P4AU",
-                      "Paso 1/2: importando la ROM y traduciendo shaders (puede tardar varios minutos)...",
-                      ["bash", str(PREPARE_SCRIPT), keys, keys, rom])
+                      "Paso 1/2: importando la ROM + actualización 1.0.2 y traduciendo shaders (puede tardar varios minutos)...",
+                      ["bash", str(PREPARE_SCRIPT), keys, keys, rom, update])
     if rc != 0:
         return False
     rc = run_progress(ui, "Compilando P4AU",
@@ -913,9 +1070,17 @@ def cloud_save_sync_after(cfg):
 
 
 def play_game(ui, cfg):
-    if not GAME_EXE.is_file():
-        if ui.question("Jugar a P4AU", "El juego todavía no está instalado. ¿Quieres instalarlo ahora?\n"
-                                        "Solo necesitas la ROM del juego y tu archivo prod.keys."):
+    last_rom = str(cfg.get("last_rom") or "")
+    last_update = str(cfg.get("last_update") or "")
+    last_keys = str(cfg.get("last_keys") or "")
+    inputs_ok = (last_rom and last_update and last_keys and Path(last_rom).is_file()
+                 and Path(last_update).is_file() and Path(last_keys).is_file())
+    if not GAME_EXE.is_file() or not inputs_ok:
+        msg = ("El juego todavía no está instalado. ¿Quieres instalarlo ahora?\n"
+               "Necesitas la ROM base, la actualización 1.0.2 y tu archivo prod.keys."
+               if not GAME_EXE.is_file() else
+               "Falta la ROM base, la actualización 1.0.2 o prod.keys. ¿Quieres volver a prepararlo ahora?")
+        if ui.question("Jugar a P4AU", msg):
             if not install_game(ui, cfg):
                 return
         else:
@@ -935,11 +1100,13 @@ def play_game(ui, cfg):
         "NX_HANDHELD": "1",
         "NX_LOG": str(DATA_ROOT / "nx.log"),
     })
-    # Read the game directly from the player's NSP/XCI instead of the old ~15 GB extracted RomFS copy.
+    # Read the base game + update 1.0.2 directly from the player's NSP/XCI (in place).
     last_rom = str(cfg.get("last_rom") or "")
+    last_update = str(cfg.get("last_update") or "")
     last_keys = str(cfg.get("last_keys") or "")
-    if last_rom and last_keys and Path(last_rom).is_file() and Path(last_keys).is_file():
+    if last_rom and last_update and last_keys and Path(last_rom).is_file() and Path(last_update).is_file() and Path(last_keys).is_file():
         env["NX_GAME_NSP"] = last_rom
+        env["NX_UPDATE_NSP"] = last_update
         env["NX_KEYS"] = last_keys
         env["NX_TITLE_KEYS"] = last_keys
     server = cfg.get("server") or DEFAULT_SERVER
@@ -1205,6 +1372,7 @@ def dashboard_state(cfg):
     except ValueError:
         exe_display = str(GAME_EXE)
     return {
+        "version": APP_VERSION,
         "installed": GAME_EXE.is_file(),
         "game_exe": exe_display,
         "prepared": (DATA_ROOT / "gen" / "main").exists(),
@@ -1227,6 +1395,7 @@ def dashboard_state(cfg):
         },
         "motd": str(cfg.get("last_motd") or ""),
         "last_rom": str(cfg.get("last_rom") or ""),
+        "last_update": str(cfg.get("last_update") or ""),
         "last_keys": str(cfg.get("last_keys") or ""),
         "log_path": str(LOG_PATH),
     }
@@ -1380,6 +1549,8 @@ def run_web_menu(ui, cfg):
             compile_game(ui, cfg)
         elif action == "deps":
             install_system_dependencies(ui)
+        elif action == "update":
+            check_for_update(ui, announce_none=True)
 
 
 def main_menu(ui, cfg):
@@ -1400,13 +1571,14 @@ def main_menu(ui, cfg):
             text += f"\nMOTD: {motd[:180]}"
         options = [
             ("Jugar", "play"),
-            ("Instalar juego (ROM + prod.keys) / Reinstalar", "install"),
+            ("Instalar juego (ROM + update 1.0.2 + prod.keys) / Reinstalar", "install"),
             ("Compilar de nuevo", "build"),
             ("Instalar dependencias de compilación (sudo)", "deps"),
             ("Configurar servidor", "server"),
             ("Elegir usuario", "user"),
             ("Cuenta del servidor (opcional)", "account"),
             ("Probar conexión", "probe"),
+            ("Buscar actualización del launcher", "update"),
             ("Abrir panel web del servidor", "panel"),
             ("Salir", "quit"),
         ]
@@ -1430,6 +1602,8 @@ def main_menu(ui, cfg):
             account_menu(ui, cfg)
         elif choice == "probe":
             probe_connection(ui, cfg)
+        elif choice == "update":
+            check_for_update(ui, announce_none=True)
         elif choice == "panel":
             open_panel()
 
@@ -1447,6 +1621,8 @@ def main():
         print("private:", "ok" if priv_ok else priv_out)
         return 0 if (sys_ok and priv_ok) else 1
     try:
+        if "--no-update" not in sys.argv:
+            check_for_update(ui)
         ensure_account_session(cfg)
         if "--terminal" not in sys.argv and run_web_menu(ui, cfg):
             return 0

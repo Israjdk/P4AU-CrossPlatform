@@ -8,9 +8,9 @@ audio, entrada, películas y **NVN sobre Vulkan**.
 
 > [!IMPORTANT]
 > **No se incluyen archivos del juego.** Este repositorio no contiene código, recursos, shaders, claves ni firmware
-> del juego. Necesitas tu propia copia volcada legalmente (versión 1.0.0, probada con la de EE. UU.
-> `010075A016A3A000`) y tu `prod.keys` (y `title.keys`). No se explica aquí cómo volcarlos; no pidas juegos ni claves.
-> Todo lo derivado del juego queda en `private/`, que está ignorado por git y nunca se publica.
+> del juego. Necesitas tu propia copia volcada legalmente (base 1.0.0 y actualización **1.0.2**, probada con la de
+> EE. UU. `010075A016A3A000`) y tu `prod.keys` (y `title.keys`). No se explica aquí cómo volcarlos; no pidas juegos
+> ni claves. Todo lo derivado del juego queda en `private/`, que está ignorado por git y nunca se publica.
 
 Persona 4 Arena Ultimax es © ATLUS / © SEGA, desarrollado por Arc System Works. Proyecto fan no oficial, sin
 afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
@@ -26,12 +26,13 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.0.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.1.apk` |
 
-Todos los paquetes están en **[Releases v1.0](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.0)**:
+Todos los paquetes están en **[Releases v1.1](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.1)**:
 APK para Android y zips para Linux y Windows. Los zips incluyen launcher, código fuente, scripts y dependencias
 privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
-claves, firmware ni datos del juego.**
+claves, firmware ni datos del juego.** Los tres launchers detectan automáticamente nuevas releases en GitHub y
+ofrecen descargar e instalar la actualización desde la propia aplicación.
 
 ## Instalación rápida
 
@@ -49,18 +50,19 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
    - `ffmpeg\` (DLLs y cabeceras para reproducir los vídeos del juego)
    - `spirv_harness.exe` y `nximport.exe` precompilados
 3. Ejecuta **`P4AU-Launcher.exe`**.
-4. Ve a la pestaña **Instalar**, elige tu ROM (`.nsp` o `.xci`), `prod.keys` y `title.keys`.
+4. Ve a la pestaña **Instalar**, elige tu ROM base (`.nsp` o `.xci`), la actualización **1.0.2** y `prod.keys`.
 5. Pulsa **Instalar (preparar + compilar)**:
    - `setup_windows.ps1` instala Python para el usuario si hace falta (con el instalador incluido), crea el venv
      con las wheels offline y extrae Zig/CMake/Ninja automáticamente.
-   - `prepare_pc.ps1` importa la ROM, recompila `main`/`sdk` y traduce los shaders.
+   - `prepare_pc.ps1` importa la ROM base + la actualización 1.0.2, recompila `main`/`sdk` y traduce los shaders.
    - `build_pc.ps1` compila `private\p4au\build\p4au.exe` con Zig portable.
 6. Cuando termine, pulsa **Jugar** en el launcher. El online privado ya viene configurado
    (`189.49.111.202:8080` / NNCS `189.49.111.202:10025`).
 
-> La instalación ocupa solo **~50 MB**: no se duplica la ROM. El launcher pasa `NX_GAME_NSP` y `NX_KEYS` al runtime,
-> que lee el `.nsp`/`.xci` original en su sitio. Si tenías una instalación anterior con `private\p4au\extract` de
-> ~15 GB, al ejecutar de nuevo **Instalar** se borra automáticamente el volcado antiguo y solo quedan los shaders.
+> La instalación ocupa solo **~50 MB**: no se duplica la ROM. El launcher pasa `NX_GAME_NSP`, `NX_UPDATE_NSP` y
+> `NX_KEYS` al runtime, que lee el `.nsp`/`.xci` base y la actualización 1.0.2 en su sitio. Si tenías una instalación
+> anterior con `private\p4au\extract` de ~15 GB, al ejecutar de nuevo **Instalar** se borra automáticamente el volcado
+> antiguo y solo quedan los shaders.
 
 > En el primer arranque de la instalación, Zig y CMake se extraen dentro de `dependencias_windows\`; no se descarga
 > nada de internet. Si prefieres compilar desde el código fuente sin el ZIP, consulta
@@ -70,15 +72,20 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 1. Descarga `P4AU-Linux-x64.zip`, descomprímelo y ejecuta `./P4AU-Launcher`.
 2. Si faltan dependencias del sistema, el launcher ofrece instalarlas con `bash tools/setup_linux.sh --system`.
-3. En **Instalar**, selecciona tu ROM, `prod.keys` y `title.keys`; después compila y pulsa **Jugar**.
+3. En **Instalar**, selecciona tu ROM base, la actualización **1.0.2** y `prod.keys`; después compila y pulsa **Jugar**.
+   El launcher también se actualiza solo desde GitHub: avisa al arrancar si hay una release nueva y tiene un botón
+   **Buscar actualización** en la barra lateral (conserva `private/p4au/`).
 
 ### Android
 
-1. Instala `P4AU-Android-v1.0.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
-2. En el launcher, importa tu `.nsp`/`.xci` y `prod.keys`, o coloca tu dump en
+1. Instala `P4AU-Android-v1.1.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
    automáticamente y puedes elegir el layout Nintendo o Xbox/PC.
+4. El launcher avisa al abrirse cuando hay una release nueva en GitHub y la descarga e instala desde la propia app
+   (o usa **Buscar actualización** en Sistema). Para instalar APKs de actualización, permite «Instalar aplicaciones
+   desconocidas» para P4AU cuando Android lo pida.
 
 ## Comunidad
 
@@ -110,8 +117,14 @@ En el canal **P4AU CrossPlatform** se publican las **novedades y actualizaciones
   táctiles ligeros con editor y **mandos Bluetooth/USB (hasta 2, layout Nintendo o Xbox/PC)**.
 - **Online / servidor:** NEX + NNCS/NAT traversal + combate P2P + panel web y SQLite funcionando. Incluye salas,
   combate clasificatorio (emparejamiento, PSR/grado/EXP y ranking), clasificación, mensajes rápidos/chat de sala y
-  cuentas. El despliegue WAN está preparado para VPS Linux. Pendiente: TLS real en el canal de control del juego y
-  validar conectividad P2P/NNCS entre dos redes reales.
+  cuentas. Rankings de Lluvia de puntos (categorías 43–47), tiempo (48–52) y Golden Arena definitiva (53, importada del
+  D-Code por DataStore); modos Global/Alrededor/Amigos y estimación de puesto. El despliegue WAN está preparado para
+  VPS Linux. Pendiente: TLS real en el canal de control del juego y validar conectividad P2P/NNCS entre dos redes reales.
+- **Actualización 1.0.2 e idiomas:** los launchers exigen ROM base + update 1.0.2 y ambos se aplican en sitio; el
+  idioma se puede elegir con `NX_LANGUAGE` en las tres plataformas (EFIGS completo; el resto cae a inglés en la ROM US).
+- **Auto-actualización:** los launchers de Linux, Windows y Android consultan la última release de
+  `Israjdk/P4AU-CrossPlatform`, comparan la versión y descargan su paquete (zip o APK) para actualizar la app sin
+  tocar ROM, claves, partidas ni configuración de `private/p4au/`.
 - **Cuentas:** registro/login con contraseña (PBKDF2), token de sesión validado contra SQLite y PID genérico aleatorio
   de 62 bits. `require_accounts` puede activarse para exigir cuenta y token válidos. **Guardado en la nube:** con la
   sesión iniciada, los launchers de Linux, Windows y Android suben/bajan automáticamente el progreso (carpeta de
@@ -176,8 +189,8 @@ web local (`dashboard.html` + `webui.py` en `127.0.0.1`, dentro de una ventana Y
   de sesión en `private/p4au/launcher.json`; la opción **Recordar usuario y contraseña** (desactivada por defecto)
   guarda también las credenciales en local y renueva la sesión automáticamente. El launcher de Windows y el de
   Android tienen la misma opción (SharedPreferences en Android).
-- **Instalar:** pide ROM y `prod.keys`, instala dependencias del sistema con `sudo` si faltan y prepara/compila el
-  juego con progreso y registro en `private/p4au/launcher_install.log`.
+- **Instalar:** pide ROM base, actualización 1.0.2 y `prod.keys`, instala dependencias del sistema con `sudo` si faltan
+  y prepara/compila el juego con progreso y registro en `private/p4au/launcher_install.log`.
 - **Compilar:** recompila el binario con el código actual.
 
 Arranque:
@@ -191,8 +204,9 @@ bash games/p4au/tools/launcher.sh
 ```
 
 Al pulsar **Jugar**, el launcher exporta `NX_DATA_ROOT`, `NX_USER`, `NX_MEM_LIMIT_GB=10`, `NX_GPU=discrete`,
-`NX_FPS_CAP=60`, `NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`, `NX_NET_DNS` y siempre `NX_NEX_PID`; si hay sesión de
-cuenta añade `NX_NEX_TOKEN`. Después sustituye su proceso por el del juego (`execv`).
+`NX_FPS_CAP=60`, `NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`, `NX_NET_DNS`, `NX_GAME_NSP`, `NX_UPDATE_NSP`, `NX_KEYS`
+y siempre `NX_NEX_PID`; si hay sesión de cuenta añade `NX_NEX_TOKEN`. Después sustituye su proceso por el del juego
+(`execv`). El runtime aplica el ExeFS y el RomFS BKTR de la actualización 1.0.2 sobre la ROM base sin extraerlos.
 
 #### Launcher nativo de Windows
 
@@ -220,8 +234,8 @@ Para compilar el juego en Windows el launcher ejecuta los scripts PowerShell:
 ```powershell
 # 1) prepara/verifica herramientas privadas (Zig portable, CMake, Ninja, Python, Vulkan/opus, traductor)
 powershell -ExecutionPolicy Bypass -File games\p4au\tools\setup_windows.ps1
-# 2) importa la ROM + prod.keys, recompila main/sdk y traduce shaders
-powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp
+# 2) importa la ROM base + update 1.0.2 + prod.keys, recompila main/sdk y traduce shaders
+powershell -ExecutionPolicy Bypass -File games\p4au\tools\prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp -Update update.nsp
 # 3) compila private\p4au\build\p4au.exe
 powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_pc.ps1
 ```

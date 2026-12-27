@@ -32,6 +32,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1573,24 +1574,15 @@ int run_import(const std::vector<InputFile>& inputs, const Options& opt, std::st
 struct GameImage::Impl {
     std::vector<std::unique_ptr<Storage>> files;
     std::unique_ptr<Nca> base;
+    std::unique_ptr<Nca> patch;
     uint64_t title = 0;
     std::map<std::string, std::vector<uint8_t>> exefs;
-    // RomFS: section `sec` of `base`, its data level at `level_off` in the section, the file data at `data_off` in it
-    int sec = -1;
-    uint64_t level_off = 0, level_size = 0, data_off = 0;
+    // RomFS data level (base or BKTR-patched update); entries are relative to its data area at data_off.
+    std::unique_ptr<VerifiedLevel> rom;
+    uint64_t data_off = 0;
+    mutable std::mutex read_lock;
     std::map<std::string, Entry> entries;                  // every file and folder (folders: dir = true)
     std::map<std::string, std::vector<std::string>> kids;  // folder -> its children's names
-
-    // Bytes of the section's decrypted data at [pos, pos + n): no shared state, so any thread may read.
-    void read_section(uint64_t pos, void* dst, size_t n) const {
-        const Section& s = base->sec[sec];
-        if (s.crypt() == 1) {
-            base->file->read(s.off + pos, dst, n);
-            return;
-        }
-        std::vector<uint8_t> buf;
-        ctr_read(base->file.get(), s.off + pos, s.off + pos, base->key, s.upper, dst, n, buf);
-    }
 };
 
 GameImage::GameImage() : impl_(std::make_unique<Impl>()) {}
@@ -1618,10 +1610,11 @@ std::vector<std::pair<std::string, GameImage::Entry>> GameImage::list(const std:
 }
 
 uint64_t GameImage::read(const Entry& file, uint64_t off, void* dst, uint64_t n) const {
-    if (file.dir || off >= file.size) return 0;
+    if (file.dir || off >= file.size || !impl_->rom) return 0;
     n = std::min(n, file.size - off);
     try {
-        impl_->read_section(impl_->level_off + impl_->data_off + file.off + off, dst, size_t(n));
+        std::lock_guard lk(impl_->read_lock);
+        impl_->rom->read(impl_->data_off + file.off + off, dst, size_t(n));
         return n;
     } catch (const Fail&) {
         return 0;
@@ -1694,40 +1687,49 @@ std::unique_ptr<GameImage> GameImage::open(const std::vector<InputFile>& inputs,
         uint64_t app = title_id & ~0xFFFull;
         for (auto& n : programs) {
             if (app && (n->title_id & ~0xFFFull) != app) continue;
-            bool patch = false, sparse = false;
+            bool is_patch = false, sparse = false;
             for (int i = 0; i < 4; i++)
-                if (n->sec[i].present && n->sec[i].partition() == 0) patch |= n->sec[i].is_patch(), sparse |= n->sec[i].is_sparse();
-            if (patch) continue;  // an update: the base game only
-            if (sparse) fail("%s holds only part of the game (an update-split title): not supported", n->name.c_str());
-            if (im.base) fail("several games in the files given (%s, %s)", tid_str(im.base->title_id).c_str(), tid_str(n->title_id).c_str());
-            im.base = std::move(n);
+                if (n->sec[i].present && n->sec[i].partition() == 0)
+                    is_patch |= n->sec[i].is_patch(), sparse |= n->sec[i].is_sparse();
+            if (is_patch) {
+                if (sparse) fail("%s: sparse update is not supported", n->name.c_str());
+                if (im.patch) fail("two updates for the same game in the files given (%s, %s)",
+                                   im.patch->name.c_str(), n->name.c_str());
+                im.patch = std::move(n);
+            } else {
+                if (sparse) fail("%s holds only part of the game (an update-split title): add its update", n->name.c_str());
+                if (im.base) fail("several games in the files given (%s, %s)", tid_str(im.base->title_id).c_str(), tid_str(n->title_id).c_str());
+                im.base = std::move(n);
+            }
         }
         if (!im.base) fail(app ? "the files hold no base game of title %s" : "no base game found", tid_str(app).c_str());
         Nca& b = *im.base;
         if (!b.key_ok) fail("%s: %s", b.name.c_str(), b.key_problem.c_str());
         im.title = b.title_id;
 
-        // ExeFS, checked block by block against its hash table (as the import does)
+        // ExeFS: from the update when present, checked block by block against its hash table
+        Nca* exe_nca = im.patch ? im.patch.get() : im.base.get();
+        if (!exe_nca->key_ok) fail("%s: %s", exe_nca->name.c_str(), exe_nca->key_problem.c_str());
         int exe_sec = -1;
         for (int i = 0; i < 4 && exe_sec < 0; i++)
-            if (b.sec[i].present && b.sec[i].partition() == 1) exe_sec = i;
-        if (exe_sec < 0) fail("%s has no ExeFS", b.name.c_str());
-        Storage* exe = plain_section(b, exe_sec);
-        const uint8_t* efs = b.sec[exe_sec].fs;
+            if (exe_nca->sec[i].present && exe_nca->sec[i].partition() == 1) exe_sec = i;
+        if (exe_sec < 0) fail("%s has no ExeFS", exe_nca->name.c_str());
+        Storage* exe = plain_section(*exe_nca, exe_sec);
+        const uint8_t* efs = exe_nca->sec[exe_sec].fs;
         uint32_t pfs_bs = rd32(efs + 0x28);
         uint64_t ht_off = rd64(efs + 0x30), ht_size = rd64(efs + 0x38), pfs_off = rd64(efs + 0x40), pfs_size = rd64(efs + 0x48);
-        if (!pfs_bs || ht_size > (64u << 20) || pfs_size > (1ull << 31)) fail("%s: implausible ExeFS layout", b.name.c_str());
+        if (!pfs_bs || ht_size > (64u << 20) || pfs_size > (1ull << 31)) fail("%s: implausible ExeFS layout", exe_nca->name.c_str());
         std::vector<uint8_t> ht(ht_size), pfs(pfs_size);
         exe->read(ht_off, ht.data(), ht.size());
         uint8_t d[32];
         sha256(ht.data(), ht.size(), d);
-        if (std::memcmp(d, efs + 0x8, 32) != 0) fail("%s: ExeFS hash table check failed (wrong key?)", b.name.c_str());
+        if (std::memcmp(d, efs + 0x8, 32) != 0) fail("%s: ExeFS hash table check failed (wrong key?)", exe_nca->name.c_str());
         exe->read(pfs_off, pfs.data(), pfs.size());
         for (uint64_t k = 0; k * pfs_bs < pfs_size; k++) {
             size_t m = size_t(std::min<uint64_t>(pfs_bs, pfs_size - k * pfs_bs));
             sha256(pfs.data() + k * pfs_bs, m, d);
             if ((k + 1) * 32 > ht.size() || std::memcmp(d, ht.data() + k * 32, 32) != 0)
-                fail("%s: ExeFS block %llu fails its check", b.name.c_str(), (unsigned long long)k);
+                fail("%s: ExeFS block %llu fails its check", exe_nca->name.c_str(), (unsigned long long)k);
         }
         struct Mem : Storage {
             const std::vector<uint8_t>& v;
@@ -1743,29 +1745,39 @@ std::unique_ptr<GameImage> GameImage::open(const std::vector<InputFile>& inputs,
             mem.read(f.off, out.data(), out.size());
         }
 
-        // RomFS: the IVFC data level, its header and tables (read once; the files are read on demand)
-        for (int i = 0; i < 4 && im.sec < 0; i++)
-            if (b.sec[i].present && b.sec[i].partition() == 0) im.sec = i;
-        if (im.sec < 0) fail("%s has no RomFS", b.name.c_str());
-        if (b.sec[im.sec].crypt() != 1 && b.sec[im.sec].crypt() != 3 && b.sec[im.sec].crypt() != 4)
-            fail("%s: RomFS encryption type %d is not handled", b.name.c_str(), b.sec[im.sec].crypt());
-        const uint8_t* iv = b.sec[im.sec].fs + 0x8;
-        if (rd32(iv) != 0x43465649) fail("%s: RomFS section without an IVFC header", b.name.c_str());
-        uint32_t levels = rd32(iv + 0xC);
-        if (levels < 2 || levels > 7) fail("%s: IVFC with %u levels", b.name.c_str(), levels);
-        const uint8_t* lv = iv + 0x10 + 0x18 * (levels - 2);
-        im.level_off = rd64(lv), im.level_size = rd64(lv + 8);
-        if (im.level_off + im.level_size > b.sec[im.sec].size) fail("%s: RomFS lies outside its section", b.name.c_str());
+        // RomFS: the base section, patched by the update's BKTR section when present. The IVFC levels are checked
+        // on first access (wrong base/update pair or title key fails the hash tree).
+        int base_romfs = -1;
+        for (int i = 0; i < 4 && base_romfs < 0; i++)
+            if (b.sec[i].present && b.sec[i].partition() == 0) base_romfs = i;
+        if (base_romfs < 0) fail("%s has no RomFS", b.name.c_str());
+        Storage* base_sec = b.sec[base_romfs].is_sparse() ? sparse_section(b, base_romfs) : plain_section(b, base_romfs);
+        Storage* romfs_sec = base_sec;
+        const uint8_t* romfs_fs = b.sec[base_romfs].fs;
+        std::string romfs_what = b.name;
+        if (im.patch) {
+            if (!im.patch->key_ok) fail("%s: %s", im.patch->name.c_str(), im.patch->key_problem.c_str());
+            int patch_romfs = -1;
+            for (int i = 0; i < 4 && patch_romfs < 0; i++)
+                if (im.patch->sec[i].present && im.patch->sec[i].partition() == 0) patch_romfs = i;
+            if (patch_romfs < 0) fail("%s has no patch RomFS", im.patch->name.c_str());
+            romfs_sec = patched_section(*im.patch, patch_romfs, base_sec);
+            romfs_fs = im.patch->sec[patch_romfs].fs;
+            romfs_what = im.patch->name;
+        } else if (b.sec[base_romfs].is_sparse()) {
+            fail("%s holds only part of the game; add its update NSP/XCI", b.name.c_str());
+        }
+        im.rom = open_ivfc(romfs_sec, romfs_fs, romfs_what);
         uint8_t rh[0x50];
-        im.read_section(im.level_off, rh, sizeof rh);
+        im.rom->read(0, rh, sizeof rh);
         uint64_t dir_off = rd64(rh + 0x18), dir_size = rd64(rh + 0x20), file_off = rd64(rh + 0x38), file_size = rd64(rh + 0x40);
         im.data_off = rd64(rh + 0x48);
-        if (rd64(rh) != 0x50 || dir_size > (64u << 20) || file_size > (64u << 20) || dir_off + dir_size > im.level_size ||
-            file_off + file_size > im.level_size)
-            fail("%s: the RomFS header does not decrypt (wrong title key?)", b.name.c_str());
+        if (rd64(rh) != 0x50 || dir_size > (64u << 20) || file_size > (64u << 20) || dir_off + dir_size > im.rom->size ||
+            file_off + file_size > im.rom->size)
+            fail("%s: the RomFS header does not decrypt (wrong title key or base/update pair?)", romfs_what.c_str());
         std::vector<uint8_t> dirs(dir_size), filet(file_size);
-        im.read_section(im.level_off + dir_off, dirs.data(), dirs.size());
-        im.read_section(im.level_off + file_off, filet.data(), filet.size());
+        im.rom->read(dir_off, dirs.data(), dirs.size());
+        im.rom->read(file_off, filet.data(), filet.size());
         std::vector<RomfsFile> rf;
         std::vector<std::string> rd;
         walk_romfs(dirs, filet, 0, "", rf, rd, 0);
@@ -1783,7 +1795,7 @@ std::unique_ptr<GameImage> GameImage::open(const std::vector<InputFile>& inputs,
             im.kids[parent_of(dpath)].push_back(name_of(dpath));
         }
         for (const RomfsFile& f : rf) {
-            if (im.data_off + f.off + f.size > im.level_size) fail("RomFS: %s lies outside the image", f.path.c_str());
+            if (im.data_off + f.off + f.size > im.rom->size) fail("RomFS: %s lies outside the image", f.path.c_str());
             im.entries[f.path] = Entry{f.off, f.size, false};
             im.kids[parent_of(f.path)].push_back(name_of(f.path));
         }

@@ -4,8 +4,8 @@ public partial class MainForm
 {
     private Panel _installView;
     private CardPanel _installCard;
-    private RoundedTextBox _tbRom, _tbKeys;
-    private P4Button _btnBrowseRom, _btnBrowseKeys, _btnPrepTools, _btnPrepareOnly, _btnInstallNow;
+    private RoundedTextBox _tbRom, _tbUpdate, _tbKeys;
+    private P4Button _btnBrowseRom, _btnBrowseUpdate, _btnBrowseKeys, _btnPrepTools, _btnPrepareOnly, _btnInstallNow;
     private TextBox _installLog;
     private Label _installResult;
     private bool _installBusy;
@@ -18,23 +18,29 @@ public partial class MainForm
         _installCard = new CardPanel { Radius = 16 };
         _installCard.Resize += (_, _) => LayoutInstallCard();
 
-        var title = Theme.MakeLabel("Instalar P4AU desde tu ROM y prod.keys", 11.5f, Theme.Text, FontStyle.Bold);
+        var title = Theme.MakeLabel("Instalar P4AU desde tu ROM, update 1.0.2 y prod.keys", 11.5f, Theme.Text, FontStyle.Bold);
         title.Location = new Point(20, 16);
         var lead = Theme.MakeLabel(
-            "Se importa tu copia legal (.nsp/.xci), se recompila el juego y se traducen los shaders a SPIR-V. " +
+            "Se importan tu copia legal (.nsp/.xci) y la actualizacion 1.0.2, se recompila el juego y se traducen los shaders a SPIR-V. " +
             "Usa el toolchain portable incluido en dependencias_windows (Zig + CMake + Ninja + Python), sin Visual Studio. " +
             "Todo lo derivado del juego queda en private\\p4au (nunca se publica).",
             8.8f, Theme.Dim);
         lead.AutoSize = false;
 
-        var lblRom = Theme.MakeLabel("ROM de Switch (.nsp / .xci)", 8.6f, Theme.Dim);
-        lblRom.Location = new Point(20, 86);
+        var lblRom = Theme.MakeLabel("ROM base de Switch (.nsp / .xci)", 8.6f, Theme.Dim);
+        lblRom.Location = new Point(20, 78);
         _tbRom = new RoundedTextBox();
         _btnBrowseRom = new P4Button("Examinar...", ButtonKind.Secondary) { Font = Theme.F(8.4f, FontStyle.Bold), Radius = 9, Height = 36 };
         _btnBrowseRom.Click += (_, _) => BrowseRom();
 
+        var lblUpdate = Theme.MakeLabel("Actualizacion 1.0.2 de Switch (.nsp / .xci)", 8.6f, Theme.Dim);
+        lblUpdate.Location = new Point(20, 138);
+        _tbUpdate = new RoundedTextBox();
+        _btnBrowseUpdate = new P4Button("Examinar...", ButtonKind.Secondary) { Font = Theme.F(8.4f, FontStyle.Bold), Radius = 9, Height = 36 };
+        _btnBrowseUpdate.Click += (_, _) => BrowseUpdate();
+
         var lblKeys = Theme.MakeLabel("Archivo prod.keys (si junto hay title.keys, se usa tambien)", 8.6f, Theme.Dim);
-        lblKeys.Location = new Point(20, 150);
+        lblKeys.Location = new Point(20, 198);
         _tbKeys = new RoundedTextBox();
         _btnBrowseKeys = new P4Button("Examinar...", ButtonKind.Secondary) { Font = Theme.F(8.4f, FontStyle.Bold), Radius = 9, Height = 36 };
         _btnBrowseKeys.Click += (_, _) => BrowseKeys();
@@ -51,13 +57,14 @@ public partial class MainForm
         _installResult.AutoEllipsis = true;
 
         var lblLog = Theme.MakeLabel("Registro", 8.6f, Theme.Dim, FontStyle.Bold);
-        lblLog.Location = new Point(20, 286);
+        lblLog.Location = new Point(20, 334);
         _installLog = Theme.MakeLogBox();
 
         _installCard.Controls.AddRange(new Control[]
         {
-            title, lead, lblRom, _tbRom, _btnBrowseRom, lblKeys, _tbKeys, _btnBrowseKeys,
-            _btnPrepTools, _btnInstallNow, _btnPrepareOnly, _installResult, lblLog, _installLog,
+            title, lead, lblRom, _tbRom, _btnBrowseRom, lblUpdate, _tbUpdate, _btnBrowseUpdate,
+            lblKeys, _tbKeys, _btnBrowseKeys, _btnPrepTools, _btnInstallNow, _btnPrepareOnly,
+            _installResult, lblLog, _installLog,
         });
         LoadLogTailInto(_installLog);
         _installView.Controls.Add(_installCard);
@@ -71,8 +78,8 @@ public partial class MainForm
         if (avail < 400) avail = Math.Max(700, ClientSize.Width - 230);
         int w = Math.Min(960, Math.Max(520, avail - 56));
         int x = Math.Max(20, (avail - w) / 2);
-        _installCard.SetBounds(x, 14, w, 560);
-        _installView.AutoScrollMinSize = new Size(0, 14 + 560 + 14);
+        _installCard.SetBounds(x, 14, w, 610);
+        _installView.AutoScrollMinSize = new Size(0, 14 + 610 + 14);
     }
 
     private void LayoutInstallCard()
@@ -82,28 +89,32 @@ public partial class MainForm
         int inner = Math.Max(220, w - 40);
         foreach (var c in _installCard.Controls)
         {
-            if (c is Label lbl && lbl.Text == "Instalar P4AU desde tu ROM y prod.keys")
+            if (c is Label lbl && lbl.Text.StartsWith("Instalar P4AU"))
                 lbl.Location = new Point(20, 14);
-            else if (c is Label l2 && l2.Text.StartsWith("Se importa tu copia legal"))
+            else if (c is Label l2 && l2.Text.StartsWith("Se importan tu copia legal"))
                 l2.SetBounds(20, 38, inner, 38);
-            else if (c is Label l3 && l3.Text.StartsWith("ROM de Switch"))
-                l3.Location = new Point(20, 80);
+            else if (c is Label l3 && l3.Text.StartsWith("ROM base"))
+                l3.Location = new Point(20, 78);
+            else if (c is Label l3u && l3u.Text.StartsWith("Actualizacion 1.0.2"))
+                l3u.Location = new Point(20, 138);
             else if (c is Label l4 && l4.Text.StartsWith("Archivo prod.keys"))
-                l4.Location = new Point(20, 140);
+                l4.Location = new Point(20, 198);
             else if (c is Label l5 && l5.Text == "Registro")
-                l5.Location = new Point(20, 262);
+                l5.Location = new Point(20, 310);
         }
         int browseW = 104;
-        _tbRom.SetBounds(20, 96, Math.Max(150, inner - browseW - 10), 34);
-        _btnBrowseRom.SetBounds(20 + Math.Max(150, inner - browseW - 10) + 10, 96, browseW, 34);
-        _tbKeys.SetBounds(20, 156, Math.Max(150, inner - browseW - 10), 34);
-        _btnBrowseKeys.SetBounds(20 + Math.Max(150, inner - browseW - 10) + 10, 156, browseW, 34);
+        _tbRom.SetBounds(20, 94, Math.Max(150, inner - browseW - 10), 34);
+        _btnBrowseRom.SetBounds(20 + Math.Max(150, inner - browseW - 10) + 10, 94, browseW, 34);
+        _tbUpdate.SetBounds(20, 154, Math.Max(150, inner - browseW - 10), 34);
+        _btnBrowseUpdate.SetBounds(20 + Math.Max(150, inner - browseW - 10) + 10, 154, browseW, 34);
+        _tbKeys.SetBounds(20, 214, Math.Max(150, inner - browseW - 10), 34);
+        _btnBrowseKeys.SetBounds(20 + Math.Max(150, inner - browseW - 10) + 10, 214, browseW, 34);
 
-        _btnPrepTools.SetBounds(20, 200, 156, 34);
-        _btnInstallNow.SetBounds(186, 200, 196, 34);
-        _btnPrepareOnly.SetBounds(392, 200, 120, 34);
-        _installResult.SetBounds(20, 240, inner, 20);
-        _installLog.SetBounds(20, 282, inner, 260);
+        _btnPrepTools.SetBounds(20, 262, 156, 34);
+        _btnInstallNow.SetBounds(186, 262, 196, 34);
+        _btnPrepareOnly.SetBounds(392, 262, 120, 34);
+        _installResult.SetBounds(20, 300, inner, 20);
+        _installLog.SetBounds(20, 330, inner, 260);
     }
 
     private void BrowseRom()
@@ -125,6 +136,31 @@ public partial class MainForm
         {
             _tbRom.Value = dlg.FileName;
             _cfg.LastRom = dlg.FileName;
+            SaveConfig();
+        }
+    }
+
+    private void BrowseUpdate()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "Selecciona la actualizacion 1.0.2 de Persona 4 Arena Ultimax (.nsp / .xci)",
+            Filter = "Actualizacion de Switch (*.nsp;*.xci)|*.nsp;*.xci|Todos los archivos (*.*)|*.*",
+            CheckFileExists = true,
+            RestoreDirectory = true,
+        };
+        try
+        {
+            string start = !string.IsNullOrWhiteSpace(_cfg.LastUpdate) && File.Exists(_cfg.LastUpdate)
+                ? _cfg.LastUpdate : _cfg.LastRom;
+            if (!string.IsNullOrWhiteSpace(start) && File.Exists(start))
+                dlg.InitialDirectory = Path.GetDirectoryName(start);
+        }
+        catch { }
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
+            _tbUpdate.Value = dlg.FileName;
+            _cfg.LastUpdate = dlg.FileName;
             SaveConfig();
         }
     }
@@ -169,6 +205,7 @@ public partial class MainForm
             _btnInstallNow.Enabled = enabled;
             _btnPrepareOnly.Enabled = enabled;
             _btnBrowseRom.Enabled = enabled;
+            _btnBrowseUpdate.Enabled = enabled;
             _btnBrowseKeys.Enabled = enabled;
         }
     }
@@ -179,18 +216,29 @@ public partial class MainForm
         AppendLogLineUi(_buildLog, line);
     }
 
-    private bool ValidateInstallInputs(out string rom, out string keys)
+    private bool ValidateInstallInputs(out string rom, out string update, out string keys)
     {
         rom = _tbRom.Value.Trim().Trim('"');
+        update = _tbUpdate.Value.Trim().Trim('"');
         keys = _tbKeys.Value.Trim().Trim('"');
         if (rom.Length == 0)
         {
-            Dialogs.Info(this, "Instalar juego", "Selecciona primero la ROM (.nsp o .xci).", true);
+            Dialogs.Info(this, "Instalar juego", "Selecciona primero la ROM base (.nsp o .xci).", true);
             return false;
         }
         if (!File.Exists(rom))
         {
             Dialogs.Info(this, "Instalar juego", $"No encuentro la ROM:\n{rom}", true);
+            return false;
+        }
+        if (update.Length == 0)
+        {
+            Dialogs.Info(this, "Instalar juego", "Selecciona la actualizacion 1.0.2 (.nsp o .xci). Es obligatoria para instalar P4AU.", true);
+            return false;
+        }
+        if (!File.Exists(update))
+        {
+            Dialogs.Info(this, "Instalar juego", $"No encuentro la actualizacion 1.0.2:\n{update}", true);
             return false;
         }
         if (keys.Length == 0)
@@ -204,6 +252,7 @@ public partial class MainForm
             return false;
         }
         _cfg.LastRom = rom;
+        _cfg.LastUpdate = update;
         _cfg.LastKeys = keys;
         SaveConfig();
         return true;
@@ -246,7 +295,7 @@ public partial class MainForm
         }
     }
 
-    private async Task<bool> RunPrepareInternalAsync(string rom, string keys)
+    private async Task<bool> RunPrepareInternalAsync(string rom, string update, string keys)
     {
         if (!File.Exists(Path.Combine(_paths.ToolsDir, "prepare_pc.ps1")))
         {
@@ -256,8 +305,8 @@ public partial class MainForm
             Dialogs.Info(this, "Preparar juego", msg, true);
             return false;
         }
-        SetInstallResult("Paso 1/2: importando la ROM, recompilando y traduciendo shaders...", Theme.Dim);
-        var args = new[] { "-Keys", keys, "-TitleKeys", keys, "-Rom", rom };
+        SetInstallResult("Paso 1/2: importando ROM + update 1.0.2, recompilando y traduciendo shaders...", Theme.Dim);
+        var args = new[] { "-Keys", keys, "-TitleKeys", keys, "-Rom", rom, "-Update", update };
         int rc = await ScriptRunner.RunPowerShellAsync(_paths, "prepare_pc.ps1",
             "Importando y preparando P4AU", args, AppendScriptLogToBoxes);
         if (rc != 0)
@@ -271,12 +320,12 @@ public partial class MainForm
     private async Task RunPrepareOnlyAsync()
     {
         if (_installBusy || _buildBusy) return;
-        if (!ValidateInstallInputs(out string rom, out string keys)) return;
+        if (!ValidateInstallInputs(out string rom, out string update, out string keys)) return;
         SetInstallBusy(true);
         try
         {
             if (!await RunSetupToolsInternalAsync()) return;
-            if (!await RunPrepareInternalAsync(rom, keys)) return;
+            if (!await RunPrepareInternalAsync(rom, update, keys)) return;
             SetInstallResult("Datos del juego preparados. Ya puedes compilar o instalar.", Theme.Green);
         }
         finally
@@ -289,9 +338,9 @@ public partial class MainForm
     private async Task RunInstallAsync()
     {
         if (_installBusy || _buildBusy) return;
-        if (!ValidateInstallInputs(out string rom, out string keys)) return;
+        if (!ValidateInstallInputs(out string rom, out string update, out string keys)) return;
         bool go = Dialogs.Confirm(this, "Instalar P4AU",
-            "Se importara la ROM, se recompilara el juego y se traduciran los shaders.\n" +
+            "Se importaran la ROM base y la actualizacion 1.0.2, se recompilara el juego y se traduciran los shaders.\n" +
             "Esto usa bastante CPU, disco (~15 GB) y puede tardar varios minutos.\n\nContinuar?");
         if (!go) return;
 
@@ -299,7 +348,7 @@ public partial class MainForm
         try
         {
             if (!await RunSetupToolsInternalAsync()) return;
-            if (!await RunPrepareInternalAsync(rom, keys)) return;
+            if (!await RunPrepareInternalAsync(rom, update, keys)) return;
             if (!File.Exists(Path.Combine(_paths.ToolsDir, "build_pc.ps1")))
             {
                 string msg = "No se encontro games\\p4au\\tools\\build_pc.ps1 en el repositorio.";

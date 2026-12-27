@@ -1,10 +1,11 @@
 # Prepara los datos de P4AU en Windows a partir de tu propio dump (ROM + prod.keys).
 # Importa el NSP/XCI, recompila main/sdk a C++ y traduce los shaders BNSH a SPIR-V en private\p4au.
-# Uso: powershell -ExecutionPolicy Bypass -File prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp
+# Uso: powershell -ExecutionPolicy Bypass -File prepare_pc.ps1 -Keys prod.keys -TitleKeys title.keys -Rom juego.nsp -Update update.nsp
 param(
     [Parameter(Mandatory = $true)][string]$Keys,
     [Parameter(Mandatory = $true)][string]$TitleKeys,
     [Parameter(Mandatory = $true)][string]$Rom,
+    [string]$Update = "",
     [switch]$SkipImport
 )
 
@@ -45,6 +46,7 @@ function Find-VsInstall {
 }
 
 if (-not (Test-Path -LiteralPath $Rom)) { Fail "No encontro la ROM: $Rom" }
+if ($Update -and -not (Test-Path -LiteralPath $Update)) { Fail "No encontro la actualizacion 1.0.2: $Update" }
 if (-not (Test-Path -LiteralPath $Keys)) { Fail "No encontro prod.keys: $Keys" }
 if (-not (Test-Path -LiteralPath $TitleKeys)) { Fail "No encontro title.keys: $TitleKeys" }
 if ((Split-Path $Keys -Leaf) -ieq "title.keys") {
@@ -58,6 +60,7 @@ if ((Split-Path $Keys -Leaf) -ieq "title.keys") {
 $Keys = (Resolve-Path -LiteralPath $Keys).Path
 $TitleKeys = (Resolve-Path -LiteralPath $TitleKeys).Path
 $Rom = (Resolve-Path -LiteralPath $Rom).Path
+if ($Update) { $Update = (Resolve-Path -LiteralPath $Update).Path }
 
 $py = Join-Path $root "private\venv\Scripts\python.exe"
 if (-not (Test-Path $py)) {
@@ -106,8 +109,12 @@ if (-not $SkipImport) {
             }
         }
     }
-    Info "Importando la ROM (solo exefs y shaders; el juego se lee de la ROM sin duplicarla, ~20 MB)"
-    & $importer --exefs --shaders-only --title $title --out private/p4au $Keys $TitleKeys $Rom
+    Info "Importando la ROM y la actualizacion 1.0.2 (solo exefs y shaders; el juego se lee de las ROM sin duplicarlas, ~20 MB)"
+    if ($Update) {
+        & $importer --exefs --shaders-only --title $title --out private/p4au $Keys $TitleKeys $Rom $Update
+    } else {
+        & $importer --exefs --shaders-only --title $title --out private/p4au $Keys $TitleKeys $Rom
+    }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -142,7 +149,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $prebuiltHarness = Join-Path $depsWin "spirv_harness.exe"
 $jobs = [Environment]::ProcessorCount
 if (Test-Path $prebuiltHarness) {
-    Info "Traduciendo shaders a SPIR-V con el traductor precompilado (se esperan 336 bloques, 0 fallos para P4AU 1.0.0)"
+    Info "Traduciendo shaders a SPIR-V con el traductor precompilado (se esperan ~379 bloques, 0 fallos para P4AU 1.0.2)"
     & $prebuiltHarness --batch private/p4au/shaders_extracted --out private/p4au/spirv --jobs $jobs --no-val
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
@@ -159,7 +166,7 @@ if (Test-Path $prebuiltHarness) {
 
     $harness = Join-Path $root "private\build\spirv_harness\bin\Release\net10.0\spirv_harness.dll"
     if (-not (Test-Path $harness)) { Fail "No se genero $harness." }
-    Info "Traduciendo shaders a SPIR-V (se esperan 336 bloques, 0 fallos para P4AU 1.0.0)"
+    Info "Traduciendo shaders a SPIR-V (se esperan ~379 bloques, 0 fallos para P4AU 1.0.2)"
     & $dotnet $harness --batch private/p4au/shaders_extracted --out private/p4au/spirv --jobs $jobs --no-val
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

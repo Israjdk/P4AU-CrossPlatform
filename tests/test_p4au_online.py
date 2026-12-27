@@ -113,6 +113,48 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(common["mii"], b"mii")
         self.assertEqual(self.store.ranking_get_scores(3, 7, pids=[b["pid"]])[0]["pid"], b["pid"])
 
+    def test_ranking_unique_id_and_u64_misc(self):
+        a = self.store.create_account("uidranka", "secret1")
+        b = self.store.create_account("uidrankb", "secret1")
+        high_uid = 0x8000000000000005
+        high_misc = 0xFFFFFFFFFFFFFFFE
+        self.store.ranking_set_common(a["pid"], 0, "CardA", b"", b"card-bytes")
+        # Scores with a different unique_id must not leak into uid=0 leaderboards.
+        self.store.ranking_put_score(a["pid"], 0, 43, 123456, high_misc)
+        self.store.ranking_put_score(b["pid"], high_uid, 43, 999999, 5)
+        rows0 = self.store.ranking_get_scores(43, 0)
+        self.assertEqual([r["pid"] for r in rows0], [a["pid"]])
+        self.assertEqual(rows0[0]["misc"], high_misc)
+        rows_hi = self.store.ranking_get_scores(43, high_uid)
+        self.assertEqual([r["pid"] for r in rows_hi], [b["pid"]])
+        self.assertEqual(rows_hi[0]["unique_id"], high_uid)
+        self.assertEqual(rows_hi[0]["misc"], 5)
+        # A lower score keeps the previous best score and its metadata.
+        self.store.ranking_put_score(a["pid"], 0, 43, 10, 7)
+        row = self.store.ranking_get_scores(43, 0)[0]
+        self.assertEqual(row["score"], 123456)
+        self.assertEqual(row["misc"], high_misc)
+        # Common data from unique_id=0 is a fallback when a score uses another unique_id.
+        self.store.ranking_set_common(a["pid"], 0, "CardA", b"", b"card-bytes")
+        self.assertEqual(self.store.ranking_get_scores(43, 0)[0]["binary_data"], b"card-bytes")
+
+    def test_ranking_import_dcode_golden_arena_floor(self):
+        a = self.store.create_account("arenak", "secret1")
+        blob = bytearray(26624)
+        blob[0x40:0x54] = b"\x01" * 20  # pristine D-Code: floor 1 everywhere
+        self.assertEqual(self.store.ranking_import_dcode(a["pid"], bytes(blob)), {})
+        self.assertEqual(self.store.ranking_get_scores(53, 0), [])
+        blob[0x40] = 2  # Normal route cleared first floor
+        self.assertEqual(self.store.ranking_import_dcode(a["pid"], bytes(blob)), {53: 2})
+        rows = self.store.ranking_get_scores(53, 0)
+        self.assertEqual([(r["pid"], r["score"]) for r in rows], [(a["pid"], 2)])
+        blob[0x40] = 1  # a lower re-upload must not downgrade the stored best floor
+        self.store.ranking_import_dcode(a["pid"], bytes(blob))
+        self.assertEqual(self.store.ranking_get_scores(53, 0)[0]["score"], 2)
+        blob[0x43] = 9
+        self.assertEqual(self.store.ranking_import_dcode(a["pid"], bytes(blob)), {53: 9})
+        self.assertEqual(self.store.ranking_get_scores(53, 0)[0]["score"], 9)
+
     def test_referee(self):
         a = self.store.create_account("refa", "secret1")
         b = self.store.create_account("refb", "secret1")
@@ -305,6 +347,258 @@ class RmcTests(unittest.TestCase):
         chart = st.extract(ranking2.Ranking2ChartInfo)
         self.assertEqual(chart.category, 3)
         self.assertEqual(len(chart.quantities), 10)
+
+    def test_ranking2_modes_offsets_by_pid_and_estimate(self):
+        from nintendo.nex import ranking2, streams
+        s = self.session.settings
+        o1, o2, o3 = 900001, 900002, 900003
+        for pid, score in [(self.pid, 30), (o1, 50), (o2, 12), (o3, 3)]:
+            srv.STORE.ranking_put_score(pid, 0, 53, score, 0)
+        srv.STORE.ranking_put_score(o1, 0, 43, 999, 0)  # different category must not leak
+
+        def get_ranking(pid, mode=2, offset=0, count=10, uid=0, category=53):
+            out = streams.StreamOut(s)
+            p = ranking2.Ranking2GetParam()
+            p.unique_id = uid
+            p.pid = pid
+            p.category = category
+            p.offset = offset
+            p.count = count
+            p.sort_flags = 4
+            p.option_flags = 0
+            p.mode = mode
+            p.seasons_to_go_back = 0
+            out.add(p)
+            ok, _, method, body = self.dispatch(0x7A, 5, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 5)
+            st = streams.StreamIn(body, s)
+            info = st.extract(ranking2.Ranking2Info)
+            self.assertTrue(st.eof())
+            return info
+
+        info = get_ranking(self.pid, offset=1, count=2)
+        self.assertEqual([r.pid for r in info.data], [self.pid, o2])
+        self.assertEqual([r.rank for r in info.data], [2, 3])
+        self.assertEqual(info.num_entries, 4)
+        self.assertEqual(info.lowest_rank, 4)
+
+        # GLOBAL_AROUND_SELF centres on the caller's entry instead of using the raw offset.
+        info = get_ranking(o3, mode=1, offset=0, count=2)
+        self.assertEqual([r.pid for r in info.data], [o2, o3])
+        self.assertEqual([r.rank for r in info.data], [3, 4])
+        self.assertEqual(info.num_entries, 4)
+
+        # FRIENDS has no persisted friend graph yet: only the caller's own entry is returned.
+        info = get_ranking(self.pid, mode=3, count=10)
+        self.assertEqual([r.pid for r in info.data], [self.pid])
+        self.assertEqual(info.data[0].rank, 1)
+        self.assertEqual(info.num_entries, 1)
+
+        # Category 53 does not include category 43 scores.
+        info = get_ranking(self.pid, category=43)
+        self.assertEqual([r.pid for r in info.data], [o1])
+        self.assertEqual(info.data[0].score, 999)
+
+        out = streams.StreamOut(s)
+        param = ranking2.Ranking2GetByListParam()
+        param.category = 53
+        param.offset = 0
+        param.length = 10
+        param.sort_flags = 0
+        param.option_flags = 0
+        param.seasons_to_go_back = 0
+        out.add(param)
+        out.list([o3, self.pid, 777777], out.pid)
+        ok, _, method, body = self.dispatch(0x7A, 6, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        info = st.extract(ranking2.Ranking2Info)
+        self.assertEqual([r.pid for r in info.data], [o3, self.pid])
+        self.assertEqual([r.rank for r in info.data], [4, 2])
+        self.assertEqual(info.num_entries, 4)
+
+        out = streams.StreamOut(s)
+        inp = ranking2.Ranking2EstimateScoreRankInput()
+        inp.category = 53
+        inp.seasons_to_go_back = 0
+        inp.score = 30
+        out.add(inp)
+        ok, _, method, body = self.dispatch(0x7A, 10, out.get())
+        self.assertTrue(ok)
+        st = streams.StreamIn(body, s)
+        result = st.extract(ranking2.Ranking2EstimateScoreRankOutput)
+        self.assertEqual(result.rank, 2)
+        self.assertEqual(result.length, 4)
+
+    def test_ranking2_u64_roundtrip_via_rpc(self):
+        from nintendo.nex import ranking2, streams
+        s = self.session.settings
+        high_uid = 0x8000000000000007
+        high_misc = 0xFFFFFFFFFFFFFFFF
+        out = streams.StreamOut(s)
+        sc = ranking2.Ranking2ScoreData()
+        sc.misc = high_misc
+        sc.category = 43
+        sc.score = 123456
+        out.list([sc], out.add)
+        out.u64(high_uid)
+        ok, _, method, _ = self.dispatch(0x7A, 1, out.get())
+        self.assertTrue(ok)
+        self.assertEqual(method, 1)
+
+        def get_ranking(uid):
+            out = streams.StreamOut(s)
+            p = ranking2.Ranking2GetParam()
+            p.unique_id = uid
+            p.pid = self.pid
+            p.category = 43
+            p.offset = 0
+            p.count = 10
+            p.sort_flags = 4
+            p.option_flags = 0
+            p.mode = 2
+            p.seasons_to_go_back = 0
+            out.add(p)
+            ok, _, _, body = self.dispatch(0x7A, 5, out.get())
+            self.assertTrue(ok)
+            st = streams.StreamIn(body, s)
+            return st.extract(ranking2.Ranking2Info)
+
+        info = get_ranking(high_uid)
+        self.assertEqual(len(info.data), 1)
+        self.assertEqual(info.data[0].unique_id, high_uid)
+        self.assertEqual(info.data[0].misc, high_misc)
+        self.assertEqual(info.data[0].score, 123456)
+        self.assertEqual(get_ranking(0).num_entries, 0)
+
+    def test_datastore_prepare_post_replaces_slot_and_get_metas_missing(self):
+        from nintendo.nex import datastore, streams
+        old_meta = dict(srv.DATASTORE_META)
+        old_data = dict(srv.DATASTORE)
+        old_next = srv.NEXT_DATA_ID
+        try:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE.clear()
+            srv.NEXT_DATA_ID = 900
+            srv.DATASTORE_META[777] = {
+                "name": "dcode", "size": 4, "data_type": 0, "owner": self.pid,
+                "persistence_id": 1, "period": 90, "flag": 0, "meta_binary": "",
+            }
+            srv.DATASTORE[777] = b"old"
+            srv.DATASTORE_META[778] = {
+                "name": "other", "size": 4, "data_type": 0, "owner": 42,
+                "persistence_id": 1, "period": 90, "flag": 0, "meta_binary": "",
+            }
+            srv.DATASTORE[778] = b"keep"
+
+            p = datastore.DataStorePreparePostParam()
+            p.size = 4
+            p.name = "dcode"
+            p.data_type = 0
+            p.meta_binary = b""
+            p.permission.permission = 0
+            p.permission.recipients = []
+            p.delete_permission.permission = 3
+            p.delete_permission.recipients = []
+            p.flag = 0
+            p.period = 90
+            p.refer_data_id = 0
+            p.tags = []
+            p.rating_init_param = []
+            p.persistence_init_param.persistence_id = 1
+            p.persistence_init_param.delete_last_object = True
+            p.extra_data = []
+            out = streams.StreamOut(self.session.settings)
+            out.add(p)
+            ok, _, method, body = self.dispatch(0x73, 24, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 24)
+            st = streams.StreamIn(body, self.session.settings)
+            info = st.extract(datastore.DataStoreReqPostInfo)
+            self.assertEqual(info.data_id, 900)
+            self.assertNotIn(777, srv.DATASTORE_META)
+            self.assertNotIn(777, srv.DATASTORE)
+            self.assertIn(900, srv.DATASTORE_META)
+            self.assertIn(778, srv.DATASTORE_META)
+
+            gp = datastore.DataStorePrepareGetParam()
+            gp.data_id = 0
+            gp.lock_id = 0
+            gp.persistence_target.owner_id = self.pid
+            gp.persistence_target.persistence_id = 1
+            gp.access_password = 0
+            gp.extra_data = []
+            out = streams.StreamOut(self.session.settings)
+            out.add(gp)
+            ok, _, method, body = self.dispatch(0x73, 25, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 25)
+            st = streams.StreamIn(body, self.session.settings)
+            get_info = st.extract(datastore.DataStoreReqGetInfo)
+            self.assertEqual(get_info.data_id, 900)
+
+            gm = datastore.DataStoreGetMetaParam()
+            gm.data_id = 0
+            gm.persistence_target.owner_id = 0
+            gm.persistence_target.persistence_id = 0
+            gm.result_option = 0
+            gm.access_password = 0
+            out = streams.StreamOut(self.session.settings)
+            out.list([900, 999], out.u64)
+            out.add(gm)
+            ok, _, method, body = self.dispatch(0x73, 9, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 9)
+            st = streams.StreamIn(body, self.session.settings)
+            metas = st.list(lambda: st.extract(datastore.DataStoreMetaInfo))
+            results = st.list(st.result)
+            self.assertEqual(len(metas), 2)
+            self.assertEqual(metas[0].data_id, 900)
+            self.assertEqual(metas[1].data_id, 0)
+            self.assertTrue(results[0].is_success())
+            self.assertTrue(results[1].is_error())
+        finally:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE_META.update(old_meta)
+            srv.DATASTORE.clear()
+            srv.DATASTORE.update(old_data)
+            srv.NEXT_DATA_ID = old_next
+
+    def test_datastore_complete_post_imports_dcode_golden_arena_floor(self):
+        from nintendo.nex import datastore, streams
+        old_meta = dict(srv.DATASTORE_META)
+        old_data = dict(srv.DATASTORE)
+        old_next = srv.NEXT_DATA_ID
+        try:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE.clear()
+            srv.NEXT_DATA_ID = 950
+            blob = bytearray(26624)
+            blob[0x40:0x54] = b"\x01" * 20
+            blob[0x40] = 6
+            srv.DATASTORE_META[950] = {
+                "name": "dcode", "size": len(blob), "data_type": 0, "owner": self.pid,
+                "persistence_id": 1, "period": 90, "flag": 0, "meta_binary": "",
+            }
+            srv.DATASTORE[950] = bytes(blob)
+            param = datastore.DataStoreCompletePostParam()
+            param.data_id = 950
+            param.success = True
+            out = streams.StreamOut(self.session.settings)
+            out.add(param)
+            ok, _, method, body = self.dispatch(0x73, 26, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 26)
+            self.assertEqual(body, b"")
+            rows = srv.STORE.ranking_get_scores(53, 0)
+            self.assertEqual([(r["pid"], r["score"]) for r in rows], [(self.pid, 6)])
+        finally:
+            srv.DATASTORE_META.clear()
+            srv.DATASTORE_META.update(old_meta)
+            srv.DATASTORE.clear()
+            srv.DATASTORE.update(old_data)
+            srv.NEXT_DATA_ID = old_next
 
     def test_referee_round_flow(self):
         from nintendo.nex import matchmaking, streams
