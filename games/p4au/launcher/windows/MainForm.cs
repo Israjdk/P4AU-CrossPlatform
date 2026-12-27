@@ -409,6 +409,7 @@ public partial class MainForm : Form
                 $"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss} launch game user={UserInfo.Selected(_users, _cfg).name} " +
                 $"server={_cfg.Server} pid={(!string.IsNullOrEmpty(_cfg.Account?.Pid) ? _cfg.Account.Pid : _cfg.LocalPid)} ===");
             await CloudSave.SyncBeforeAsync(_paths, _cfg);
+            _lastGameExitCode = 0;
             var proc = GameLauncher.Launch(_paths, _cfg, _users, out string pid, out string user);
             if (proc == null)
             {
@@ -425,6 +426,7 @@ public partial class MainForm : Form
                 proc.EnableRaisingEvents = true;
                 if (proc.HasExited)
                 {
+                    try { _lastGameExitCode = proc.ExitCode; } catch { _lastGameExitCode = -1; }
                     AfterGameExit();
                 }
                 else

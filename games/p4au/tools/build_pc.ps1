@@ -245,5 +245,12 @@ if ($rc -ne 0) { exit $rc }
 if (-not (Test-Path (Join-Path $root "private\p4au\build\p4au.exe"))) {
     Fail "La compilacion termino pero no se genero private\p4au\build\p4au.exe."
 }
+$ffmpegBin = Join-Path $depsWin "ffmpeg\bin"
+if (-not (Test-Path $ffmpegBin)) { $ffmpegBin = Join-Path $root "private\third_party\ffmpeg-win64\bin" }
+if (Test-Path $ffmpegBin) {
+    Copy-Item -Path (Join-Path $ffmpegBin "*.dll") -Destination (Join-Path $root "private\p4au\build") -Force
+} else {
+    Write-Host "AVISO: no se encontro FFmpeg; los videos no se veran."
+}
 Write-Host "OK: private\p4au\build\p4au.exe"
 exit 0
