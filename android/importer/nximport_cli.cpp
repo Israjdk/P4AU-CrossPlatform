@@ -45,7 +45,11 @@ int main(int argc, char** argv) {
                 return 2;
             }
             const char* slash = strrchr(argv[i], '/');
-            inputs.push_back({slash ? slash + 1 : argv[i], fd});
+            const char* bslash = strrchr(argv[i], '\\');
+            const char* base = argv[i];
+            if (slash && (!bslash || slash > bslash)) base = slash + 1;
+            else if (bslash) base = bslash + 1;
+            inputs.push_back({base, fd});
         }
     }
     if (opt.out_dir.empty()) {
