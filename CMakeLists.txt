@@ -18,6 +18,9 @@ set(NX_GEN_DIR "${NX_GEN_DEFAULT}" CACHE PATH "Recompiled module sources")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_compile_options(-Wno-unused-label -Wno-unused-value -Wno-parentheses-equality -Wno-unused-variable
                         -Wno-unused-but-set-variable -Wno-constant-logical-operand -Wno-unused-function)
+    if(WIN32 AND NOT MSVC)
+        add_compile_options(-Wno-deprecated-declarations)
+    endif()
 endif()
 if(MSVC)
     add_compile_options(/arch:AVX2)
@@ -294,12 +297,9 @@ elseif(UNIX)
 else()
     add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win.cpp runtime/src/memguard_win.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_IMPORTER_DIR}" "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/Include")
-    if(MSVC)
-        target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk xinput xaudio2 ole32 psapi ws2_32)
-    else()
-        # Zig / MinGW-w64: import libraries for the same Win32 APIs (XInput 1.4 and XAudio2 2.8).
-        target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk xinput1_4 xaudio2_8 ole32 psapi ws2_32)
-    endif()
+    # XInput and XAudio2 are loaded dynamically (platform_win.cpp), so a missing/old audio or gamepad DLL
+    # never prevents the process from starting (audio/pads just fall back to silent/keyboard).
+    target_link_libraries(${NX_GAME} PRIVATE game_main game_sdk ole32 psapi ws2_32)
     # The runtime uses the portable C library (getenv, fopen, ...) on every host: no "_s" variants.
     target_compile_definitions(${NX_GAME} PRIVATE _CRT_SECURE_NO_WARNINGS _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
     if(MSVC)

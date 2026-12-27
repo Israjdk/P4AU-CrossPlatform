@@ -90,11 +90,17 @@ if ($zig -and (Test-Path $zig)) {
     if (Test-Path $bundledNinja) { $ninja = $bundledNinja } else { $ninja = Find-Tool "ninja" @() }
     if (-not $cmake) { Fail "No se encontro CMake. Ejecuta setup_windows.ps1." }
     if (-not $ninja) { Fail "No se encontro Ninja. Ejecuta setup_windows.ps1." }
-    $buildDir = Join-Path $root "private\p4au\build"
+    # Build and caches live in %LOCALAPPDATA%: fast local SSD, and never synced/scanning through OneDrive.
+    if ($env:LOCALAPPDATA) { $localBase = Join-Path $env:LOCALAPPDATA "P4AU" }
+    elseif ($env:TEMP) { $localBase = Join-Path $env:TEMP "P4AU" }
+    else { $localBase = Join-Path $root "private\p4au" }
+    $sha1 = [System.Security.Cryptography.SHA1]::Create()
+    $rootHash = -join ($sha1.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant())) | ForEach-Object { $_.ToString("x2") })
+    $buildDir = Join-Path $localBase ("build-" + $rootHash.Substring(0, 12))
     $cacheFile = Join-Path $buildDir "CMakeCache.txt"
     if (Test-Path $cacheFile) {
         if (-not (Select-String -Path $cacheFile -Pattern "zig" -SimpleMatch -Quiet)) {
-            Write-Host "== Limpiando compilacion anterior de Visual Studio en private\p4au\build"
+            Write-Host "== Limpiando compilacion anterior en el cache local"
             Remove-Item -Recurse -Force $buildDir
         }
     }
@@ -104,8 +110,7 @@ if ($zig -and (Test-Path $zig)) {
     if (-not (Test-Path $zigAr) -or -not (Test-Path $zigRanlib)) {
         Fail "No se encontraron zig_ar.exe / zig_ranlib.exe en dependencias_windows. Descarga el ZIP de Windows actualizado."
     }
-    $toolchain = Join-Path $root "private\build\zig_windows_toolchain.cmake"
-    New-Item -ItemType Directory -Force (Split-Path $toolchain -Parent) | Out-Null
+    $toolchain = Join-Path $buildDir "zig_windows_toolchain.cmake"
     $zigFwd = $zig -replace '\\', '/'
     $zigArFwd = $zigAr -replace '\\', '/'
     $zigRanlibFwd = $zigRanlib -replace '\\', '/'
@@ -116,15 +121,35 @@ if ($zig -and (Test-Path $zig)) {
         "set(CMAKE_C_COMPILER_ARG1 cc)",
         ('set(CMAKE_CXX_COMPILER "' + $zigFwd + '")'),
         "set(CMAKE_CXX_COMPILER_ARG1 c++)",
-        'set(CMAKE_C_FLAGS_INIT "-target x86_64-windows-gnu")',
-        'set(CMAKE_CXX_FLAGS_INIT "-target x86_64-windows-gnu")',
+        'set(CMAKE_C_FLAGS_INIT "-target x86_64-windows-gnu -g0")',
+        'set(CMAKE_CXX_FLAGS_INIT "-target x86_64-windows-gnu -g0")',
+        'set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG" CACHE STRING "" FORCE)',
+        'set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG" CACHE STRING "" FORCE)',
         ('set(CMAKE_AR "' + $zigArFwd + '" CACHE FILEPATH "zig ar wrapper" FORCE)'),
-        ('set(CMAKE_RANLIB "' + $zigRanlibFwd + '" CACHE FILEPATH "zig ranlib wrapper" FORCE)')
+        ('set(CMAKE_RANLIB "' + $zigRanlibFwd + '" CACHE FILEPATH "zig ranlib wrapper" FORCE)'),
+        # Pre-seeded Opus configure checks: avoids ~20 slow compiler probes on Windows.
+        "set(VLA_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(HAVE_ALLOCA_H 0 CACHE INTERNAL \"\")",
+        "set(USE_ALLOCA_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(HAVE_LIBM 1 CACHE INTERNAL \"\")",
+        "set(HAVE_LRINTF 1 CACHE INTERNAL \"\")",
+        "set(HAVE_LRINT 1 CACHE INTERNAL \"\")",
+        "set(FAST_MATH_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(STACK_PROTECTOR_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(HIDDEN_VISIBILITY_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(HAVE_LIBSSP 1 CACHE INTERNAL \"\")",
+        "set(Wall_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(W_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(Wstrictprototypes_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(Wextra_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(Wcastalign_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(Wnestedexterns_SUPPORTED 1 CACHE INTERNAL \"\")",
+        "set(Wshadow_SUPPORTED 1 CACHE INTERNAL \"\")"
     )
     Set-Content -Path $toolchain -Value $tc -Encoding ASCII
-    $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $root "private\zig-cache"
-    $env:ZIG_LOCAL_CACHE_DIR = Join-Path $root "private\zig-cache-local"
-    Write-Host "== Compilando con Zig portable (CMake + Ninja)"
+    $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $localBase "zig-cache"
+    $env:ZIG_LOCAL_CACHE_DIR = Join-Path $localBase "zig-cache-local"
+    Write-Host "== Compilando con Zig portable (CMake + Ninja; cache local en $localBase)"
     & $cmake -S . -B $buildDir -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
         -DNX_GAME=p4au -DCMAKE_BUILD_TYPE=Release "-DNX_VULKAN_SDK=$vulkan"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -132,9 +157,13 @@ if ($zig -and (Test-Path $zig)) {
     if ($NinjaArgs -and $NinjaArgs.Count -gt 0) { $nargs += $NinjaArgs }
     & $ninja @nargs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    if (-not (Test-Path (Join-Path $buildDir "p4au.exe"))) {
-        Fail "La compilacion termino pero no se genero private\p4au\build\p4au.exe."
+    $builtExe = Join-Path $buildDir "p4au.exe"
+    if (-not (Test-Path $builtExe)) {
+        Fail "La compilacion termino pero no se genero p4au.exe."
     }
+    $outDir = Join-Path $root "private\p4au\build"
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+    Copy-Item -Path $builtExe -Destination (Join-Path $outDir "p4au.exe") -Force
     Write-Host "OK: private\p4au\build\p4au.exe"
     exit 0
 }

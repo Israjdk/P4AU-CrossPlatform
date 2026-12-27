@@ -464,6 +464,12 @@ powershell -ExecutionPolicy Bypass -File games\p4au\tools\build_pc.ps1
 # resultado: private\p4au\build\p4au.exe
 ```
 
+**Compilación rápida en Windows:** el build y las cachés de Zig viven en `%LOCALAPPDATA%\P4AU\` (fuera de OneDrive),
+se compila sin información de depuración (`-g0`), las comprobaciones de Opus en CMake van preconfiguradas y
+`main`/`sdk` se recompilan en paralelo. `XInput` y `XAudio2` se cargan dinámicamente para que el ejecutable arranque
+aunque falten esas DLL (audio/mandos pasan a modo silencioso/teclado). Si el juego se cierra, el launcher registra el
+código de salida y el final de `nx.log`, y avisa si falta `vulkan-1.dll`.
+
 Desde un clon del código fuente (sin `dependencias_windows\`) se puede usar Visual Studio 2022 Build Tools con
 **Desktop development with C++** + `clang-cl`, o tener Zig, CMake y Ninja en el PATH; Python 3.11+ y driver Vulkan.
 

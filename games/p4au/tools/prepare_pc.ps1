@@ -111,13 +111,29 @@ if (-not $SkipImport) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-Info "Recompilando main (~25 s)"
-& $py -m recomp private/p4au/exefs/main private/p4au/gen/main --name main --base "0x4000000000"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-Info "Recompilando sdk (~25 s)"
-& $py -m recomp private/p4au/exefs/sdk private/p4au/gen/sdk --name sdk --base "0x4010000000"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Info "Recompilando main y sdk en paralelo (~2 min)"
+$logMain = Join-Path $root "private\p4au\recomp_main.log"
+$logSdk = Join-Path $root "private\p4au\recomp_sdk.log"
+try {
+    $pMain = Start-Process -FilePath $py -NoNewWindow -PassThru `
+        -ArgumentList @("-m", "recomp", "private/p4au/exefs/main", "private/p4au/gen/main", "--name", "main", "--base", "0x4000000000") `
+        -RedirectStandardOutput $logMain -RedirectStandardError ($logMain + ".err")
+    $pSdk = Start-Process -FilePath $py -NoNewWindow -PassThru `
+        -ArgumentList @("-m", "recomp", "private/p4au/exefs/sdk", "private/p4au/gen/sdk", "--name", "sdk", "--base", "0x4010000000") `
+        -RedirectStandardOutput $logSdk -RedirectStandardError ($logSdk + ".err")
+} catch {
+    Fail "No se pudo iniciar la recompilacion: $($_.Exception.Message)"
+}
+$pMain.WaitForExit()
+$pSdk.WaitForExit()
+foreach ($lf in @($logMain, $logMain + ".err", $logSdk, $logSdk + ".err")) {
+    if (Test-Path -LiteralPath $lf) {
+        Get-Content -LiteralPath $lf -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
+    }
+}
+if ($pMain.ExitCode -ne 0 -or $pSdk.ExitCode -ne 0) {
+    Fail "Fallo la recompilacion (main=$($pMain.ExitCode), sdk=$($pSdk.ExitCode))."
+}
 
 Info "Extrayendo shaders BNSH"
 & $py games/p4au/tools/bnsh_shaders.py private/p4au/extract/romfs/data/shader private/p4au/shaders_extracted/bnsh

@@ -37,6 +37,7 @@ public partial class MainForm : Form
     private bool _probeBusy;
     private bool _accountBusy;
     private bool _launchBusy;
+    private int _lastGameExitCode;
 
     public MainForm(AppPaths paths)
     {
@@ -428,7 +429,11 @@ public partial class MainForm : Form
                 }
                 else
                 {
-                    proc.Exited += (_, _) => OnGameExited();
+                    proc.Exited += (_, _) =>
+                    {
+                        try { _lastGameExitCode = proc.ExitCode; } catch { _lastGameExitCode = -1; }
+                        OnGameExited();
+                    };
                     Hide();
                 }
             }
@@ -463,9 +468,34 @@ public partial class MainForm : Form
         }
     }
 
+    private static string ReadFileTail(string path, int maxChars)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "";
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            long n = Math.Min(fs.Length, maxChars);
+            fs.Seek(-n, SeekOrigin.End);
+            using var sr = new StreamReader(fs, System.Text.Encoding.UTF8);
+            return sr.ReadToEnd();
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
     private void AfterGameExit()
     {
         _ = CloudSave.SyncAfterAsync(_paths, _cfg);
+        string nxTail = ReadFileTail(Path.Combine(_paths.DataRoot, "nx.log"), 6000);
+        bool gameCrash = _lastGameExitCode != 0 || nxTail.Contains("CRASH:") || nxTail.Contains("fatal");
+        if (gameCrash)
+        {
+            LogStore.LogLine(_paths, $"=== juego cerrado (codigo {_lastGameExitCode}) ===");
+            if (!string.IsNullOrEmpty(nxTail))
+                LogStore.LogLine(_paths, "=== nx.log (final) ===\n" + nxTail);
+        }
         if (IsDisposed) return;
         try
         {
@@ -479,8 +509,10 @@ public partial class MainForm : Form
         }
         if (_heroStatusLabel != null)
         {
-            _heroStatusLabel.Text = "Juego cerrado.";
-            _heroStatusLabel.ForeColor = Theme.Dim;
+            _heroStatusLabel.Text = gameCrash
+                ? $"El juego se cerro (codigo {_lastGameExitCode}). Revisa la pestana Registro."
+                : "Juego cerrado.";
+            _heroStatusLabel.ForeColor = gameCrash ? Theme.Red : Theme.Dim;
         }
         RefreshState();
     }

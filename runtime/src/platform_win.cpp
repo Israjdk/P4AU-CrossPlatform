@@ -244,10 +244,27 @@ bool headless() {  // NX_HEADLESS (platform.h)
     return on;
 }
 
+using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+
+static XInputGetStateFn load_xinput() {
+    static XInputGetStateFn fn = [] {
+        for (const wchar_t* dll : {L"XInput1_4.dll", L"XInput1_3.dll", L"XInput9_1_0.dll"}) {
+            HMODULE m = LoadLibraryW(dll);
+            if (!m) continue;
+            auto f = reinterpret_cast<XInputGetStateFn>(GetProcAddress(m, "XInputGetState"));
+            if (f) return f;
+        }
+        return static_cast<XInputGetStateFn>(nullptr);
+    }();
+    return fn;
+}
+
 // One XInput pad into p; false when it is not connected.
 static bool read_xinput(DWORD index, PadState& p) {
+    XInputGetStateFn get_state = load_xinput();
+    if (!get_state) return false;
     XINPUT_STATE xs{};
-    if (XInputGetState(index, &xs) == ERROR_SUCCESS) {
+    if (get_state(index, &xs) == ERROR_SUCCESS) {
         const auto& g = xs.Gamepad;
         if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kA;  // Nintendo layout
         if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kB;
@@ -331,6 +348,21 @@ IXAudio2* g_xa = nullptr;
 IXAudio2SourceVoice* g_voice = nullptr;
 Voice g_callback;
 
+using XAudio2CreateFn = HRESULT(WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
+
+XAudio2CreateFn load_xaudio2() {
+    static XAudio2CreateFn fn = [] {
+        for (const wchar_t* dll : {L"XAudio2_8.dll", L"XAudio2_7.dll"}) {
+            HMODULE m = LoadLibraryW(dll);
+            if (!m) continue;
+            auto f = reinterpret_cast<XAudio2CreateFn>(GetProcAddress(m, "XAudio2Create"));
+            if (f) return f;
+        }
+        return static_cast<XAudio2CreateFn>(nullptr);
+    }();
+    return fn;
+}
+
 }  // namespace
 
 bool audio_open(AudioDone done) {
@@ -338,7 +370,8 @@ bool audio_open(AudioDone done) {
     // Headless test runs (and NX_MUTE=1) are silent: no device, the callers pace themselves with a timer.
     if (headless() || std::getenv("NX_MUTE")) return false;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(XAudio2Create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR))) return false;
+    XAudio2CreateFn create = load_xaudio2();
+    if (!create || FAILED(create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR))) return false;
     IXAudio2MasteringVoice* master = nullptr;
     if (FAILED(g_xa->CreateMasteringVoice(&master))) return false;
     WAVEFORMATEX wf{};

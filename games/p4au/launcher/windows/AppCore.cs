@@ -635,6 +635,12 @@ public static class GameLauncher
     public static Process Launch(AppPaths paths, LauncherConfig cfg, IReadOnlyList<string> users,
         out string effectivePid, out string userName)
     {
+        bool hasVulkan;
+        try { hasVulkan = System.Runtime.InteropServices.NativeLibrary.TryLoad("vulkan-1.dll", out _); }
+        catch { hasVulkan = false; }
+        if (!hasVulkan)
+            throw new InvalidOperationException("No se encontro Vulkan (vulkan-1.dll). Instala o actualiza el driver de tu GPU.");
+
         string localPid = ConfigStore.EnsureLocalPid(cfg);
         var (idx, nick) = UserInfo.Selected(users, cfg);
         var acct = cfg.Account ?? new AccountConfig();
