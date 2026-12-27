@@ -44,12 +44,20 @@ function Find-VsInstall {
     return $null
 }
 
-if (-not (Test-Path $Rom)) { Fail "No encontro la ROM: $Rom" }
-if (-not (Test-Path $Keys)) { Fail "No encontro prod.keys: $Keys" }
-if (-not (Test-Path $TitleKeys)) { Fail "No encontro title.keys: $TitleKeys" }
-$Keys = (Resolve-Path $Keys).Path
-$TitleKeys = (Resolve-Path $TitleKeys).Path
-$Rom = (Resolve-Path $Rom).Path
+if (-not (Test-Path -LiteralPath $Rom)) { Fail "No encontro la ROM: $Rom" }
+if (-not (Test-Path -LiteralPath $Keys)) { Fail "No encontro prod.keys: $Keys" }
+if (-not (Test-Path -LiteralPath $TitleKeys)) { Fail "No encontro title.keys: $TitleKeys" }
+if ((Split-Path $Keys -Leaf) -ieq "title.keys") {
+    $prodSibling = Join-Path (Split-Path $Keys -Parent) "prod.keys"
+    if (Test-Path -LiteralPath $prodSibling) {
+        $Keys = $prodSibling
+    } else {
+        Fail "Seleccionaste title.keys en el campo prod.keys. Elige tu archivo prod.keys (el que tiene master_key_...)."
+    }
+}
+$Keys = (Resolve-Path -LiteralPath $Keys).Path
+$TitleKeys = (Resolve-Path -LiteralPath $TitleKeys).Path
+$Rom = (Resolve-Path -LiteralPath $Rom).Path
 
 $py = Join-Path $root "private\venv\Scripts\python.exe"
 if (-not (Test-Path $py)) {

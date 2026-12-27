@@ -22,7 +22,7 @@ public partial class MainForm
         title.Location = new Point(20, 16);
         var lead = Theme.MakeLabel(
             "Se importa tu copia legal (.nsp/.xci), se recompila el juego y se traducen los shaders a SPIR-V. " +
-            "Necesita Visual Studio Build Tools con C++/clang-cl (o el NDK de Android), CMake, Ninja y Python. " +
+            "Usa el toolchain portable incluido en dependencias_windows (Zig + CMake + Ninja + Python), sin Visual Studio. " +
             "Todo lo derivado del juego queda en private\\p4au (nunca se publica).",
             8.8f, Theme.Dim);
         lead.AutoSize = false;
@@ -33,7 +33,7 @@ public partial class MainForm
         _btnBrowseRom = new P4Button("Examinar...", ButtonKind.Secondary) { Font = Theme.F(8.4f, FontStyle.Bold), Radius = 9, Height = 36 };
         _btnBrowseRom.Click += (_, _) => BrowseRom();
 
-        var lblKeys = Theme.MakeLabel("Archivo prod.keys (title.keys se usa igual)", 8.6f, Theme.Dim);
+        var lblKeys = Theme.MakeLabel("Archivo prod.keys (si junto hay title.keys, se usa tambien)", 8.6f, Theme.Dim);
         lblKeys.Location = new Point(20, 150);
         _tbKeys = new RoundedTextBox();
         _btnBrowseKeys = new P4Button("Examinar...", ButtonKind.Secondary) { Font = Theme.F(8.4f, FontStyle.Bold), Radius = 9, Height = 36 };
