@@ -471,7 +471,10 @@ junto a `p4au.exe`. El build y las cachés de Zig viven en `%LOCALAPPDATA%\P4AU\
 información de depuración (`-g0`), las comprobaciones de Opus en CMake van preconfiguradas y `main`/`sdk` se
 recompilan en paralelo. `XInput` y `XAudio2` se cargan dinámicamente para que el ejecutable arranque aunque falten
 esas DLL (audio/mandos pasan a modo silencioso/teclado). Si el juego se cierra, el launcher registra el código de
-salida y el final de `nx.log`, y avisa si falta `vulkan-1.dll`.
+salida y el final de `nx.log`, y avisa si falta `vulkan-1.dll`. Dentro del juego, **F1** abre el menú nativo de
+configuración (`win_menu.cpp`): pestañas **TECLADO P1**, **TECLADO P2** y **MANDO**; permite reasignar teclas al
+instante y cambiar el layout de XInput entre Nintendo y Xbox/PC. Se guarda en `private\p4au\keymap_win.txt`,
+`keymap2_win.txt` y `gamepad_win.txt`.
 
 Desde un clon del código fuente (sin `dependencias_windows\`) se puede usar Visual Studio 2022 Build Tools con
 **Desktop development with C++** + `clang-cl`, o tener Zig, CMake y Ninja en el PATH; Python 3.11+ y driver Vulkan.
@@ -496,7 +499,9 @@ los shaders en el teléfono, cargando el `exefs` del dump del jugador con el run
 ## Controles y mandos
 
 - **Linux:** teclado y mandos estándar vía SDL3 (hasta 2); el jugador 1 usa teclado/mando 1 y el jugador 2 el mando 2.
-- **Windows:** teclado y **XInput** (hasta 2 mandos, P1 y P2).
+- **Windows:** teclado (P1 y P2 reasignables con **F1**) y **XInput** (hasta 2 mandos, P1 y P2). F1 abre un menú
+  Win32 con pestañas TECLADO P1 / TECLADO P2 / MANDO (layout Nintendo o Xbox/PC); guarda `keymap_win.txt`,
+  `keymap2_win.txt` y `gamepad_win.txt`. F11 o Alt+Enter: pantalla completa.
 - **Android:** controles táctiles en pantalla + **mandos Bluetooth/USB** (hasta 2, P1/P2) con layout Nintendo o
   Xbox/PC; los controles táctiles se ocultan al usar un mando. También admite teclado físico.
 

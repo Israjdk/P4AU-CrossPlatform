@@ -295,7 +295,8 @@ elseif(UNIX)
     # game runs on its own thread with a 64 MiB stack (platform_linux.cpp).
 
 else()
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win.cpp runtime/src/memguard_win.cpp)
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win.cpp runtime/src/memguard_win.cpp
+        runtime/src/win_menu.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_IMPORTER_DIR}" "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/Include")
     # XInput and XAudio2 are loaded dynamically (platform_win.cpp), so a missing/old audio or gamepad DLL
     # never prevents the process from starting (audio/pads just fall back to silent/keyboard).

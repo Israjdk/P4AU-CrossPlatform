@@ -25,6 +25,7 @@
 
 #include "kernel.h"
 #include "platform.h"
+#include "win_menu.h"
 
 namespace nx {
 HWND g_window = nullptr;
@@ -168,6 +169,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             ExitProcess(0);
         case WM_KEYDOWN:
             if (w == VK_F11) toggle_fullscreen(h);
+            else if (w == VK_F1) {
+                if (!(l & 0x40000000)) nx::winmenu::toggle(h);  // ignore key repeat
+                return 0;
+            }
             break;
         case WM_SYSKEYDOWN:
             if (w == VK_RETURN) {  // Alt+Enter
@@ -203,8 +208,9 @@ static void window_thread(std::atomic<bool>* ready) {
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y = (sh - h) / 2;
     // NX_HEADLESS: created hidden (the surface still needs a window), never brought to the front.
     const DWORD style = headless() ? (kWindowed & ~WS_VISIBLE) : kWindowed;
-    g_window = CreateWindowW(wc.lpszClassName, (widen(nx::game::kInfo.title) + L" (Switch recomp)  -  F11: fullscreen").c_str(), style,
+    g_window = CreateWindowW(wc.lpszClassName, (widen(nx::game::kInfo.title) + L" (Switch recomp)  -  F1: config, F11: fullscreen").c_str(), style,
                              std::max(0, x), std::max(0, y), w, h, nullptr, nullptr, wc.hInstance, nullptr);
+    nx::winmenu::init();
     if (const char* f = std::getenv("NX_FULLSCREEN"); f && *f == '1' && !headless()) toggle_fullscreen(g_window);
     if (!headless()) SetForegroundWindow(g_window);
     *ready = true;
@@ -266,10 +272,17 @@ static bool read_xinput(DWORD index, PadState& p) {
     XINPUT_STATE xs{};
     if (get_state(index, &xs) == ERROR_SUCCESS) {
         const auto& g = xs.Gamepad;
-        if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kA;  // Nintendo layout
-        if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kB;
-        if (g.wButtons & XINPUT_GAMEPAD_Y) p.buttons |= kX;
-        if (g.wButtons & XINPUT_GAMEPAD_X) p.buttons |= kY;
+        if (nx::winmenu::gamepad_layout() == 0) {  // Nintendo layout: B=A, A=B, Y=X, X=Y
+            if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kA;
+            if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kB;
+            if (g.wButtons & XINPUT_GAMEPAD_Y) p.buttons |= kX;
+            if (g.wButtons & XINPUT_GAMEPAD_X) p.buttons |= kY;
+        } else {  // Xbox/PC layout: direct face buttons
+            if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kA;
+            if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kB;
+            if (g.wButtons & XINPUT_GAMEPAD_X) p.buttons |= kX;
+            if (g.wButtons & XINPUT_GAMEPAD_Y) p.buttons |= kY;
+        }
         if (g.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) p.buttons |= kL;
         if (g.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) p.buttons |= kR;
         if (g.bLeftTrigger > 100) p.buttons |= kZL;
@@ -292,34 +305,28 @@ static bool read_xinput(DWORD index, PadState& p) {
     return false;
 }
 
+static bool key_cb(int vk) { return key(vk); }
+
 void read_pad(PadState& p) {
     read_xinput(0, p);
-    // Keyboard: WASD / arrows move, Space A, Shift B (dash), J X, K Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -.
-    if (key('A') || key(VK_LEFT)) p.lx = -kStickMax;
-    if (key('D') || key(VK_RIGHT)) p.lx = kStickMax;
-    if (key('W') || key(VK_UP)) p.ly = kStickMax;
-    if (key('S') || key(VK_DOWN)) p.ly = -kStickMax;
-    if (key(VK_SPACE)) p.buttons |= kA;
-    if (key(VK_SHIFT)) p.buttons |= kB;
-    if (key('J')) p.buttons |= kX;
-    if (key('K')) p.buttons |= kY;
-    if (key('Q')) p.buttons |= kL;
-    if (key('E')) p.buttons |= kR;
-    if (key('Z')) p.buttons |= kZL;
-    if (key('C')) p.buttons |= kZR;
-    if (key(VK_RETURN)) p.buttons |= kPlus;
-    if (key(VK_ESCAPE)) p.buttons |= kMinus;
+    // Keyboard map (keymap_win.txt, editable from the F1 menu): defaults match WASD/arrows, Space A, Shift B,
+    // J X, K Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -.
+    if (!nx::winmenu::visible()) nx::winmenu::apply_keyboard(0, p, key_cb);
     input_script(p);  // NX_INPUT_SCRIPT (input_script.cpp): unattended runs
 }
 
-// The second XInput pad. XInputGetState on an empty slot is slow, so a missing pad is looked for every 2 s.
+// The second XInput pad and the P2 keyboard map (keymap2_win.txt, F1 menu). XInputGetState on an empty slot is slow,
+// so a missing pad is looked for every 2 s; the P2 keyboard is read every frame.
 bool read_pad2(PadState& p) {
     static std::atomic<uint64_t> next_look{0};
     uint64_t now = monotonic_ns();
-    if (now < next_look) return false;
-    if (read_xinput(1, p)) return true;
-    next_look = now + 2'000'000'000ull;
-    return false;
+    bool pad = false;
+    if (now >= next_look) {
+        if (read_xinput(1, p)) pad = true;
+        else next_look = now + 2'000'000'000ull;
+    }
+    if (!nx::winmenu::visible()) nx::winmenu::apply_keyboard(1, p, key_cb);
+    return pad || p.buttons != 0 || p.lx != 0 || p.ly != 0 || p.rx != 0 || p.ry != 0;
 }
 
 // ---- audio: XAudio2 -------------------------------------------------------------------------------------------
