@@ -20,6 +20,7 @@ import launcher  # noqa: E402
 class LauncherUpdateTests(unittest.TestCase):
     def test_version_compare(self):
         self.assertTrue(launcher.is_newer_version("v1.1", "1.0"))
+        self.assertTrue(launcher.is_newer_version("v1.1.1", "1.1"))
         self.assertTrue(launcher.is_newer_version("1.10", "1.9"))
         self.assertFalse(launcher.is_newer_version("v1.0", "1.1"))
         self.assertFalse(launcher.is_newer_version("1.1", "1.1"))
@@ -85,7 +86,7 @@ class LauncherUpdateTests(unittest.TestCase):
                 self.assertTrue(launcher.check_for_update(UI()))
                 self.assertTrue(any(c[0] == "extract" for c in calls))
                 self.assertTrue(any(c[0] == "execv" for c in calls))
-                self.assertEqual(launcher.APP_VERSION, "1.1")
+                self.assertEqual(launcher.APP_VERSION, "1.1.1")
         finally:
             launcher.DATA_ROOT, launcher.CONFIG_PATH, launcher.LOG_PATH = old_data
             launcher.github_latest_release = old_github

@@ -119,7 +119,11 @@ foreach(mod main sdk)
         endif()
     elseif(WIN32 AND NOT MSVC)
         # Portable MinGW/Zig toolchain on Windows: same ISA and rounding as the MSVC/clang-cl build.
-        target_compile_options(game_${mod} PRIVATE -O2 -march=x86_64_v3 -ffp-contract=off)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(game_${mod} PRIVATE -O2 -march=x86-64-v3 -ffp-contract=off)
+        else()
+            target_compile_options(game_${mod} PRIVATE -O2 -march=x86_64_v3 -ffp-contract=off)
+        endif()
     endif()
 endforeach()
 endif()
@@ -308,7 +312,14 @@ else()
         # main-thread stack (recompiled calls nest deeply); a link map for tools/symbolize.py.
         target_link_options(${NX_GAME} PRIVATE /STACK:67108864 /HIGHENTROPYVA:NO /MAP)
     elseif(WIN32)
-        target_compile_options(${NX_GAME} PRIVATE -march=x86_64_v3 -ffp-contract=off)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            # MinGW GCC 16 can emit 32-byte-aligned YMM stack stores (vmovdqa) even though the Windows x64 ABI
+            # only guarantees 16-byte stack alignment; keep the runtime at x86-64-v2 with GCC. Zig/Clang and MSVC
+            # keep AVX2 for the runtime and recompiled modules.
+            target_compile_options(${NX_GAME} PRIVATE -march=x86-64-v2 -ffp-contract=off)
+        else()
+            target_compile_options(${NX_GAME} PRIVATE -march=x86_64_v3 -ffp-contract=off)
+        endif()
         target_link_options(${NX_GAME} PRIVATE -Wl,--stack,67108864 -Wl,--high-entropy-va)
     endif()
 endif()

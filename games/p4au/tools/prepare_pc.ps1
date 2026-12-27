@@ -45,6 +45,25 @@ function Find-VsInstall {
     return $null
 }
 
+function Start-RecompProcess([string]$name, [string]$exeDir, [string]$outDir, [string]$base) {
+    # Use System.Diagnostics.Process directly: Start-Process -PassThru without -Wait can leave ExitCode
+    # null in Windows PowerShell after the process exits, causing false failures even when recomp succeeds.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $py
+    $psi.WorkingDirectory = $root
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.Arguments = '-m recomp "' + $exeDir + '" "' + $outDir + '" --name ' + $name + ' --base ' + $base
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    if (-not $p.Start()) { throw "No se pudo iniciar $name." }
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    return [pscustomobject]@{ Label = $name; Proc = $p; OutTask = $outTask; ErrTask = $errTask }
+}
+
 if (-not (Test-Path -LiteralPath $Rom)) { Fail "No encontro la ROM: $Rom" }
 if ($Update -and -not (Test-Path -LiteralPath $Update)) { Fail "No encontro la actualizacion 1.0.2: $Update" }
 if (-not (Test-Path -LiteralPath $Keys)) { Fail "No encontro prod.keys: $Keys" }
@@ -121,25 +140,36 @@ if (-not $SkipImport) {
 Info "Recompilando main y sdk en paralelo (~2 min)"
 $logMain = Join-Path $root "private\p4au\recomp_main.log"
 $logSdk = Join-Path $root "private\p4au\recomp_sdk.log"
+$jobs = @()
 try {
-    $pMain = Start-Process -FilePath $py -NoNewWindow -PassThru `
-        -ArgumentList @("-m", "recomp", "private/p4au/exefs/main", "private/p4au/gen/main", "--name", "main", "--base", "0x4000000000") `
-        -RedirectStandardOutput $logMain -RedirectStandardError ($logMain + ".err")
-    $pSdk = Start-Process -FilePath $py -NoNewWindow -PassThru `
-        -ArgumentList @("-m", "recomp", "private/p4au/exefs/sdk", "private/p4au/gen/sdk", "--name", "sdk", "--base", "0x4010000000") `
-        -RedirectStandardOutput $logSdk -RedirectStandardError ($logSdk + ".err")
+    $jobs += Start-RecompProcess "main" "private/p4au/exefs/main" "private/p4au/gen/main" "0x4000000000"
+    $jobs += Start-RecompProcess "sdk" "private/p4au/exefs/sdk" "private/p4au/gen/sdk" "0x4010000000"
 } catch {
+    foreach ($j in $jobs) { try { if (-not $j.Proc.HasExited) { $j.Proc.Kill() } } catch { } }
     Fail "No se pudo iniciar la recompilacion: $($_.Exception.Message)"
 }
-$pMain.WaitForExit()
-$pSdk.WaitForExit()
+foreach ($j in $jobs) { $j.Proc.WaitForExit() }
+$logs = @{ main = $logMain; sdk = $logSdk }
+$exitCodes = @{}
+foreach ($j in $jobs) {
+    $log = $logs[$j.Label]
+    [System.IO.File]::WriteAllText($log, $j.OutTask.Result, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($log + ".err", $j.ErrTask.Result, [System.Text.Encoding]::UTF8)
+    $exitCodes[$j.Label] = $j.Proc.ExitCode
+    $j.Proc.Dispose()
+}
 foreach ($lf in @($logMain, $logMain + ".err", $logSdk, $logSdk + ".err")) {
     if (Test-Path -LiteralPath $lf) {
         Get-Content -LiteralPath $lf -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
     }
 }
-if ($pMain.ExitCode -ne 0 -or $pSdk.ExitCode -ne 0) {
-    Fail "Fallo la recompilacion (main=$($pMain.ExitCode), sdk=$($pSdk.ExitCode))."
+$mainCode = $exitCodes["main"]
+$sdkCode = $exitCodes["sdk"]
+if ($null -eq $mainCode -or $null -eq $sdkCode) {
+    Fail "Fallo la recompilacion: no se pudo obtener el codigo de salida (main=$mainCode, sdk=$sdkCode)."
+}
+if ($mainCode -ne 0 -or $sdkCode -ne 0) {
+    Fail "Fallo la recompilacion (main=$mainCode, sdk=$sdkCode)."
 }
 
 Info "Extrayendo shaders BNSH"
