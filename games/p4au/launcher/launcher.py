@@ -14,6 +14,8 @@ password is stored locally only when the player enables "recordar usuario y cont
 from __future__ import annotations
 
 import getpass
+import hashlib
+import io
 import json
 import os
 import secrets
@@ -26,6 +28,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -732,6 +735,183 @@ def compile_game(ui, cfg):
     return False
 
 
+def cloud_save_folder(cfg):
+    records = read_user_records()
+    if not records:
+        return None
+    try:
+        idx = int(cfg.get("user_index", 0)) % len(records)
+    except (TypeError, ValueError):
+        idx = 0
+    return user_save_folder(records[idx])
+
+
+def save_content_hash(save_dir):
+    if not save_dir.is_dir():
+        return ""
+    files = sorted((p for p in save_dir.rglob("*") if p.is_file()),
+                   key=lambda p: p.relative_to(save_dir).as_posix())
+    if not files:
+        return ""
+    h = hashlib.sha256()
+    for p in files:
+        rel = p.relative_to(save_dir).as_posix().encode("utf-8")
+        data = p.read_bytes()
+        h.update(rel + b"\0" + len(data).to_bytes(8, "little") + data)
+    return h.hexdigest()
+
+
+def build_save_zip(save_dir):
+    buf = io.BytesIO()
+    files = sorted((p for p in save_dir.rglob("*") if p.is_file()),
+                   key=lambda p: p.relative_to(save_dir).as_posix())
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in files:
+            rel = p.relative_to(save_dir).as_posix()
+            zi = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o600 << 16
+            z.writestr(zi, p.read_bytes())
+    return buf.getvalue()
+
+
+def extract_save_zip(data, save_dir):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = []
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            path = Path(info.filename)
+            if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+                raise ValueError("ruta inválida en el guardado")
+            names.append((info, path))
+        if save_dir.exists():
+            shutil.rmtree(save_dir)
+        save_dir.mkdir(parents=True, exist_ok=True)
+        for info, path in names:
+            target = save_dir.joinpath(*path.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(z.read(info))
+
+
+def cloud_request(server, method, path, token, data=None, timeout=15):
+    host, port = split_host_port(server)
+    headers = {"Authorization": f"Bearer {token}"}
+    if data is not None:
+        headers["Content-Type"] = "application/octet-stream"
+    req = urllib.request.Request(f"http://{host}:{port}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), {}
+    except Exception:
+        return 0, b"", {}
+
+
+def cloud_state_path(pid, folder):
+    return DATA_ROOT / "user" / f".cloud_{pid}_{folder}.json"
+
+
+def cloud_state_load(path):
+    try:
+        if path.is_file():
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                return obj
+    except Exception:
+        pass
+    return {}
+
+
+def cloud_state_save(path, state):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def cloud_upload_save(server, token, data):
+    status, raw, _ = cloud_request(server, "POST", "/api/account/save", token, data)
+    try:
+        obj = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except Exception:
+        obj = {}
+    return status, obj
+
+
+def cloud_save_sync_before(cfg):
+    acct = cfg.get("account") or {}
+    token = str(acct.get("token") or "")
+    pid = str(acct.get("pid") or "")
+    folder = cloud_save_folder(cfg)
+    if not token or not pid or not folder:
+        return
+    server = cfg.get("server") or DEFAULT_SERVER
+    save_dir = DATA_ROOT / "user" / folder
+    state_path = cloud_state_path(pid, folder)
+    state = cloud_state_load(state_path)
+    status, meta = http_json(server, "GET", "/api/account/save", token=token, timeout=8)
+    if status != 200 or not meta.get("ok"):
+        log_line(f"cloud save: no se pudo consultar el servidor (HTTP {status})")
+        return
+    exists = bool(meta.get("exists"))
+    server_sha = str(meta.get("sha256") or "")
+    local_hash = save_content_hash(save_dir)
+    local_present = bool(local_hash)
+    if local_present and local_hash != str(state.get("local_sha") or ""):
+        zip_data = build_save_zip(save_dir)
+        st2, obj = cloud_upload_save(server, token, zip_data)
+        if st2 == 200 and obj.get("ok"):
+            cloud_state_save(state_path, {"local_sha": local_hash, "server_sha": str(obj.get("sha256") or "")})
+            log_line(f"cloud save: subido guardado local ({len(zip_data)} B)")
+        else:
+            log_line(f"cloud save: error al subir (HTTP {st2})")
+    elif exists and (server_sha != str(state.get("server_sha") or "") or not local_present):
+        st2, data, hdr = cloud_request(server, "GET", "/api/account/save/download", token)
+        if st2 == 200 and data:
+            try:
+                extract_save_zip(data, save_dir)
+                cloud_state_save(state_path, {
+                    "local_sha": save_content_hash(save_dir),
+                    "server_sha": server_sha or hdr.get("X-Save-Sha256", ""),
+                })
+                log_line(f"cloud save: descargado guardado del servidor ({len(data)} B)")
+            except Exception as e:
+                log_line(f"cloud save: guardado inválido: {e}")
+    elif local_present and not exists:
+        zip_data = build_save_zip(save_dir)
+        st2, obj = cloud_upload_save(server, token, zip_data)
+        if st2 == 200 and obj.get("ok"):
+            cloud_state_save(state_path, {"local_sha": local_hash, "server_sha": str(obj.get("sha256") or "")})
+            log_line(f"cloud save: subido guardado local ({len(zip_data)} B)")
+
+
+def cloud_save_sync_after(cfg):
+    acct = cfg.get("account") or {}
+    token = str(acct.get("token") or "")
+    pid = str(acct.get("pid") or "")
+    folder = cloud_save_folder(cfg)
+    if not token or not pid or not folder:
+        return
+    save_dir = DATA_ROOT / "user" / folder
+    local_hash = save_content_hash(save_dir)
+    if not local_hash:
+        return
+    server = cfg.get("server") or DEFAULT_SERVER
+    zip_data = build_save_zip(save_dir)
+    st, obj = cloud_upload_save(server, token, zip_data)
+    if st == 200 and obj.get("ok"):
+        cloud_state_save(cloud_state_path(pid, folder), {
+            "local_sha": local_hash,
+            "server_sha": str(obj.get("sha256") or ""),
+        })
+        log_line(f"cloud save: progreso subido ({len(zip_data)} B)")
+    else:
+        log_line(f"cloud save: no se pudo subir el progreso (HTTP {st})")
+
+
 def play_game(ui, cfg):
     if not GAME_EXE.is_file():
         if ui.question("Jugar a P4AU", "El juego todavía no está instalado. ¿Quieres instalarlo ahora?\n"
@@ -784,10 +964,15 @@ def play_game(ui, cfg):
         env.pop("NX_NEX_TOKEN", None)
     log_line(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} launch game user={nick} server={server} "
              f"pid={env.get('NX_NEX_PID', '')} ===")
+    cloud_save_sync_before(cfg)
     try:
-        os.execvpe(str(GAME_EXE), [str(GAME_EXE)], env)
+        proc = subprocess.Popen([str(GAME_EXE)], env=env)
+        proc.wait()
     except OSError as e:
         ui.error("Jugar", f"No se pudo lanzar el juego:\n{e}")
+        return
+    finally:
+        cloud_save_sync_after(cfg)
 
 
 def configure_server(ui, cfg):

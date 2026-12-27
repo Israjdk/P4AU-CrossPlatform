@@ -111,6 +111,14 @@ class Store:
                     expires_at REAL NOT NULL,
                     FOREIGN KEY(pid) REFERENCES accounts(pid) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS account_saves (
+                    pid INTEGER PRIMARY KEY,
+                    data BLOB NOT NULL,
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY(pid) REFERENCES accounts(pid) ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS bans (
                     pid INTEGER PRIMARY KEY,
                     reason TEXT NOT NULL DEFAULT '',
@@ -348,6 +356,41 @@ class Store:
             cur = self.db.execute("DELETE FROM accounts WHERE pid=?", (int(pid),))
             self.db.commit()
             return cur.rowcount > 0
+
+    # ---- cloud saves (account save folder as a zip archive) --------------------------------------------------------
+    def get_account_save_meta(self, pid: int):
+        row = self._one(
+            "SELECT size, sha256, updated_at FROM account_saves WHERE pid=?", (int(pid),)
+        )
+        return dict(row) if row else None
+
+    def get_account_save_data(self, pid: int):
+        row = self._one(
+            "SELECT data, size, sha256, updated_at FROM account_saves WHERE pid=?", (int(pid),)
+        )
+        if not row:
+            return None
+        return bytes(row["data"] or b""), {
+            "size": int(row["size"]), "sha256": row["sha256"], "updated_at": float(row["updated_at"])
+        }
+
+    def put_account_save(self, pid: int, data: bytes):
+        data = bytes(data or b"")
+        sha = hashlib.sha256(data).hexdigest()
+        now = self._now()
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO account_saves(pid, data, size, sha256, updated_at) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(pid) DO UPDATE SET data=excluded.data, size=excluded.size, "
+                "sha256=excluded.sha256, updated_at=excluded.updated_at",
+                (int(pid), sqlite3.Binary(data), len(data), sha, now),
+            )
+            self.db.commit()
+        return {"size": len(data), "sha256": sha, "updated_at": now}
+
+    def delete_account_save(self, pid: int):
+        cur = self._exec("DELETE FROM account_saves WHERE pid=?", (int(pid),))
+        return cur.rowcount > 0
 
     def update_account(self, pid: int, nickname: str | None = None, notes: str | None = None):
         updates, args = [], []

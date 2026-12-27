@@ -6,6 +6,7 @@ Run from the repository root with the project venv:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import struct
@@ -73,6 +74,20 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(self.store.is_banned(12345))
         self.store.remove_ban(acct["pid"])
         self.assertFalse(self.store.is_banned(acct["pid"]))
+
+    def test_account_cloud_save(self):
+        acct = self.store.create_account("saver", "secret1")
+        pid = acct["pid"]
+        self.assertIsNone(self.store.get_account_save_meta(pid))
+        blob = b"PK\x03\x04cloud-save-test"
+        meta = self.store.put_account_save(pid, blob)
+        self.assertEqual(meta["size"], len(blob))
+        self.assertEqual(meta["sha256"], hashlib.sha256(blob).hexdigest())
+        got = self.store.get_account_save_data(pid)
+        self.assertEqual(got[0], blob)
+        self.assertEqual(got[1]["sha256"], meta["sha256"])
+        self.assertTrue(self.store.delete_account_save(pid))
+        self.assertIsNone(self.store.get_account_save_meta(pid))
 
     def test_datastore_roundtrip(self):
         self.store.save_datastore_object(1, {"name": "dcode", "owner": 10}, b"hello")

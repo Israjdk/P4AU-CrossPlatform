@@ -1616,12 +1616,29 @@ public class Launcher extends Activity {
     }
 
     boolean autoplayDone = false;
+    boolean cloudGameRunning = false;
 
     @Override
     protected void onResume() {
         super.onResume();
         hideSystemBars();
         refresh();
+        if (cloudGameRunning) {
+            cloudGameRunning = false;
+            try {
+                final List<LocalUser> users = readLocalUsers();
+                final String folder = users.isEmpty() ? "save" : users.get(selectedLocalUserIndex(users)).saveFolder();
+                final String token = prefs().getString("nex_account_token", "").trim();
+                final String pid = prefs().getString("nex_account_pid", "").trim();
+                final String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
+                if (!token.isEmpty() && !pid.isEmpty()) {
+                    final File dir = dataDir();
+                    final SharedPreferences sp = getSharedPreferences("game", MODE_PRIVATE);
+                    new Thread(() -> CloudSave.syncAfter(dir, server, token, pid, folder, sp), "p4au-cloud-save").start();
+                }
+            } catch (Exception ignored) {
+            }
+        }
         // Debug/test helper: `am start ... --ez autoplay true` starts the game with the current data/config
         // (used by adb test runs when the device blocks `input tap` injection).
         if (!autoplayDone && getIntent() != null && getIntent().getBooleanExtra("autoplay", false)) {
@@ -1659,6 +1676,24 @@ public class Launcher extends Activity {
         }
         save();
         setOnlineEnv();
+        try {
+            final List<LocalUser> users = readLocalUsers();
+            final String folder = users.isEmpty() ? "save" : users.get(selectedLocalUserIndex(users)).saveFolder();
+            final String token = prefs().getString("nex_account_token", "").trim();
+            final String pid = prefs().getString("nex_account_pid", "").trim();
+            final String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
+            final File dir = dataDir();
+            final SharedPreferences sp = getSharedPreferences("game", MODE_PRIVATE);
+            cloudGameRunning = true;
+            if (!token.isEmpty() && !pid.isEmpty()) {
+                new Thread(() -> {
+                    CloudSave.syncBefore(dir, server, token, pid, folder, sp);
+                    runOnUiThread(() -> startActivity(new Intent(Launcher.this, android.app.NativeActivity.class)));
+                }, "p4au-cloud-save").start();
+                return;
+            }
+        } catch (Exception ignored) {
+        }
         startActivity(new Intent(Launcher.this, android.app.NativeActivity.class));
     }
 

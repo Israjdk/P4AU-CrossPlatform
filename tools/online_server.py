@@ -141,6 +141,7 @@ SERVER_CONFIG = {
     "require_accounts": False,
     "max_datastore_object_bytes": 16 * 1024 * 1024,
     "max_datastore_objects": 2000,
+    "max_save_bytes": 16 * 1024 * 1024,
     "max_connections_per_ip": 32,
     "max_frame_bytes": 1024 * 1024,
     "max_prudp_payload": 256 * 1024,
@@ -2956,7 +2957,8 @@ def handle_http(conn, rfile, head, rest, headers, addr, peer):
         return
     method, path = parts[0], parts[1]
     max_store = int(SERVER_CONFIG.get("max_datastore_object_bytes", 16 * 1024 * 1024) or 0)
-    max_body = max(2 * 1024 * 1024, max_store + 2 * 1024 * 1024)
+    max_save = int(SERVER_CONFIG.get("max_save_bytes", 16 * 1024 * 1024) or 0)
+    max_body = max(2 * 1024 * 1024, max_store + 2 * 1024 * 1024, max_save + 2 * 1024 * 1024)
     try:
         length = int(headers.get("content-length", "0") or "0")
     except ValueError:
@@ -3058,6 +3060,42 @@ def handle_http(conn, rfile, head, rest, headers, addr, peer):
                 "ok": True, "pid": str(acct["pid"]), "username": acct["username"],
                 "nickname": acct["nickname"],
             })
+        if clean_path in ("/api/account/save", "/api/account/save/download"):
+            store = ensure_store()
+            acct = store.verify_session(_auth_bearer(headers))
+            if not acct:
+                return _http_error(conn, 401, "token inválido")
+            pid = int(acct["pid"])
+            if clean_path == "/api/account/save/download":
+                if method != "GET":
+                    return _http_error(conn, 405, "method not allowed")
+                found = store.get_account_save_data(pid)
+                if not found:
+                    return _http_error(conn, 404, "sin guardado en el servidor")
+                data, meta = found
+                emit(f"{now()} SAVE  download pid={pid} {len(data)}B (sha256 {meta['sha256'][:12]})")
+                return _http_send(conn, 200, "application/zip", data, {
+                    "X-Save-Sha256": meta["sha256"],
+                    "X-Save-Updated-At": str(int(meta["updated_at"])),
+                })
+            if method == "GET":
+                meta = store.get_account_save_meta(pid)
+                out = {"ok": True, "exists": bool(meta)}
+                if meta:
+                    out.update(meta)
+                return _http_json(conn, 200, out)
+            if method == "POST":
+                raw = body
+                if not raw:
+                    return _http_error(conn, 400, "guardado vacío")
+                if max_save > 0 and len(raw) > max_save:
+                    return _http_error(conn, 413, "guardado demasiado grande")
+                meta = store.put_account_save(pid, raw)
+                emit(f"{now()} SAVE  upload pid={pid} {len(raw)}B (sha256 {meta['sha256'][:12]})")
+                out = {"ok": True, "exists": True}
+                out.update(meta)
+                return _http_json(conn, 200, out)
+            return _http_error(conn, 405, "method not allowed")
         if clean_path.startswith("/datastore/"):
             try:
                 did = int(clean_path.rsplit("/", 1)[1])

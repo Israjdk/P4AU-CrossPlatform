@@ -385,7 +385,7 @@ public partial class MainForm : Form
         return true;
     }
 
-    private void LaunchGame()
+    private async void LaunchGame()
     {
         if (_launchBusy) return;
         if (!File.Exists(_paths.GameExe))
@@ -407,6 +407,7 @@ public partial class MainForm : Form
             LogStore.LogLine(_paths,
                 $"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss} launch game user={UserInfo.Selected(_users, _cfg).name} " +
                 $"server={_cfg.Server} pid={(!string.IsNullOrEmpty(_cfg.Account?.Pid) ? _cfg.Account.Pid : _cfg.LocalPid)} ===");
+            await CloudSave.SyncBeforeAsync(_paths, _cfg);
             var proc = GameLauncher.Launch(_paths, _cfg, _users, out string pid, out string user);
             if (proc == null)
             {
@@ -464,6 +465,7 @@ public partial class MainForm : Form
 
     private void AfterGameExit()
     {
+        _ = CloudSave.SyncAfterAsync(_paths, _cfg);
         if (IsDisposed) return;
         try
         {

@@ -112,7 +112,10 @@ En el canal **P4AU CrossPlatform** se publican las **novedades y actualizaciones
   cuentas. El despliegue WAN está preparado para VPS Linux. Pendiente: TLS real en el canal de control del juego y
   validar conectividad P2P/NNCS entre dos redes reales.
 - **Cuentas:** registro/login con contraseña (PBKDF2), token de sesión validado contra SQLite y PID genérico aleatorio
-  de 62 bits. `require_accounts` puede activarse para exigir cuenta y token válidos.
+  de 62 bits. `require_accounts` puede activarse para exigir cuenta y token válidos. **Guardado en la nube:** con la
+  sesión iniciada, los launchers de Linux, Windows y Android suben/bajan automáticamente el progreso (carpeta de
+  guardado del usuario local) desde/hacia `/api/account/save` (zip por cuenta, máx. 16 MB). Los datos de cuenta y
+  guardado se almacenan en el servidor SQLite; los datos del juego (ROM/claves) siguen sin subirse.
 
 ## Capturas — launcher PC
 
