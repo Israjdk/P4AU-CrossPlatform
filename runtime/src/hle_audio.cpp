@@ -27,11 +27,18 @@ constexpr uint64_t kBytesPerSecond = 48000 * 2 * 2;
 constexpr uint32_t kMaxInFlight = 4;  // buffers queued in the device (4 x ~21 ms)
 
 // Our AudioOutBuffer layout (only our HLE reads it): {void* data; u64 capacity; u64 size}.
+struct OutToken {
+    uint64_t buf;
+    uint64_t gen;
+};
+
 struct Out {
     std::mutex lock;
     std::condition_variable cv;
     std::deque<uint64_t> queued, released;
-    uint64_t front_used = 0;  // bytes of queued.front() already mixed (into_render)
+    uint64_t owner = 0;      // guest AudioOut* currently using the shared queue
+    uint64_t gen = 1;        // bumped on open/close so late device callbacks from the old AudioOut are ignored
+    uint64_t front_used = 0; // bytes of queued.front() already mixed (into_render)
     std::shared_ptr<EventState> event = std::make_shared<EventState>();
     bool started = false;
     // With an AudioRenderer running (P4AU: the game's sound on the renderer, its films' sound on an AudioOut) both go
@@ -66,9 +73,23 @@ void release_locked(uint64_t buf) {  // g_out.lock held
     g_out.cv.notify_all();
 }
 
+void reset_output_locked() {  // g_out.lock held: forget the previous AudioOut and its buffers
+    ++g_out.gen;
+    g_out.queued.clear();
+    g_out.released.clear();
+    g_out.front_used = 0;
+    g_out.started = false;
+    g_out.owner = 0;
+    g_out.event->signaled = false;
+}
+
 void release(void* ctx) {
+    auto* tok = static_cast<OutToken*>(ctx);
+    uint64_t buf = tok->buf, gen = tok->gen;
+    delete tok;
     std::lock_guard lk(g_out.lock);
-    release_locked(reinterpret_cast<uint64_t>(ctx));
+    if (gen != g_out.gen) return;  // a late completion from a closed AudioOut
+    release_locked(buf);
 }
 
 // The platform device has one completion callback: AudioOut buffers are guest addresses, the renderer's blocks
@@ -94,7 +115,7 @@ void player() {
     using clock = std::chrono::steady_clock;
     auto next = clock::now();
     for (;;) {
-        uint64_t buf = 0, size = 0;
+        uint64_t buf = 0, size = 0, gen = 0;
         {
             std::unique_lock lk(g_out.lock);
             auto ready = [&] {
@@ -106,14 +127,17 @@ void player() {
             buf = g_out.queued.front();
             g_out.queued.pop_front();
             size = ld<uint64_t>(buf + 16);
+            gen = g_out.gen;
         }
-        if (device && plat::audio_submit(reinterpret_cast<const void*>(ld<uint64_t>(buf)), size,
-                                         reinterpret_cast<void*>(buf)))
+        auto* tok = new OutToken{buf, gen};
+        if (device && plat::audio_submit(reinterpret_cast<const void*>(ld<uint64_t>(buf)), size, tok))
             continue;
+        delete tok;
         next = std::max(next, clock::now() - std::chrono::milliseconds(50));
         next += std::chrono::microseconds(size * 1000000 / kBytesPerSecond);
         std::this_thread::sleep_until(next);
-        release(reinterpret_cast<void*>(buf));
+        std::lock_guard lk(g_out.lock);
+        if (gen == g_out.gen) release_locked(buf);
     }
 }
 
@@ -125,6 +149,11 @@ void InitializeAudioOutParameter(CPU& c) {  // {u32 sample_rate; u16 channels; u
 
 void OpenDefaultAudioOut(CPU& c) {  // (AudioOut*, os::SystemEvent*, const AudioOutParameter&)
     uint64_t out = c.x[0], sysev = c.x[1];
+    {
+        std::lock_guard lk(g_out.lock);
+        reset_output_locked();
+        g_out.owner = out;
+    }
     // Give the guest a system event backed by our kernel event: nn::os::AttachSystemEvent(type, read, managed,
     // write, managed, clear mode = manual).
     auto w = std::make_shared<KEvent>();
@@ -152,6 +181,11 @@ void OpenDefaultAudioOut(CPU& c) {  // (AudioOut*, os::SystemEvent*, const Audio
 // name: the same output. Before these were taken, P4AU's no-event open went to the sdk's own code and the audout:u
 // stub, our player thread never started, no buffer came back and the opening film froze after its first second.
 void OpenDefaultAudioOutNoEvent(CPU& c) {  // (AudioOut*, const AudioOutParameter&)
+    {
+        std::lock_guard lk(g_out.lock);
+        reset_output_locked();
+        g_out.owner = c.x[0];
+    }
     st<uint64_t>(c.x[0], 0xA0D10);  // opaque
     static std::once_flag once;
     std::call_once(once, [] { std::thread(player).detach(); });
@@ -181,7 +215,10 @@ void StopAudioOut(CPU&) {
     g_out.started = false;
 }
 
-void CloseAudioOut(CPU&) {}
+void CloseAudioOut(CPU& c) {
+    std::lock_guard lk(g_out.lock);
+    if (!g_out.owner || c.x[0] == g_out.owner) reset_output_locked();
+}
 
 void SetAudioOutBufferInfo(CPU& c) {  // (AudioOutBuffer*, void* data, size_t capacity, size_t size)
     st<uint64_t>(c.x[0], c.x[1]);
@@ -201,13 +238,16 @@ void AppendAudioOutBuffer(CPU& c) {  // (AudioOut*, AudioOutBuffer*)
 
 void GetReleasedAudioOutBuffer(CPU& c) {
     std::lock_guard lk(g_out.lock);
-    if (g_out.released.empty()) {
-        c.x[0] = 0;
+    while (!g_out.released.empty()) {
+        uint64_t buf = g_out.released.front();
+        g_out.released.pop_front();
+        if (ld<uint64_t>(buf) == 0) continue;  // stale/uninitialised buffer from a previous AudioOut: never hand it out
+        c.x[0] = buf;
+        if (g_out.released.empty()) g_out.event->signaled = false;
         return;
     }
-    c.x[0] = g_out.released.front();
-    g_out.released.pop_front();
-    if (g_out.released.empty()) g_out.event->signaled = false;
+    c.x[0] = 0;
+    g_out.event->signaled = false;
 }
 
 // What the output is, for games that ask (P5R's CRI mixer sizes its buffers from these; the sdk's own versions read
