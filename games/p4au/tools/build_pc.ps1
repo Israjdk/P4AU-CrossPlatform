@@ -99,9 +99,16 @@ if ($zig -and (Test-Path $zig)) {
         }
     }
     New-Item -ItemType Directory -Force $buildDir | Out-Null
+    $zigAr = Join-Path $depsWin "zig_ar.exe"
+    $zigRanlib = Join-Path $depsWin "zig_ranlib.exe"
+    if (-not (Test-Path $zigAr) -or -not (Test-Path $zigRanlib)) {
+        Fail "No se encontraron zig_ar.exe / zig_ranlib.exe en dependencias_windows. Descarga el ZIP de Windows actualizado."
+    }
     $toolchain = Join-Path $root "private\build\zig_windows_toolchain.cmake"
     New-Item -ItemType Directory -Force (Split-Path $toolchain -Parent) | Out-Null
     $zigFwd = $zig -replace '\\', '/'
+    $zigArFwd = $zigAr -replace '\\', '/'
+    $zigRanlibFwd = $zigRanlib -replace '\\', '/'
     $tc = @(
         "set(CMAKE_SYSTEM_NAME Windows)",
         "set(CMAKE_SYSTEM_PROCESSOR x86_64)",
@@ -110,7 +117,9 @@ if ($zig -and (Test-Path $zig)) {
         ('set(CMAKE_CXX_COMPILER "' + $zigFwd + '")'),
         "set(CMAKE_CXX_COMPILER_ARG1 c++)",
         'set(CMAKE_C_FLAGS_INIT "-target x86_64-windows-gnu")',
-        'set(CMAKE_CXX_FLAGS_INIT "-target x86_64-windows-gnu")'
+        'set(CMAKE_CXX_FLAGS_INIT "-target x86_64-windows-gnu")',
+        ('set(CMAKE_AR "' + $zigArFwd + '" CACHE FILEPATH "zig ar wrapper" FORCE)'),
+        ('set(CMAKE_RANLIB "' + $zigRanlibFwd + '" CACHE FILEPATH "zig ranlib wrapper" FORCE)')
     )
     Set-Content -Path $toolchain -Value $tc -Encoding ASCII
     $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $root "private\zig-cache"
