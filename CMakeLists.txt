@@ -331,7 +331,29 @@ endif()
 
 # FFmpeg (LGPL/GPL) is required for software movie decoding on Linux (H.264/AAC in P4AU's MP4 films).
 # The system FFmpeg dev packages provide libavcodec, libavformat, libavutil, libswscale, libswresample.
-if(UNIX AND NOT ANDROID)
+if(WIN32 AND NOT ANDROID)
+    set(NX_FFMPEG_WIN "${CMAKE_SOURCE_DIR}/dependencias_windows/ffmpeg" CACHE PATH "FFmpeg Windows (include/lib/bin)")
+    if(NOT EXISTS "${NX_FFMPEG_WIN}/include/libavcodec/avcodec.h")
+        set(NX_FFMPEG_WIN "${CMAKE_SOURCE_DIR}/private/third_party/ffmpeg-win64")
+    endif()
+    if(EXISTS "${NX_FFMPEG_WIN}/include/libavcodec/avcodec.h")
+        target_include_directories(${NX_GAME} PRIVATE "${NX_FFMPEG_WIN}/include")
+        if(MSVC)
+            target_link_libraries(${NX_GAME} PRIVATE
+                "${NX_FFMPEG_WIN}/lib/avcodec.lib" "${NX_FFMPEG_WIN}/lib/swscale.lib"
+                "${NX_FFMPEG_WIN}/lib/swresample.lib" "${NX_FFMPEG_WIN}/lib/avutil.lib")
+        else()
+            # Zig/MinGW: pass the import libraries explicitly (Zig's -l search doesn't use lib*.dll.a names).
+            target_link_libraries(${NX_GAME} PRIVATE
+                "${NX_FFMPEG_WIN}/lib/libavcodec.dll.a" "${NX_FFMPEG_WIN}/lib/libswscale.dll.a"
+                "${NX_FFMPEG_WIN}/lib/libswresample.dll.a" "${NX_FFMPEG_WIN}/lib/libavutil.dll.a")
+        endif()
+        target_compile_definitions(${NX_GAME} PRIVATE NX_HAVE_FFMPEG)
+        message(STATUS "FFmpeg Windows found: ${NX_FFMPEG_WIN}")
+    else()
+        message(WARNING "FFmpeg Windows not found in ${NX_FFMPEG_WIN}: movies will be black/silent")
+    endif()
+elseif(UNIX AND NOT ANDROID)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FFMPEG QUIET libavcodec libavformat libavutil libswscale libswresample)
     if(NOT FFMPEG_FOUND)
