@@ -36,6 +36,10 @@ using namespace nx::vk;
 // and saturation (docs/nvn/DEBUG.md #29).
 VkFormat view_format(const GpuImage& img, uint32_t nvn) {
     if (VkFormat f; bc_view_format(img, nvn, f)) return f;  // decoded BC (nvn_bc.cpp)
+    if (img.decode_compressed && is_astc(img.nvn_format)) {  // decoded 3D ASTC (nvn_image.cpp)
+        if (is_astc(nvn) && (nvn - 0x79) % 14 == (img.nvn_format - 0x79) % 14) return astc_decoded_format(nvn);
+        return img.format;
+    }
     if (!nvn || nvn == img.nvn_format || img.alpha_from_r || img.aspect != VK_IMAGE_ASPECT_COLOR_BIT) return img.format;
     VkFormat f = vk_format(nvn);
     uint32_t bw = 1, bh = 1, bytes = 0, iw = 1, ih = 1, ibytes = 0;
@@ -990,6 +994,7 @@ void apply_texel_writes(VkCommandBuffer cb, Texture& t, GpuImage& img) {
         r.imageExtent = {w.w, w.h, is3d ? w.d : 1};
         p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
     }
+    img.content_stamp++;
     if (back != VK_IMAGE_LAYOUT_UNDEFINED) transition(cb, img, back);
 }
 
@@ -1083,6 +1088,7 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
         if (!t->has_writes.load(std::memory_order_acquire)) {
             clear_image(cb, *img, magenta);
             img->uploaded = true;
+            img->content_stamp++;
             upload = false;
         }
     }
@@ -1103,6 +1109,79 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
 }
 
 namespace {
+// A 2D image sampled by a shader that declares a 3D image (P4AU's 64x64 lookup textures): Vulkan cannot make a 3D
+// view of a 2D image, so keep a depth-1 3D copy. Copied from guest memory uploads once (until the content changes)
+// or once per submit for render targets.
+GpuImage* alias_3d(VkCommandBuffer cb, GpuImage& img, VkImageLayout layout) {
+    if (img.aspect != VK_IMAGE_ASPECT_COLOR_BIT || img.view_type != VK_IMAGE_VIEW_TYPE_2D || img.layers != 1 ||
+        img.depth != 1 || !img.image)
+        return nullptr;
+    if (!img.alias3d) {
+        auto a = std::make_shared<GpuImage>();
+        a->format = img.format, a->nvn_format = img.nvn_format, a->aspect = img.aspect;
+        a->width = img.width, a->height = img.height, a->levels = img.levels, a->layers = 1, a->depth = 1;
+        a->view_type = VK_IMAGE_VIEW_TYPE_3D;
+        a->alpha_from_r = img.alpha_from_r, a->swizzle = img.swizzle, a->decode_compressed = img.decode_compressed;
+        VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.imageType = VK_IMAGE_TYPE_3D;
+        ci.format = a->format;
+        ci.extent = {img.width, img.height, 1};
+        ci.mipLevels = img.levels;
+        ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (p_vkCreateImage(vk_device(), &ci, nullptr, &a->image) != VK_SUCCESS) return nullptr;
+        VkMemoryRequirements req{};
+        p_vkGetImageMemoryRequirements(vk_device(), a->image, &req);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (p_vkAllocateMemory(vk_device(), &ai, nullptr, &a->memory) != VK_SUCCESS) {
+            p_vkDestroyImage(vk_device(), a->image, nullptr);
+            a->image = VK_NULL_HANDLE;
+            return nullptr;
+        }
+        p_vkBindImageMemory(vk_device(), a->image, a->memory, 0);
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = a->image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_3D;
+        vi.format = a->format;
+        vi.subresourceRange = {a->aspect, 0, a->levels, 0, 1};
+        if (p_vkCreateImageView(vk_device(), &vi, nullptr, &a->view) != VK_SUCCESS) {
+            p_vkDestroyImage(vk_device(), a->image, nullptr);
+            p_vkFreeMemory(vk_device(), a->memory, nullptr);
+            a->image = VK_NULL_HANDLE, a->memory = VK_NULL_HANDLE;
+            return nullptr;
+        }
+        img.alias3d = std::move(a);
+    }
+    GpuImage& a = *img.alias3d;
+    uint64_t want = img.rendered ? (0x8000000000000000ull | g_submit_serial) : img.content_stamp;
+    if (a.uploaded && img.alias_stamp == want && a.layout == layout) return &a;
+    draw_end_rendering(cb, 6);  // transfers and layout changes cannot be inside a render pass
+    VkImageLayout src_layout = img.layout;
+    transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(cb, a, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    for (uint32_t k = 0; k < img.levels; k++) {
+        VkImageCopy r{};
+        r.srcSubresource = {img.aspect, k, 0, 1};
+        r.dstSubresource = {a.aspect, k, 0, 1};
+        r.extent = {std::max(1u, img.width >> k), std::max(1u, img.height >> k), 1};
+        p_vkCmdCopyImage(cb, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, a.image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    }
+    transition(cb, img, src_layout == VK_IMAGE_LAYOUT_UNDEFINED ? layout : src_layout);
+    transition(cb, a, layout);
+    a.uploaded = true, a.rendered = img.rendered;
+    img.alias_stamp = want;
+    static int logged = 0;
+    if (logged++ < 8)
+        log("nvn/vk: %ux%u 2D image sampled as 3D: copied into a depth-1 3D image", img.width, img.height);
+    return &a;
+}
+
 VkImageView finish_sampled_view(VkCommandBuffer cb, uint64_t texture, const Texture* t, GpuImage& img,
                                 const ImageShape& shape, const ViewInfo* view, VkImageLayout* layout) {
     *layout = img.rendered ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1127,12 +1206,18 @@ VkImageView finish_sampled_view(VkCommandBuffer cb, uint64_t texture, const Text
             if ((s >> (8 * k) & 0xFF) == 5) s = (s & ~(0xFFu << (8 * k))) | (1u << (8 * k));
         vi.swizzle = s;
     }
-    VkImageView v = view_of(img, view_type(shape), vi);
+    const VkImageViewType want_type = view_type(shape);
+    GpuImage* use = &img;
+    VkImageView v = view_of(*use, want_type, vi);
+    if (!v && want_type == VK_IMAGE_VIEW_TYPE_3D) {
+        if (GpuImage* alt = alias_3d(cb, img, *layout))
+            if ((v = view_of(*alt, want_type, vi))) use = alt;
+    }
     if (!v) {
         *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (++incompatible % 1000 == 1)
             log("nvn/vk: texture %llx (%ux%u x%u, view type %d) sampled as view type %d: dummy", (unsigned long long)texture,
-                img.width, img.height, img.layers, int(img.view_type), int(view_type(shape)));
+                use->width, use->height, use->layers, int(use->view_type), int(want_type));
         return dummy_view(cb, shape);
     }
     return v;

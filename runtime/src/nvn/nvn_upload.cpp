@@ -112,6 +112,14 @@ bool staging_wanted(uint64_t size) {
 
 // Which uploads may get a staging buffer at all: 1 MB and up, and, once this submit has put a quarter of the ring
 // in the ring already (a scene load), 64 KB and up. NX_STAGING_LOAD=0: the 1 MB floor only, as before.
+bool host_bc_decode(const Texture& t, const GpuImage& img) {
+    return bc_host_decode(t.format) || (img.decode_compressed && bc_decodable(t.format));
+}
+
+bool host_astc_decode(const Texture& t, const GpuImage& img) {
+    return astc_decoded(t.format) || (img.decode_compressed && is_astc(t.format));
+}
+
 bool staging_candidate(uint64_t size) {
     static const bool load = [] {
         const char* e = std::getenv("NX_STAGING_LOAD");
@@ -288,6 +296,7 @@ void upload_texture(VkCommandBuffer cb, Texture& t, GpuImage& img, uint64_t lo, 
     }
     const bool was_uploaded = img.uploaded;
     img.uploaded = true;
+    img.content_stamp++;
     if (gpu_profile_on() || gpu_passes_on()) gpu_profile_mark(cb, "texture uploads");
     if (!t.memory || !t.storage_size) return;
     if (std::getenv("NX_TRACE_UPLOADS") && t.storage_size >= (1u << 20)) {
@@ -332,13 +341,13 @@ void upload_texture(VkCommandBuffer cb, Texture& t, GpuImage& img, uint64_t lo, 
         p_vkCmdCopyBufferToImage(cb, u.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
         return;
     }
-    bool decode = bc_host_decode(t.format);  // nvn_bc.cpp: no BC on this GPU
+    bool decode = host_bc_decode(t, img);  // nvn_bc.cpp: no BC on this GPU, or compressed 3D unsupported
     if (decode && t.stride) {
         static bool logged = false;
         if (!logged) log("nvn/vk: pitch-linear BC texture (format %#x): not decoded, cleared", t.format), logged = true;
         return clear_image(cb, img);
     }
-    if (t.stride && astc_decoded(t.format)) {  // never seen: pitch-linear ASTC would need the decoder too
+    if (t.stride && host_astc_decode(t, img)) {  // never seen: pitch-linear ASTC would need the decoder too
         log("nvn/vk: pitch-linear ASTC texture %ux%u format %#x: cleared", img.width, img.height, t.format);
         return clear_image(cb, img);
     }
@@ -422,7 +431,7 @@ void upload_texture(VkCommandBuffer cb, Texture& t, GpuImage& img, uint64_t lo, 
                                  copies.data());
         return;
     }
-    if (astc_decoded(t.format)) {  // RGBA8 texels from here on
+    if (host_astc_decode(t, img)) {  // RGBA8 texels from here on
         decode_astc(t.format, linear, levels, layers, bw, bh);
         bw = bh = 1, bytes = host_bytes = 4;
     }
@@ -465,12 +474,12 @@ bool upload_region(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint32_t
     const bool widen = t.format == 0x3f && img.format == VK_FORMAT_R16G16B16A16_SFLOAT && !img.alpha_from_r;
     Upload u;
     uint32_t texel_w = bw, texel_h = bh;  // the staged data's block, in texels
-    if (bc_host_decode(t.format)) {
+    if (host_bc_decode(t, img)) {
         uint32_t tb = bc_decoded_bytes(t.format);
         u = texture_stage(uint64_t(w) * h * d * tb);
         bc_decode(t.format, src, w, h, d, u.ptr);
         texel_w = texel_h = 1;
-    } else if (astc_decoded(t.format)) {
+    } else if (host_astc_decode(t, img)) {
         u = texture_stage(uint64_t(w) * h * d * 4);
         astc_decode_image(src, w, h, d, bw, bh, t.format >= 0x87, u.ptr);
         texel_w = texel_h = 1;

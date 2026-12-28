@@ -44,7 +44,7 @@ DEFAULT_SERVER = "189.49.111.202:8080"
 DEFAULT_NNCS1 = "189.49.111.202:10025"
 DEFAULT_NNCS2 = "189.49.111.202:10025"
 
-APP_VERSION = "1.2"
+APP_VERSION = "1.2.1"
 GITHUB_REPO = "Israjdk/P4AU-CrossPlatform"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -204,6 +204,8 @@ DEFAULT_CONFIG = {
     "graphics": "high",
     "show_fps": True,
     "fullscreen": False,
+    "opt_mode": False,
+    "ost_enabled": False,
 }
 
 GENERIC_PID_PREFIX = 0x4000000000000000  # 2^62; PID stays positive (< 2^63) and far from account/legacy ranges
@@ -249,6 +251,8 @@ def load_config():
     cfg["graphics"] = quality if quality in ("medium", "low") else "high"
     cfg["show_fps"] = bool(cfg.get("show_fps", True))
     cfg["fullscreen"] = bool(cfg.get("fullscreen", False))
+    cfg["opt_mode"] = bool(cfg.get("opt_mode", False))
+    cfg["ost_enabled"] = bool(cfg.get("ost_enabled", False))
     old_pid = cfg.get("local_pid")
     ensure_local_pid(cfg)
     if cfg.get("local_pid") != old_pid:
@@ -1101,8 +1105,9 @@ def play_game(ui, cfg):
     users = read_users()
     idx, nick = selected_user(users, cfg)
     env = os.environ.copy()
-    scene = cfg.get("scene_scale") if cfg.get("scene_scale") in ("0.75", "0.5") else "1.0"
-    graphics = cfg.get("graphics") if cfg.get("graphics") in ("medium", "low") else "high"
+    opt = bool(cfg.get("opt_mode", False))
+    scene = "0.5" if opt else (cfg.get("scene_scale") if cfg.get("scene_scale") in ("0.75", "0.5") else "1.0")
+    graphics = "low" if opt else (cfg.get("graphics") if cfg.get("graphics") in ("medium", "low") else "high")
     env.update({
         "NX_DATA_ROOT": str(DATA_ROOT),
         "NX_USER": str(idx + 1),
@@ -1114,8 +1119,13 @@ def play_game(ui, cfg):
         "NX_SCENE_SCALE": scene,
         "NX_PERF_MODE": "0" if scene == "1.0" else "1",
         "NX_LOD_BIAS": "1" if graphics == "low" else "0.5" if graphics == "medium" else "0",
-        "NX_SHOW_FPS": "1" if cfg.get("show_fps", True) else "0",
+        "NX_SHOW_FPS": "1" if (cfg.get("show_fps", True) and not opt) else "0",
+        "NX_OST_ENABLED": "1" if cfg.get("ost_enabled", False) else "0",
     })
+    if opt:
+        env["NX_OPTIMIZED"] = "1"
+    else:
+        env.pop("NX_OPTIMIZED", None)
     if cfg.get("fullscreen"):
         env["NX_FULLSCREEN"] = "1"
     else:
@@ -1421,6 +1431,9 @@ def dashboard_state(cfg):
         "graphics": cfg.get("graphics") if cfg.get("graphics") in ("medium", "low") else "high",
         "show_fps": bool(cfg.get("show_fps", True)),
         "fullscreen": bool(cfg.get("fullscreen", False)),
+        "opt_mode": bool(cfg.get("opt_mode", False)),
+        "ost_enabled": bool(cfg.get("ost_enabled", False)),
+        "ost_folder": str(DATA_ROOT / "custom_ost"),
         "log_path": str(LOG_PATH),
     }
 
@@ -1433,7 +1446,7 @@ def dashboard_save_settings(cfg, data):
     nncs2 = str(data.get("nncs2", cfg.get("nncs2", DEFAULT_NNCS2))).strip()
     if not server or not nncs1 or not nncs2:
         raise ValueError("Los tres campos (servidor NEX, NNCS 1 y NNCS 2) son obligatorios.")
-    keys = ("server", "nncs1", "nncs2", "scene_scale", "graphics", "show_fps", "fullscreen")
+    keys = ("server", "nncs1", "nncs2", "scene_scale", "graphics", "show_fps", "fullscreen", "opt_mode", "ost_enabled")
     old = {k: cfg.get(k) for k in keys}
     cfg["server"], cfg["nncs1"], cfg["nncs2"] = server, nncs1, nncs2
     if "scene_scale" in data:
@@ -1445,6 +1458,10 @@ def dashboard_save_settings(cfg, data):
         cfg["show_fps"] = bool(data["show_fps"])
     if "fullscreen" in data:
         cfg["fullscreen"] = bool(data["fullscreen"])
+    if "opt_mode" in data:
+        cfg["opt_mode"] = bool(data["opt_mode"])
+    if "ost_enabled" in data:
+        cfg["ost_enabled"] = bool(data["ost_enabled"])
     if not save_config(cfg):
         for k, v in old.items():
             cfg[k] = v
@@ -1553,6 +1570,17 @@ def dashboard_log_tail():
     return "Todavía no hay registro."
 
 
+def open_ost_folder():
+    folder = DATA_ROOT / "custom_ost"
+    folder.mkdir(parents=True, exist_ok=True)
+    opener = _which("xdg-open") or _which("gio")
+    if not opener:
+        raise RuntimeError("No se encontró xdg-open para abrir la carpeta.")
+    cmd = [opener, str(folder)] if opener.endswith("xdg-open") else [opener, "open", str(folder)]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"ok": True, "folder": str(folder)}
+
+
 def run_web_menu(ui, cfg):
     """Modern dashboard window (Yad WebKit / browser); returns False if no web view is available."""
     if not has_display() or (not _which("yad") and not _which("xdg-open")):
@@ -1572,6 +1600,7 @@ def run_web_menu(ui, cfg):
         "account": lambda op, data: dashboard_account(cfg, op, data),
         "log_tail": dashboard_log_tail,
         "open_panel": open_panel,
+        "open_ost": open_ost_folder,
     }
     while True:
         action = run_dashboard(callbacks)

@@ -73,7 +73,8 @@ import org.json.JSONObject;
  */
 public class Launcher extends Activity {
     static final String DATA = "Persona 4 Arena Ultimax";
-    static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5, PICK_UPDATE = 6;
+    static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5, PICK_UPDATE = 6,
+            PICK_OST = 7;
 
     static final int BG = Color.rgb(12, 14, 20);
     static final int CARD = Color.rgb(24, 27, 36);
@@ -89,7 +90,7 @@ public class Launcher extends Activity {
     static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
     static final String DEFAULT_NEX_SERVER = "189.49.111.202:8080";
     static final String DEFAULT_NEX_NNCS = "189.49.111.202:10025";
-    static final String APP_VERSION = "1.2";
+    static final String APP_VERSION = "1.2.1";
     static final String GITHUB_LATEST_API =
             "https://api.github.com/repos/Israjdk/P4AU-CrossPlatform/releases/latest";
     boolean updateChecked = false, updateDownloading = false;
@@ -117,6 +118,7 @@ public class Launcher extends Activity {
     View touchOptions;
     SeekBar touchOpacityBar;
     TextView touchOpacityValue;
+    TextView ostSummary;
 
     public static boolean isSpanish() {
         return Locale.getDefault().getLanguage().equals("es");
@@ -901,6 +903,95 @@ public class Launcher extends Activity {
         } catch (Exception e) {
             tell(t("Icono", "Icon"), t("No se pudo usar esa imagen.", "That picture could not be used."));
         }
+    }
+
+    static String safeOstName(String raw) {
+        String name = raw == null ? "" : raw;
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) name = name.substring(slash + 1);
+        name = name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_").trim();
+        if (name.startsWith(".")) name = "_" + name;
+        return name;
+    }
+
+    // Copies the picked MP3/WAV/HCA files into <data>/custom_ost and enables the custom OST option. The original game
+    // BGM files are never touched; runtime/src/custom_ost.cpp only overrides playback while this option is on.
+    void onOstPicked(Intent data) {
+        File dir = new File(dataDir(), "custom_ost");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            tell(t("OST personalizado", "Custom OST"), t("No se pudo crear la carpeta custom_ost.",
+                    "Could not create the custom_ost folder."));
+            return;
+        }
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int k = 0; k < data.getClipData().getItemCount(); k++)
+                uris.add(data.getClipData().getItemAt(k).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        int copied = 0, skipped = 0;
+        for (Uri uri : uris) {
+            String name = safeOstName(displayName(uri));
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!lower.endsWith(".mp3") && !lower.endsWith(".wav") && !lower.endsWith(".hca")) {
+                skipped++;
+                continue;
+            }
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 OutputStream out = new FileOutputStream(new File(dir, name))) {
+                if (in == null) throw new IllegalArgumentException("unreadable");
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                copied++;
+            } catch (Exception e) {
+                skipped++;
+            }
+        }
+        if (copied > 0) {
+            config.put("NX_OST_ENABLED", "1");
+            save();
+            syncUi();
+            Toast.makeText(this, t(copied + " pista(s) añadida(s) al OST", copied + " track(s) added to the OST"),
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            tell(t("OST personalizado", "Custom OST"),
+                    t("No se pudo añadir ninguna pista. Usa archivos .mp3, .wav o .hca.",
+                            "No track could be added. Use .mp3, .wav or .hca files."));
+        }
+        if (skipped > 0 && copied > 0)
+            Toast.makeText(this, t(skipped + " archivo(s) omitido(s) (solo .mp3/.wav/.hca)",
+                    skipped + " file(s) skipped (only .mp3/.wav/.hca)"), Toast.LENGTH_SHORT).show();
+    }
+
+    void deleteOstTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteOstTree(k);
+        }
+        f.delete();
+    }
+
+    void confirmClearOst() {
+        new AlertDialog.Builder(this)
+                .setTitle(t("Vaciar OST personalizado", "Clear custom OST"))
+                .setMessage(t("¿Borrar los MP3/WAV/HCA de custom_ost? Los BGM originales del juego no se tocan.",
+                        "Delete the MP3/WAV/HCA files in custom_ost? Original game BGM files are not touched."))
+                .setPositiveButton(t("Vaciar", "Clear"), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        File dir = new File(dataDir(), "custom_ost");
+                        File[] files = dir.listFiles();
+                        if (files != null) for (File f : files) deleteOstTree(f);
+                        config.put("NX_OST_ENABLED", "0");
+                        save();
+                        syncUi();
+                        Toast.makeText(Launcher.this, t("OST vaciado", "OST cleared"), Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(t("Cancelar", "Cancel"), null)
+                .show();
     }
 
     void onKeysPicked(Intent data) {
@@ -1780,6 +1871,47 @@ public class Launcher extends Activity {
                         t("PlayStation", "PlayStation"), t("Teclado", "Keyboard")});
         content.addView(ctlCard);
 
+        // ---- Música / OST personalizado ----
+        content.addView(sectionTitle(t("Música / OST personalizado", "Music / Custom OST")));
+        LinearLayout ostCard = card();
+        addSwitch(ostCard, t("OST personalizado (pistas extra)", "Custom OST (extra tracks)"),
+                t("Añade tus MP3/WAV/HCA como pistas seleccionables en Opciones → Sonido e idioma → Música del menú principal y en el selector de música de combate. Los BGM originales no se modifican y los .hca conservan su loop interno. En online la pista se comparte con el rival por P2P.",
+                        "Adds your MP3/WAV/HCA as selectable tracks in Options → Sound & Language → Main Menu BGM and in the battle music selector. Original BGM files stay untouched and .hca files keep their internal loop. Online, the track is shared with the opponent over P2P."),
+                "NX_OST_ENABLED", "1", "0", "0", true);
+        ostSummary = new TextView(this);
+        ostSummary.setTextColor(MUTED);
+        ostSummary.setTextSize(12);
+        ostSummary.setPadding(0, dp(2), 0, dp(4));
+        ostCard.addView(ostSummary);
+        LinearLayout ostButtons = new LinearLayout(this);
+        ostButtons.setOrientation(LinearLayout.HORIZONTAL);
+        ostButtons.setGravity(Gravity.CENTER_VERTICAL);
+        ostButtons.setPadding(0, dp(2), 0, dp(6));
+        Button addOstBtn = button(t("Añadir pista…", "Add track…"), false);
+        addOstBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (!hasAccess()) { askAccess(); return; }
+                if (!dataDir().isDirectory()) {
+                    tell(t("OST personalizado", "Custom OST"), t("Primero importa o copia los datos del juego.",
+                            "Import or copy the game data first."));
+                    return;
+                }
+                pick(PICK_OST, "*/*", true);
+            }
+        });
+        Button clearOstBtn = button(t("Vaciar OST", "Clear OST"), false);
+        clearOstBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmClearOst(); }
+        });
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        olp.rightMargin = dp(6);
+        ostButtons.addView(addOstBtn, olp);
+        ostButtons.addView(clearOstBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ostCard.addView(ostButtons);
+        content.addView(ostCard);
+
         // ---- Online ----
         content.addView(sectionTitle(t("Online privado", "Private online")));
         LinearLayout onlineCard = card();
@@ -1873,7 +2005,6 @@ public class Launcher extends Activity {
         setContentView(root);
     }
 
-    boolean autoplayDone = false;
     boolean cloudGameRunning = false;
 
     @Override
@@ -1896,14 +2027,6 @@ public class Launcher extends Activity {
                 }
             } catch (Exception ignored) {
             }
-        }
-        // Debug/test helper: `am start ... --ez autoplay true` starts the game with the current data/config
-        // (used by adb test runs when the device blocks `input tap` injection).
-        if (!autoplayDone && getIntent() != null && getIntent().getBooleanExtra("autoplay", false)) {
-            autoplayDone = true;
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                if (readyToPlay()) launch();
-            }, 600);
         }
     }
 
@@ -1998,6 +2121,19 @@ public class Launcher extends Activity {
                 op = Math.max(10, Math.min(100, op));
                 touchOpacityBar.setProgress(op - 10);
                 if (touchOpacityValue != null) touchOpacityValue.setText(op + "%");
+            }
+            if (ostSummary != null) {
+                File ostDir = new File(dataDir(), "custom_ost");
+                File[] tracks = ostDir.listFiles();
+                int count = 0;
+                if (tracks != null) for (File f : tracks) {
+                    String n = f.getName().toLowerCase(Locale.ROOT);
+                    if (f.isFile() && (n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".hca"))) count++;
+                }
+                ostSummary.setText(count > 0
+                        ? t(count + " pista(s) en ", count + " track(s) in ") + ostDir.getPath()
+                        : t("Sin pistas: pulsa «Añadir pista…» (carpeta ", "No tracks: tap «Add track…» (folder ")
+                                + ostDir.getPath() + ")");
             }
             for (ChoiceRow cr : choiceBlocks) {
                 String cur = choiceCurrent(cr.key);
@@ -2110,6 +2246,10 @@ public class Launcher extends Activity {
             onIconPicked(data.getData());
             return;
         }
+        if (request == PICK_OST) {
+            onOstPicked(data);
+            return;
+        }
         if (request == PREPARE) {
             refresh();
             return;
@@ -2185,6 +2325,7 @@ public class Launcher extends Activity {
         setDefault(config, "NX_TOUCH_SIZE", "100");
         setDefault(config, "NX_TOUCH_OPACITY", "85");
         setDefault(config, "NX_TOUCH_STICK_FIXED", "1");
+        setDefault(config, "NX_OST_ENABLED", "0");
         setDefault(config, "NX_GAMEPAD_LAYOUT", "auto");
         setDefault(config, "scene_scale_pref", "0.5");
         setDefault(config, "NX_PERF_MODE", perfModeOn() ? "1" : "0");

@@ -24,6 +24,7 @@
 
 #include <nx/runtime.h>
 
+#include "custom_ost.h"
 #include "game_image.h"
 #include "kernel.h"
 #include "platform.h"
@@ -296,6 +297,7 @@ void QueryMountRomCacheSize(CPU& c) {
 void MountRom(CPU& c) {
     std::lock_guard lk(g_fs);
     std::string name = cstr(c.x[0]);
+    nx::ost::prepare_fs_mods();
     scan_mods();
     if (game_image()) {
         g_mounts[name] = data_root() / "extract" / "romfs";
@@ -419,6 +421,7 @@ void GetEntryType(CPU& c) {  // (DirectoryEntryType* out, path)
 void OpenFile(CPU& c) {  // (FileHandle* out, path, int mode: 1 read, 2 write, 4 append)
     std::lock_guard lk(g_fs);
     std::string guest = cstr(c.x[1]);
+    nx::ost::note_bgm_file(guest.c_str());
     fs::path p = resolve(guest);
     int mode = int(c.x[2]);
     if (const std::string* v = find_virtual(p)) {  // served from memory, through a temporary file

@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "custom_ost.h"
 #include "diagnostics.h"
 #include "kernel.h"
 #include "platform.h"
@@ -536,6 +537,7 @@ void render_submit() {
     RenderLock lk(g_render.lock);
     RenderOut& o = g_render;
     if (mix_audio_out(o.mix)) o.mixed = true;
+    if (nx::ost::mix_into(o.mix, kFrame)) o.mixed = true;
     if (!o.mixed) return;
     o.mixed = false;
     int16_t pcm[kFrame * 2];

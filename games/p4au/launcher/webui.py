@@ -36,7 +36,7 @@ class DashboardServer:
         lock = self.lock
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "P4AULauncher/1.2"
+            server_version = "P4AULauncher/1.2.1"
 
             def log_message(self, *args):
                 pass
@@ -134,6 +134,12 @@ class DashboardServer:
                             try:
                                 callbacks.get("open_panel", lambda: None)()
                                 return self._json(200, {"ok": True})
+                            except Exception as e:
+                                return self._json(500, {"ok": False, "error": str(e)})
+                        if path == "/api/open_ost":
+                            try:
+                                result = callbacks["open_ost"]()
+                                return self._json(200, {"ok": True, "folder": result.get("folder", "")})
                             except Exception as e:
                                 return self._json(500, {"ok": False, "error": str(e)})
                         if path == "/api/action":

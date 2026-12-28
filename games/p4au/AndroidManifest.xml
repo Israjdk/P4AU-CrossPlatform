@@ -5,8 +5,8 @@
      owner of the game: never published. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.p4aurecomp"
-    android:versionCode="16"
-    android:versionName="1.2">
+    android:versionCode="17"
+    android:versionName="1.2.1">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -25,7 +25,6 @@
         android:hasCode="true"
         android:extractNativeLibs="true"
         android:usesCleartextTraffic="true"
-        android:debuggable="true"
         android:isGame="true"
         android:appCategory="game"
         android:largeHeap="true"
@@ -56,10 +55,10 @@
             android:theme="@style/Fullscreen"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
-        <!-- The game. Exported: test runs start it directly (games/p4au/tools/run_android.ps1). -->
+        <!-- The game. Private: only the Launcher activity starts it (Play button). -->
         <activity
             android:name="android.app.NativeActivity"
-            android:exported="true"
+            android:exported="false"
             android:screenOrientation="sensorLandscape"
             android:resizeableActivity="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">

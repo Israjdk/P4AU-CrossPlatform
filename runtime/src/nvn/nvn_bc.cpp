@@ -193,11 +193,16 @@ Kind kind(uint32_t nvn) {
 
 }  // namespace
 
+bool bc_decodable(uint32_t nvn_format) {
+    Kind k = kind(nvn_format);
+    return k != kNone && k != kBc6;
+}
+
 bool bc_view_format(const GpuImage& img, uint32_t nvn, VkFormat& out) {
-    if (!bc_host_decode(img.nvn_format)) return false;
+    if (!bc_host_decode(img.nvn_format) && !(img.decode_compressed && bc_decodable(img.nvn_format))) return false;
     // A view of a decoded image: the decoded format of the view's BC format when it decodes to the same texel size
     // (BC7 UNORM seen as BC7 sRGB), else the image's own.
-    bool same = nvn && bc_host_decode(nvn) && bc_decoded_bytes(nvn) == bc_decoded_bytes(img.nvn_format);
+    bool same = nvn && bc_decodable(nvn) && bc_decoded_bytes(nvn) == bc_decoded_bytes(img.nvn_format);
     out = same ? bc_decoded_format(nvn) : img.format;
     return true;
 }

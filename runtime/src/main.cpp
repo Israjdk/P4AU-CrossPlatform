@@ -14,6 +14,7 @@ namespace fs = std::filesystem;
 #include <nx/runtime.h>
 
 #include "kernel.h"
+#include "optimization.h"
 #include "platform.h"
 
 #if NX_NCE
@@ -151,6 +152,8 @@ NX_HLE("__process_return", process_return);
 // ---- boot -----------------------------------------------------------------------------------------------------
 
 void boot() {
+    nx::opt::apply();
+    if (nx::opt::enabled()) log("optimization: %s", nx::opt::summary());
     if (const char* t = std::getenv("NX_TRACE")) g_trace = *t == '1';
     if (plat::setting("trace") == "1") g_trace = true;
     memory_init();

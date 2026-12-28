@@ -20,6 +20,7 @@
 #include <opus_multistream.h>
 #endif
 
+#include "custom_ost.h"
 #include "ipc.h"
 
 namespace nx {
@@ -29,15 +30,19 @@ namespace {
 struct OpusState {
     int rate = 48000, channels = 2;
     bool multistream = false;
+    uint64_t id = 0;
     std::mutex lock;
 #if defined(NX_HAVE_OPUS)
     OpusDecoder* dec = nullptr;
     OpusMSDecoder* ms = nullptr;
+#endif
     ~OpusState() {
+#if defined(NX_HAVE_OPUS)
         if (dec) opus_decoder_destroy(dec);
         if (ms) opus_multistream_decoder_destroy(ms);
-    }
 #endif
+        if (id) nx::ost::on_opus_decoder_closed(id);
+    }
 };
 
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
@@ -73,6 +78,10 @@ bool decode(OpusState& s, IpcCtx& c, bool reset, bool perf) {
     samples = std::min(max_samples, s.rate / 50);  // 20 ms of silence
     if (pcm && samples > 0) std::memset(pcm, 0, size_t(samples) * 2 * s.channels);
 #endif
+    // Custom OST: the continuously decoding music stream is muted while the user's track (or the peer's online)
+    // plays over it; voices/effects on other decoders are untouched.
+    if (pcm && samples > 0 && nx::ost::on_opus_decoded(s.id, s.channels, samples))
+        std::memset(pcm, 0, size_t(samples) * 2 * s.channels);
     // Every 2000 packets: how many and the loudest sample since (0 = silence: not decoding).
     static std::atomic<uint64_t> packets{0};
     static std::atomic<int> peak{0};
@@ -111,9 +120,12 @@ std::shared_ptr<Service> decoder_service(std::shared_ptr<OpusState> st) {
 }
 
 std::shared_ptr<OpusState> make_state(int rate, int channels) {
+    static std::atomic<uint64_t> next_id{1};
     auto st = std::make_shared<OpusState>();
+    st->id = next_id.fetch_add(1, std::memory_order_relaxed);
     st->rate = rate > 0 ? rate : 48000;
     st->channels = channels >= 1 && channels <= 2 ? channels : 2;
+    nx::ost::on_opus_decoder_open(st->id);
 #if defined(NX_HAVE_OPUS)
     int err = 0;
     st->dec = opus_decoder_create(st->rate, st->channels, &err);

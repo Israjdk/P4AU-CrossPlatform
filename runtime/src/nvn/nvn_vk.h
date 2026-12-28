@@ -2,6 +2,7 @@
 // resources, draws). Everything here runs under the GPU lock taken by gpu_submit / gpu_present.
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,13 @@ struct GpuImage {
     uint32_t nvn_format = 0;  // the texture's NVN format
     bool uw = false;          // NX_ULTRAWIDE: a widened render target (nvn_ultrawide.cpp)
     bool cube_compat = false; // Square 2D_ARRAY with 6n layers may be sampled as a cube map
+    // A compressed format (ASTC/BC) unsupported as a 3D image by this GPU: stored decoded (nvn_image.cpp).
+    bool decode_compressed = false;
+    // Content generation: bumped on uploads / texel writes, used to refresh a 3D copy.
+    uint64_t content_stamp = 0;
+    // A 2D image sampled by a 3D shader binding (depth 1 copy) and the stamp it was copied at.
+    std::shared_ptr<GpuImage> alias3d;
+    uint64_t alias_stamp = 0;
 };
 
 VkDevice vk_device();
@@ -86,6 +94,7 @@ void present_pass_refresh();
 GpuImage* present_pass_test_target();  // NX_PRESENT_TEST: an offscreen "display" for the pass (headless dumps)
 // nvn_bc.cpp: BC textures decoded on the CPU where the GPU has no textureCompressionBC (NX_FORCE_BC_DECODE=1 anyway).
 bool bc_host_decode(uint32_t nvn_format);         // a BC format this device cannot sample (BC6H excepted)
+bool bc_decodable(uint32_t nvn_format);           // BC1-5/BC7 (all BC formats the CPU can decode)
 VkFormat bc_decoded_format(uint32_t nvn_format);  // what it is stored as instead
 uint32_t bc_decoded_bytes(uint32_t nvn_format);   // bytes per texel of that
 void bc_decode(uint32_t nvn_format, const uint8_t* blocks, uint32_t width, uint32_t height, uint32_t slices,

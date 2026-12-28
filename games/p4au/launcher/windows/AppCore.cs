@@ -166,6 +166,10 @@ public sealed class LauncherConfig
     [JsonPropertyName("graphics")] public string Graphics { get; set; } = "high";
     [JsonPropertyName("show_fps")] public bool ShowFps { get; set; } = true;
     [JsonPropertyName("fullscreen")] public bool Fullscreen { get; set; }
+    // Optimization mode: 50% scene, low LOD, no bloom/shadows, automatic frame skip and no FPS overlay (for weak PCs).
+    [JsonPropertyName("opt_mode")] public bool OptMode { get; set; }
+    // Custom OST: plays the MP3/WAV files in private\p4au\custom_ost over the game's music (originals untouched).
+    [JsonPropertyName("ost_enabled")] public bool OstEnabled { get; set; }
 }
 
 public static class ConfigStore
@@ -672,11 +676,16 @@ public static class GameLauncher
         psi.Environment["NX_FPS_CAP"] = "60";
         psi.Environment["NX_HANDHELD"] = "1";
         // Graphics settings from the Graficos page (defaults: 100%, high quality, FPS on, windowed).
-        string scene = cfg.SceneScale == "0.75" || cfg.SceneScale == "0.5" ? cfg.SceneScale : "1.0";
+        bool opt = cfg.OptMode;
+        string scene = opt ? "0.5" : cfg.SceneScale == "0.75" || cfg.SceneScale == "0.5" ? cfg.SceneScale : "1.0";
+        string graphics = opt ? "low" : cfg.Graphics == "medium" || cfg.Graphics == "low" ? cfg.Graphics : "high";
+        if (opt) psi.Environment["NX_OPTIMIZED"] = "1";
+        else psi.Environment.Remove("NX_OPTIMIZED");
         psi.Environment["NX_SCENE_SCALE"] = scene;
         psi.Environment["NX_PERF_MODE"] = scene == "1.0" ? "0" : "1";
-        psi.Environment["NX_LOD_BIAS"] = cfg.Graphics == "low" ? "1" : cfg.Graphics == "medium" ? "0.5" : "0";
-        psi.Environment["NX_SHOW_FPS"] = cfg.ShowFps ? "1" : "0";
+        psi.Environment["NX_LOD_BIAS"] = graphics == "low" ? "1" : graphics == "medium" ? "0.5" : "0";
+        psi.Environment["NX_SHOW_FPS"] = cfg.ShowFps && !opt ? "1" : "0";
+        psi.Environment["NX_OST_ENABLED"] = cfg.OstEnabled ? "1" : "0";
         if (cfg.Fullscreen) psi.Environment["NX_FULLSCREEN"] = "1";
         else psi.Environment.Remove("NX_FULLSCREEN");
         psi.Environment["NX_LOG"] = Path.Combine(paths.DataRoot, "nx.log");

@@ -30,6 +30,7 @@
 #include <nx/cpu.h>
 #include <nx/runtime.h>
 
+#include "custom_ost_net.h"
 #include "kernel.h"  // KEvent/EventState/handle_add: the pre-signaled event for the account flow below
 #include "net_bridge.h"
 
@@ -100,10 +101,29 @@ std::mutex g_mtx;
 std::map<int, int> g_fd_map;  // guest descriptor -> host fd
 int g_next_fd = 64;           // start high: guest descriptors below this are not ours
 
+// Per-descriptor metadata for the custom OST P2P side channel: only UDP datagram sockets, with the last connected
+// peer endpoint. Protected by g_mtx.
+struct GuestSock {
+    bool dgram = false;
+    bool connected = false;
+    uint32_t peer_ip = 0;  // network byte order
+    uint16_t peer_port = 0;
+};
+std::map<int, GuestSock> g_sock_info;
+std::mutex g_send_mtx;  // serializes the OST worker's sends with socket close (never held across a blocking recv)
+
 int host_fd(int guest_fd) {
     std::lock_guard lk(g_mtx);
     auto it = g_fd_map.find(guest_fd);
     return it == g_fd_map.end() ? -1 : it->second;
+}
+
+bool sock_info(int gfd, GuestSock& out) {
+    std::lock_guard lk(g_mtx);
+    auto it = g_sock_info.find(gfd);
+    if (it == g_sock_info.end()) return false;
+    out = it->second;
+    return true;
 }
 
 // Per-thread last error, the way errno works (nn::socket::GetLastError reads it).
@@ -281,7 +301,8 @@ void nifm_primary_ip(CPU& c) {
 void socket_socket(CPU& c) {
     const int family = int32_t(c.x[0]), type = int32_t(c.x[1]), proto = int32_t(c.x[2]);
     log("net %s(family=%d type=%d proto=%d)", who(), family, type, proto);
-    int h = ::socket(host_family(family), host_type(type), proto);
+    const int htype = host_type(type);
+    int h = ::socket(host_family(family), htype, proto);
     if (h < 0) {
         set_last_error(errno);
         log("net %s: socket() failed: %s", who(), std::strerror(errno));
@@ -293,6 +314,7 @@ void socket_socket(CPU& c) {
         std::lock_guard lk(g_mtx);
         gfd = g_next_fd++;
         g_fd_map[gfd] = h;
+        g_sock_info[gfd] = GuestSock{htype == SOCK_DGRAM, false, 0, 0};
     }
     log("net %s: guest fd %d -> host fd %d", who(), gfd, h);
     ret_i32(c, gfd);
@@ -337,6 +359,11 @@ void socket_connect(CPU& c) {
         log("net %s: connect to %s failed: %s", who(), addr_str(sin).c_str(), std::strerror(errno));
     } else {
         log("net %s: connect to %s OK", who(), addr_str(sin).c_str());
+    }
+    if (r == 0) {
+        std::lock_guard lk(g_mtx);
+        auto& info = g_sock_info[gfd];
+        if (info.dgram) info.connected = true, info.peer_ip = sin.sin_addr.s_addr, info.peer_port = sin.sin_port;
     }
     ret_i32(c, r);
 }
@@ -491,8 +518,14 @@ void socket_send(CPU& c) {
     const void* buf = reinterpret_cast<const void*>(c.x[1]);
     size_t len = c.x[2];
     int r = (h < 0) ? -1 : (int)::send(h, buf, len, host_msgflag(int32_t(c.x[3])));
-    if (r < 0) set_last_error(errno);
-    else log_traffic("TX", gfd, buf, size_t(r));
+    if (r < 0) {
+        set_last_error(errno);
+    } else {
+        log_traffic("TX", gfd, buf, size_t(r));
+        GuestSock si{};
+        if (sock_info(gfd, si) && si.dgram)
+            nx::ost::net_tx_datagram(gfd, si.peer_ip, si.peer_port, si.connected, (const uint8_t*)buf, size_t(r));
+    }
     ret_i32(c, r);
 }
 
@@ -507,22 +540,38 @@ void socket_recv(CPU& c) {
     }
     void* buf = reinterpret_cast<void*>(c.x[1]);
     size_t len = c.x[2];
-    int r = (h < 0) ? -1 : (int)::recv(h, buf, len, host_msgflag(int32_t(c.x[3])));
+    GuestSock si{};
+    const bool known = sock_info(gfd, si);
+    int r = -1;
+    for (;;) {
+        r = (h < 0) ? -1 : (int)::recv(h, buf, len, host_msgflag(int32_t(c.x[3])));
+        if (r <= 0) break;
+        if (known && si.dgram &&
+            nx::ost::net_rx_datagram(gfd, si.peer_ip, si.peer_port, si.connected, (const uint8_t*)buf, size_t(r)))
+            continue;  // consumed an OST side-channel packet; wait for the game's real datagram
+        log_traffic("RX", gfd, buf, size_t(r));
+        break;
+    }
     if (r < 0) set_last_error(errno);
-    else if (r > 0) log_traffic("RX", gfd, buf, size_t(r));
     ret_i32(c, r);
 }
 
 void socket_close(CPU& c) {
     const int gfd = int32_t(c.x[0]);
+    nx::ost::net_socket_closed(gfd);
     int h;
+    int r;
     {
-        std::lock_guard lk(g_mtx);
-        auto it = g_fd_map.find(gfd);
-        h = it == g_fd_map.end() ? -1 : it->second;
-        if (it != g_fd_map.end()) g_fd_map.erase(it);
+        std::lock_guard send_lk(g_send_mtx);
+        {
+            std::lock_guard lk(g_mtx);
+            auto it = g_fd_map.find(gfd);
+            h = it == g_fd_map.end() ? -1 : it->second;
+            if (it != g_fd_map.end()) g_fd_map.erase(it);
+            g_sock_info.erase(gfd);
+        }
+        r = (h < 0) ? -1 : ::close(h);
     }
-    int r = (h < 0) ? -1 : ::close(h);
     if (r < 0) set_last_error(errno);
     ret_i32(c, r);
 }
@@ -615,6 +664,11 @@ void socket_connect_posix(CPU& c) {
     } else {
         log("net %s: connect to %s OK", who(), addr_str(sin).c_str());
     }
+    if (r == 0) {
+        std::lock_guard lk(g_mtx);
+        auto& info = g_sock_info[gfd];
+        if (info.dgram) info.connected = true, info.peer_ip = sin.sin_addr.s_addr, info.peer_port = sin.sin_port;
+    }
     ret_i32(c, r);
 }
 
@@ -670,17 +724,31 @@ void socket_recvfrom(CPU& c) {
     }
     void* buf = reinterpret_cast<void*>(c.x[1]);
     size_t len = c.x[2];
+    GuestSock si{};
+    const bool known = sock_info(gfd, si);
     sockaddr_in from{};
     socklen_t flen = sizeof from;
-    int r = (h < 0) ? -1 : (int)::recvfrom(h, buf, len, host_msgflag(int32_t(c.x[3])), (sockaddr*)&from, &flen);
-    // NAT-check probes: the game drains the UDP socket until the first EAGAIN. On a real network the NNCS replies
-    // arrive spaced by RTT; on loopback our server's three reply sources (same port, other port, other IP) are sent
-    // back-to-back and the game can hit EAGAIN between them, missing the other-port reply (natf becomes 2).
-    // Give the remaining replies 2 ms to land before returning to the game.
-    if (r > 0 && len == 16 && from.sin_port != htons(33335))
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    int r = -1;
+    for (;;) {
+        from = sockaddr_in{};
+        flen = sizeof from;
+        r = (h < 0) ? -1 : (int)::recvfrom(h, buf, len, host_msgflag(int32_t(c.x[3])), (sockaddr*)&from, &flen);
+        if (r <= 0) break;
+        if (known && si.dgram) {
+            const bool consumed = nx::ost::net_rx_datagram(
+                gfd, from.sin_addr.s_addr, from.sin_port, si.connected, (const uint8_t*)buf, size_t(r));
+            if (consumed) continue;  // OST side-channel packet: swallow it and read the game's next datagram
+        }
+        // NAT-check probes: the game drains the UDP socket until the first EAGAIN. On a real network the NNCS
+        // replies arrive spaced by RTT; on loopback our server's three reply sources (same port, other port, other
+        // IP) are sent back-to-back and the game can hit EAGAIN between them, missing the other-port reply (natf
+        // becomes 2). Give the remaining replies 2 ms to land before returning to the game.
+        if (len == 16 && from.sin_port != htons(33335))
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        break;
+    }
     if (r < 0) {
-        set_last_error(errno);
+        set_last_error(h < 0 ? ENOTSOCK : errno);
     } else {
         host_to_guest_sockaddr_posix(from, c.x[4]);
         if (c.x[5]) {
@@ -710,8 +778,16 @@ void socket_sendto(CPU& c) {
         return;
     }
     int r = (h < 0) ? -1 : (int)::sendto(h, buf, len, host_msgflag(int32_t(c.x[3])), (const sockaddr*)&to, sizeof to);
-    if (r < 0) set_last_error(errno);
-    else log_traffic("TX", gfd, buf, size_t(r));
+    if (r < 0) {
+        set_last_error(errno);
+    } else {
+        log_traffic("TX", gfd, buf, size_t(r));
+        GuestSock si{};
+        if (sock_info(gfd, si) && si.dgram) {
+            const bool conn = si.connected && si.peer_ip == to.sin_addr.s_addr && si.peer_port == to.sin_port;
+            nx::ost::net_tx_datagram(gfd, to.sin_addr.s_addr, to.sin_port, conn, (const uint8_t*)buf, size_t(r));
+        }
+    }
     ret_i32(c, r);
 }
 
@@ -1598,5 +1674,25 @@ NX_HLE("_ZN2nn3err18ErrorResultVariantaSERKNS_6ResultE", err_variant_assign);
 // The ssl service (svc_ssl.cpp) reads/writes the connected socket by the guest descriptor the game gave
 // nn::socket; both live in the runtime process, so the descriptor table here is the bridge.
 int net_guest_socket_host_fd(int guest_fd) { return host_fd(guest_fd); }
+
+namespace ost {
+// Custom OST side channel: send on the same host UDP socket the game uses so the packet shares its NAT mapping.
+bool net_send_from_guest(int gfd, uint32_t ip_be, uint16_t port_be, bool connected, const void* data, size_t len) {
+    std::lock_guard send_lk(g_send_mtx);
+    const int h = host_fd(gfd);
+    if (h < 0 || !data || !len) return false;
+    int r;
+    if (connected) {
+        r = (int)::send(h, static_cast<const char*>(data), int(len), 0);
+    } else {
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_addr.s_addr = ip_be;
+        to.sin_port = port_be;
+        r = (int)::sendto(h, static_cast<const char*>(data), int(len), 0, (const sockaddr*)&to, sizeof to);
+    }
+    return r == int(len);
+}
+}  // namespace ost
 
 }  // namespace nx

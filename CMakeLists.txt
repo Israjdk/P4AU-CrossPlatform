@@ -163,6 +163,9 @@ set(NX_RUNTIME_SOURCES
     runtime/src/debug_menu.cpp
     runtime/src/touch_layout.cpp
     runtime/src/controller_icons.cpp
+    runtime/src/custom_ost.cpp
+    runtime/src/custom_ost_net.cpp
+    third_party/clhca/clhca.c
     runtime/src/perf_hint.cpp
     runtime/src/frame_stats.cpp
     runtime/src/write_watch.cpp

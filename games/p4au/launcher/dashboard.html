@@ -155,7 +155,7 @@ button{cursor:pointer}
       <div class="mini">
         <div class="dotline"><span class="dot" id="sideDot"></span><span id="sideStatus">Comprobando…</span></div>
         <div class="sub" id="sideServer">—</div>
-        <div class="sub" id="sideVersion">Launcher v1.2</div>
+        <div class="sub" id="sideVersion">Launcher v1.2.1</div>
       </div>
       <button class="ghost" id="btnUpdate">Buscar actualización</button>
       <button class="ghost" id="btnQuit">Salir del launcher</button>
@@ -374,6 +374,7 @@ button{cursor:pointer}
             </div>
           </div>
           <div class="callout" id="graphicsHint">100% mantiene la resolución original del render 3D (1280x768). 75% y 50% reducen solo la resolución interna del 3D; la interfaz sigue nítida.</div>
+          <label class="checkrow"><input type="checkbox" id="chkOptMode"><span><b>Modo de optimización</b> (PC lento / GPU integrada): 50 %, LOD bajo, sin bloom/sombras, frame skip automático y sin contador de FPS</span></label>
           <label class="checkrow"><input type="checkbox" id="chkShowFps"><span>Mostrar contador de FPS en pantalla (al apagarlo también se evita el present pass)</span></label>
           <label class="checkrow"><input type="checkbox" id="chkFullscreen"><span>Iniciar en pantalla completa (F11 lo alterna en juego)</span></label>
           <div class="row" style="margin-top:16px">
@@ -389,7 +390,17 @@ button{cursor:pointer}
             <button class="preset" data-graphics-preset="quality"><b>Calidad original</b><span>100% · LOD alta · FPS activado. Aspecto original.</span></button>
             <button class="preset" data-graphics-preset="balanced"><b>Equilibrado</b><span>75% · LOD media · FPS activado. Buen compromiso para PCs modestos.</span></button>
             <button class="preset" data-graphics-preset="performance"><b>Rendimiento</b><span>50% · LOD alta · FPS desactivado. Para GPUs integradas o portátiles.</span></button>
+            <button class="preset" data-graphics-preset="optimization"><b>Optimización</b><span>Modo de optimización: 50% · LOD baja · sin bloom/sombras · frame skip automático · sin FPS. Para PCs lentos.</span></button>
           </div>
+        </div>
+        <div class="card">
+          <h2>Música personalizada (OST)</h2>
+          <p class="lead">Añade tus MP3/WAV/HCA como pistas seleccionables en <b>Opciones → Sonido e idioma → Música del menú principal</b> y en el selector de música de combate, sin modificar ni borrar los BGM originales. Los .hca conservan su loop interno. En online la pista se comparte con el rival por P2P.</p>
+          <label class="checkrow"><input type="checkbox" id="chkOstEnabled"><span>Activar OST personalizado (carpeta <span class="mono">custom_ost</span>)</span></label>
+          <div class="row" style="margin-top:14px">
+            <button class="btn small" id="btnOpenOst">Abrir carpeta OST</button>
+          </div>
+          <div class="callout">Añade archivos <span class="mono">.mp3</span>, <span class="mono">.wav</span> o <span class="mono">.hca</span> a <span class="mono" id="ostFolder">private/p4au/custom_ost</span>. Cada pista aparece como una opción extra en los selectores de música del juego (hasta 9 pistas; el orden se puede fijar en <span class="mono">playlist.txt</span>). Los .hca de CRI se decodifican directamente respetando su chunk de loop. Opcional: <span class="mono">NX_OST_VOLUME</span> (0–100) y <span class="mono">NX_OST_HCA_KEY</span> / <span class="mono">custom_ost/hca_key.txt</span> para HCA cifrados con otra clave.</div>
         </div>
       </section>
     </div>
@@ -478,14 +489,19 @@ function render(s){
   else if (acct.saved_username && !$('#accUser').value) setVal('#accUser', acct.saved_username);
   $('#accPass').placeholder = acct.has_saved_password ? '•••••••• (guardada)' : '••••••••';
   if (!graphicsDirty) {
-    const scene = (s.scene_scale === '0.75' || s.scene_scale === '0.5') ? s.scene_scale : '1.0';
-    const quality = (s.graphics === 'medium' || s.graphics === 'low') ? s.graphics : 'high';
+    const opt = !!s.opt_mode;
+    const scene = opt ? '0.5' : ((s.scene_scale === '0.75' || s.scene_scale === '0.5') ? s.scene_scale : '1.0');
+    const quality = opt ? 'low' : ((s.graphics === 'medium' || s.graphics === 'low') ? s.graphics : 'high');
+    $('#chkOptMode').checked = opt;
     $('#selSceneScale').value = scene;
     $('#selGraphics').value = quality;
-    $('#chkShowFps').checked = s.show_fps !== false;
+    $('#chkShowFps').checked = !opt && s.show_fps !== false;
     $('#chkFullscreen').checked = !!s.fullscreen;
+    syncOptControls();
     updateGraphicsSummary();
   }
+  if ($('#chkOstEnabled')) $('#chkOstEnabled').checked = !!s.ost_enabled;
+  if ($('#ostFolder') && s.ost_folder) $('#ostFolder').textContent = s.ost_folder;
   $('#installStatus').textContent = installed ? 'Juego instalado y listo' : 'No instalado';
   $('#installRom').textContent = s.last_rom || '—';
   $('#installUpdate').textContent = s.last_update || '—';
@@ -493,7 +509,7 @@ function render(s){
   $('#buildStatus').textContent = s.prepared ? 'Código preparado' : 'Sin preparar';
   $('#buildExe').textContent = s.game_exe || '—';
   $('#logPath').textContent = s.log_path || '';
-  if ($('#sideVersion')) $('#sideVersion').textContent = 'Launcher v' + (s.version || '1.2');
+  if ($('#sideVersion')) $('#sideVersion').textContent = 'Launcher v' + (s.version || '1.2.1');
   const cards = (s.users || []).map((u, i) =>
     '<span class="usercard ' + (i === s.user_index ? 'active' : '') + '">' +
     '<button class="userselect" data-user="' + i + '"><span>' + (i + 1) + '</span> ' + esc(u) + '</button>' +
@@ -554,32 +570,51 @@ async function saveServer(){
 }
 $('#btnSaveServer').onclick = saveServer;
 
+function syncOptControls(){
+  const opt = $('#chkOptMode') && $('#chkOptMode').checked;
+  if ($('#selSceneScale')) $('#selSceneScale').disabled = opt;
+  if ($('#selGraphics')) $('#selGraphics').disabled = opt;
+  if ($('#chkShowFps')) $('#chkShowFps').disabled = opt;
+}
+
 function updateGraphicsSummary(){
+  const opt = $('#chkOptMode') && $('#chkOptMode').checked;
   const scale = $('#selSceneScale') ? $('#selSceneScale').value : '1.0';
   const quality = $('#selGraphics') ? $('#selGraphics').value : 'high';
   const fps = $('#chkShowFps') ? $('#chkShowFps').checked : true;
   const scaleNames = {'1.0':'100%', '0.75':'75%', '0.5':'50%'};
   const qualNames = {high:'Alta', medium:'Media', low:'Baja'};
   const pill = $('#graphicsCurrentPill');
-  if (pill) pill.textContent = (scaleNames[scale] || scale) + ' · ' + (qualNames[quality] || quality) + (fps ? ' · FPS' : ' · sin FPS');
+  if (pill) pill.textContent = opt ? 'Optimización · 50% · Baja · sin FPS' : ((scaleNames[scale] || scale) + ' · ' + (qualNames[quality] || quality) + (fps ? ' · FPS' : ' · sin FPS'));
   const hint = $('#graphicsHint');
-  if (hint) hint.textContent = scale === '1.0'
-    ? '100% mantiene la resolución original del render 3D (1280x768). La interfaz sigue nítida.'
-    : (scale === '0.75'
-      ? '75% reduce la resolución interna del render 3D al 75% (como el modo equilibrado de Android). La interfaz sigue nítida.'
-      : '50% reduce la resolución interna del render 3D a la mitad (como el modo rendimiento de Android). La interfaz sigue nítida.');
+  if (hint) hint.textContent = opt
+    ? 'Modo de optimización: activa NX_OPTIMIZED=1 (render 3D al 50 %, LOD bajo, sin bloom/sombras, frame skip automático y sin overlay de FPS). Desactívalo para ajustar los NX_* individualmente.'
+    : (scale === '1.0'
+      ? '100% mantiene la resolución original del render 3D (1280x768). La interfaz sigue nítida.'
+      : (scale === '0.75'
+        ? '75% reduce la resolución interna del render 3D al 75% (como el modo equilibrado de Android). La interfaz sigue nítida.'
+        : '50% reduce la resolución interna del render 3D a la mitad (como el modo rendimiento de Android). La interfaz sigue nítida.'));
 }
 
 async function saveGraphics(reset){
   if (reset) {
+    $('#chkOptMode').checked = false;
     $('#selSceneScale').value = '1.0';
     $('#selGraphics').value = 'high';
     $('#chkShowFps').checked = true;
     $('#chkFullscreen').checked = false;
   }
+  const opt = $('#chkOptMode').checked;
+  if (opt) {
+    $('#selSceneScale').value = '0.5';
+    $('#selGraphics').value = 'low';
+    $('#chkShowFps').checked = false;
+  }
+  syncOptControls();
   graphicsDirty = true;
   updateGraphicsSummary();
   const payload = {
+    opt_mode: opt,
     scene_scale: $('#selSceneScale').value,
     graphics: $('#selGraphics').value,
     show_fps: $('#chkShowFps').checked,
@@ -597,15 +632,18 @@ async function saveGraphics(reset){
 
 function applyGraphicsPreset(name){
   const presets = {
-    quality: {scene:'1.0', quality:'high', fps:true},
-    balanced: {scene:'0.75', quality:'medium', fps:true},
-    performance: {scene:'0.5', quality:'high', fps:false},
+    quality: {scene:'1.0', quality:'high', fps:true, opt:false},
+    balanced: {scene:'0.75', quality:'medium', fps:true, opt:false},
+    performance: {scene:'0.5', quality:'high', fps:false, opt:false},
+    optimization: {scene:'0.5', quality:'low', fps:false, opt:true},
   };
   const p = presets[name];
   if (!p) return;
+  $('#chkOptMode').checked = !!p.opt;
   $('#selSceneScale').value = p.scene;
   $('#selGraphics').value = p.quality;
   $('#chkShowFps').checked = p.fps;
+  syncOptControls();
   graphicsDirty = true;
   updateGraphicsSummary();
   return saveGraphics(false);
@@ -613,11 +651,31 @@ function applyGraphicsPreset(name){
 
 $('#selSceneScale').onchange = () => { graphicsDirty = true; updateGraphicsSummary(); };
 $('#selGraphics').onchange = () => { graphicsDirty = true; updateGraphicsSummary(); };
+$('#chkOptMode').onchange = () => {
+  if ($('#chkOptMode').checked) {
+    $('#selSceneScale').value = '0.5';
+    $('#selGraphics').value = 'low';
+    $('#chkShowFps').checked = false;
+  }
+  syncOptControls();
+  graphicsDirty = true;
+  updateGraphicsSummary();
+};
 $('#chkShowFps').onchange = () => { graphicsDirty = true; updateGraphicsSummary(); };
 $('#chkFullscreen').onchange = () => { graphicsDirty = true; };
 $('#btnSaveGraphics').onclick = () => saveGraphics(false);
 $('#btnResetGraphics').onclick = () => saveGraphics(true);
 $$('[data-graphics-preset]').forEach(b => b.onclick = () => applyGraphicsPreset(b.dataset.graphicsPreset));
+$('#chkOstEnabled').onchange = async (e) => {
+  const r = await api('/api/config', {method:'POST', body:JSON.stringify({ost_enabled: e.target.checked})});
+  if (r.ok) { render(r); toast(e.target.checked ? 'OST personalizado activado' : 'OST personalizado desactivado', 'good'); }
+  else { e.target.checked = !e.target.checked; toast(r.error || 'No se pudo guardar la opción OST', 'bad'); }
+};
+$('#btnOpenOst').onclick = async () => {
+  const r = await api('/api/open_ost', {method:'POST', body:'{}'});
+  if (r.ok) toast('Carpeta OST: ' + (r.folder || ''), 'good');
+  else toast(r.error || 'No se pudo abrir la carpeta OST', 'bad');
+};
 
 async function selectUser(index){
   const r = await api('/api/user', {method:'POST', body:JSON.stringify({index:index})});

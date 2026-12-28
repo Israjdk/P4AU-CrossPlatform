@@ -99,6 +99,7 @@ bool astc_decoded(uint32_t f) {
     if (g_astc_listed) return std::find(g_astc_list, g_astc_list + g_astc_listed, f) != g_astc_list + g_astc_listed;
     return g_astc_decode >> (f >= 0x87 ? 1 : 0) & 1;
 }
+VkFormat astc_decoded_format(uint32_t f) { return f >= 0x87 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM; }
 
 bool native_r11g11b10();  // nvn_caps.cpp
 bool native_d24s8();      // nvn_caps.cpp

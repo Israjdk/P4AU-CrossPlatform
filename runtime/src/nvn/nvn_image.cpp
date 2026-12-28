@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <set>
 #include <tuple>
 
 #include "nvn_vk.h"
@@ -144,9 +145,41 @@ GpuImage* image_of(uint64_t guest) {
             }
     if ((t->image = reuse_image(*t))) return t->image.get();
     auto img = std::make_shared<GpuImage>();
-    img->format = bc_host_decode(t->format) ? bc_decoded_format(t->format) : vk_format(t->format);  // nvn_bc.cpp
     img->nvn_format = t->format;
     img->uw = t->uw;
+    bool compressed = false;
+    {
+        uint32_t bw = 1, bh = 1, bytes = 4;
+        format_block(t->format, bw, bh, bytes);
+        compressed = bw > 1 || bh > 1;
+    }
+    const bool is3d = t->target == 2;
+    const bool bc_host = bc_host_decode(t->format);
+    const bool astc_host = astc_decoded(t->format);
+    img->format = bc_host ? bc_decoded_format(t->format)  // nvn_bc.cpp
+                 : astc_host ? astc_decoded_format(t->format)
+                             : vk_format(t->format);
+    // Compressed 3D images are not supported by every Vulkan device/driver (Intel UHD 620 rejects ASTC 3D):
+    // decode this texture on the CPU into an uncompressed 3D image of the same shape.
+    if (is3d && compressed && !bc_host && !astc_host && (is_astc(t->format) || bc_decodable(t->format))) {
+        bool native3d = false;
+        VkImageFormatProperties fp{};
+        static const bool force = std::getenv("NX_FORCE_3D_DECODE") != nullptr;  // testing the CPU fallback
+        if (!force && img->format != VK_FORMAT_UNDEFINED)
+            native3d = p_vkGetPhysicalDeviceImageFormatProperties(
+                           vk_physical(), img->format, VK_IMAGE_TYPE_3D, VK_IMAGE_TILING_OPTIMAL,
+                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                           VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, &fp) ==
+                       VK_SUCCESS;
+        if (!native3d) {
+            img->decode_compressed = true;
+            img->format = is_astc(t->format) ? astc_decoded_format(t->format) : bc_decoded_format(t->format);
+            static std::set<uint32_t> logged;
+            if (logged.insert(t->format).second)
+                log("nvn/vk: 3D format %#x is not supported compressed on this GPU: decoding it to Vulkan %d on the CPU",
+                    t->format, int(img->format));
+        }
+    }
     if (t->format == 0x1 && t->pool_swizzle == 0x02010101u) {
         img->format = VK_FORMAT_R8G8B8A8_UNORM;
         img->alpha_from_r = true;
@@ -164,7 +197,7 @@ GpuImage* image_of(uint64_t guest) {
                       : std::max(1u, uint32_t(float(t->height) * rscale + 0.5f));
     img->levels = std::max(1u, t->levels);
     uint32_t depth = std::max(1u, t->target == 3 && !one_d && t->depth <= 1 ? t->height : t->depth);  // GL-style layers
-    bool is3d = t->target == 2, cube = t->target == 8 || t->target == 9;
+    bool cube = t->target == 8 || t->target == 9;
     bool array = t->target == 3 || t->target == 4 || t->target == 6 || t->target == 9;
     img->layers = is3d ? 1 : (array || cube) ? depth : 1;
     img->depth = is3d ? depth : 1;
@@ -184,12 +217,6 @@ GpuImage* image_of(uint64_t guest) {
         img->format = VK_FORMAT_R8G8B8A8_UNORM;
         img->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
         aspect = 0;
-    }
-    bool compressed = false;
-    {
-        uint32_t bw = 1, bh = 1, bytes = 4;
-        format_block(t->format, bw, bh, bytes);
-        compressed = bw > 1 || bh > 1;
     }
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     // 3D textures are rendered one slice at a time (a colour-grading LUT): 2D views of a slice need this flag

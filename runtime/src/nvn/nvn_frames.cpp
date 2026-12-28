@@ -688,14 +688,19 @@ void free_retired_images(uint64_t completed) {
         g_staging.erase(done, g_staging.end());
     }
     for (auto& [b, m] : staging) p_vkDestroyBuffer(vk_device(), b, nullptr), p_vkFreeMemory(vk_device(), m, nullptr);
+    auto destroy = [](GpuImage& img) {
+        if (!img.image) return;
+        forget_image_views(img);
+        if (img.view) p_vkDestroyImageView(vk_device(), img.view, nullptr);
+        p_vkDestroyImage(vk_device(), img.image, nullptr);
+        if (img.memory) p_vkFreeMemory(vk_device(), img.memory, nullptr);
+        img.image = VK_NULL_HANDLE, img.memory = VK_NULL_HANDLE, img.view = VK_NULL_HANDLE;
+    };
     for (auto& img : dead) {
         if (!img || !img->image) continue;
         if (img.use_count() > 1) continue;  // another live texture shares it (image_of): freed with the last one
-        forget_image_views(*img);
-        if (img->view) p_vkDestroyImageView(vk_device(), img->view, nullptr);
-        p_vkDestroyImage(vk_device(), img->image, nullptr);
-        if (img->memory) p_vkFreeMemory(vk_device(), img->memory, nullptr);
-        img->image = VK_NULL_HANDLE, img->memory = VK_NULL_HANDLE, img->view = VK_NULL_HANDLE;
+        destroy(*img);
+        if (img->alias3d) destroy(*img->alias3d);
     }
 }
 

@@ -26,16 +26,24 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.1.apk` |
 
-Todos los paquetes están en **[Releases v1.2](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2)**:
+Todos los paquetes están en **[Releases v1.2.1](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.1)**:
 APK para Android y zips para Linux y Windows. Los zips incluyen launcher, código fuente, scripts y dependencias
 privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
 claves, firmware ni datos del juego.** Los tres launchers detectan automáticamente nuevas releases en GitHub y
 ofrecen descargar e instalar la actualización desde la propia aplicación.
 
-## Novedades de v1.2
+## Novedades de v1.2.1
 
+- **Música personalizada (OST):** añade tus propios `.mp3`, `.wav` o `.hca` en `private/p4au/custom_ost` (o desde el
+  launcher Android) y actívalos como pistas seleccionables en **Opciones → Sonido e idioma → Música del menú
+  principal** y en el selector de música de combate, sin modificar los BGM originales. Los `.hca` (incluidos los de
+  Persona 3 Reload) se decodifican con `clHCA` conservando su loop interno; en online la pista se comparte con el
+  rival por P2P y se cachea localmente. Hasta 9 pistas, con volumen y orden configurables.
+- **Corrección de la APK Android (1.2.1):** compilación limpia sin `android:debuggable` ni helpers de prueba; la
+  actividad del juego deja de estar exportada y la app abre siempre en el **Launcher** (el juego solo se inicia al
+  pulsar **Jugar**). Sustituye a la APK 1.2.
 - **HUD adaptativo al mando:** los iconos y prompts del juego siguen automáticamente al mando conectado en Windows,
   Linux y Android: Xbox, PlayStation, Nintendo Switch y teclado (en PC). Si no hay mando conectado se muestra el HUD
   de Nintendo Switch por defecto. Al cambiar de mando en caliente se actualiza el atlas de iconos sin reiniciar.
@@ -44,8 +52,15 @@ ofrecen descargar e instalar la actualización desde la propia aplicación.
   la cruceta dentro de su caja, barra de opacidad global y joystick fijo con dash por doble toque en los lados.
 - **Nuevo apartado Gráficos en los launchers de PC (Windows y Linux):** escala de render 3D 100/75/50 %, calidad de
   texturas alta/media/baja (LOD), contador de FPS, pantalla completa y perfiles rápidos (Calidad original,
-  Equilibrado y Rendimiento). Los valores por defecto mantienen la calidad original; se pueden bajar si el equipo
-  necesita más rendimiento.
+  Equilibrado, Rendimiento y **Optimización**). Los valores por defecto mantienen la calidad original; se pueden bajar
+  si el equipo necesita más rendimiento.
+- **Modo de optimización (`NX_OPTIMIZED=1`):** perfil para PCs lentos o con GPU integrada que activa 50 % de escala
+  3D, LOD bajo, sin bloom ni sombras, frame skip automático (`NX_FRAMESKIP=1`) y sin overlay de FPS. Se puede activar
+  desde la pestaña **Gráficos** de los launchers o añadiendo `NX_OPTIMIZED=1` a `private/p4au/config.txt` (para
+  personalizar los ajustes individualmente, desactívalo y usa las variables `NX_*`).
+- **Correcciones gráficas para GPUs integradas:** las texturas comprimidas 3D (ASTC/BC) que el driver no soporta
+  (p. ej. Intel UHD 620) se decodifican en la CPU a RGBA8 en vez de quedar en blanco, y las texturas 2D que un shader
+  muestrea como 3D se copian a una imagen 3D de profundidad 1 en lugar de usar un dummy negro.
 - **Vídeos:** reproducción de las películas corregida y estabilizada en Android y PC (decodificación asíncrona,
   conversión YUV420P→NV12 directa, control de backlog, sincronización con la pantalla y arranque sin bloqueos del
   códec).
@@ -102,7 +117,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.2.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.2.1.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
@@ -234,6 +249,19 @@ Al pulsar **Jugar**, el launcher exporta `NX_DATA_ROOT`, `NX_USER`, `NX_MEM_LIMI
 `NX_FPS_CAP=60`, `NX_SHOW_FPS=1`, `NX_HANDHELD=1`, `NX_LOG`, `NX_NET_DNS`, `NX_GAME_NSP`, `NX_UPDATE_NSP`, `NX_KEYS`
 y siempre `NX_NEX_PID`; si hay sesión de cuenta añade `NX_NEX_TOKEN`. Después sustituye su proceso por el del juego
 (`execv`). El runtime aplica el ExeFS y el RomFS BKTR de la actualización 1.0.2 sobre la ROM base sin extraerlos.
+
+#### OST personalizado (opcional)
+
+Los launchers incluyen un apartado **Música personalizada (OST)**. Coloca tus archivos `.mp3`, `.wav` o `.hca` en
+`private/p4au/custom_ost` (en Android, «Añadir pista…») y activa la opción: el runtime los muestra como pistas
+seleccionables («Don't», etc.) en **Opciones → Sonido e idioma → Música del menú principal** y en el selector de
+música de combate, reasignando mientras está activo hasta 9 huecos de BGM del selector (al desactivarlo vuelven
+todos los títulos y temas originales; los archivos del juego no se tocan). Los `.hca` (CRI, p. ej. los de Persona 3
+Reload) se decodifican directamente con
+`clHCA` conservando su chunk de loop; la clave de P3R va incluida y se puede sobrescribir con `NX_OST_HCA_KEY` o
+`custom_ost/hca_key.txt`. En online la pista se anuncia al rival y, si no la tiene, se descarga por el socket UDP
+P2P del juego y se guarda en `custom_ost/cache`; `NX_OST_VOLUME` (0–100) ajusta el volumen y `NX_OST_LOG=1` activa
+el registro de depuración.
 
 #### Launcher nativo de Windows
 
