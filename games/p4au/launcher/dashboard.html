@@ -155,7 +155,7 @@ button{cursor:pointer}
       <div class="mini">
         <div class="dotline"><span class="dot" id="sideDot"></span><span id="sideStatus">Comprobando…</span></div>
         <div class="sub" id="sideServer">—</div>
-        <div class="sub" id="sideVersion">Launcher v1.2.1</div>
+        <div class="sub" id="sideVersion">Launcher v1.2</div>
       </div>
       <button class="ghost" id="btnUpdate">Buscar actualización</button>
       <button class="ghost" id="btnQuit">Salir del launcher</button>
@@ -493,7 +493,7 @@ function render(s){
   $('#buildStatus').textContent = s.prepared ? 'Código preparado' : 'Sin preparar';
   $('#buildExe').textContent = s.game_exe || '—';
   $('#logPath').textContent = s.log_path || '';
-  if ($('#sideVersion')) $('#sideVersion').textContent = 'Launcher v' + (s.version || '1.2.1');
+  if ($('#sideVersion')) $('#sideVersion').textContent = 'Launcher v' + (s.version || '1.2');
   const cards = (s.users || []).map((u, i) =>
     '<span class="usercard ' + (i === s.user_index ? 'active' : '') + '">' +
     '<button class="userselect" data-user="' + i + '"><span>' + (i + 1) + '</span> ' + esc(u) + '</button>' +

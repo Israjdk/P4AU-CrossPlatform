@@ -89,7 +89,7 @@ public class Launcher extends Activity {
     static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
     static final String DEFAULT_NEX_SERVER = "189.49.111.202:8080";
     static final String DEFAULT_NEX_NNCS = "189.49.111.202:10025";
-    static final String APP_VERSION = "1.2.1";
+    static final String APP_VERSION = "1.2";
     static final String GITHUB_LATEST_API =
             "https://api.github.com/repos/Israjdk/P4AU-CrossPlatform/releases/latest";
     boolean updateChecked = false, updateDownloading = false;
@@ -1873,6 +1873,7 @@ public class Launcher extends Activity {
         setContentView(root);
     }
 
+    boolean autoplayDone = false;
     boolean cloudGameRunning = false;
 
     @Override
@@ -1895,6 +1896,14 @@ public class Launcher extends Activity {
                 }
             } catch (Exception ignored) {
             }
+        }
+        // Debug/test helper: `am start ... --ez autoplay true` starts the game with the current data/config
+        // (used by adb test runs when the device blocks `input tap` injection).
+        if (!autoplayDone && getIntent() != null && getIntent().getBooleanExtra("autoplay", false)) {
+            autoplayDone = true;
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                if (readyToPlay()) launch();
+            }, 600);
         }
     }
 
