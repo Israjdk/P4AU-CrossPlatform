@@ -33,6 +33,8 @@ uint64_t now_ns() {
 }
 
 constexpr uint8_t kMagic[8] = {'P', '4', 'O', 'S', 'T', '1', 0, 0};
+constexpr uint8_t kProtoVersion = 2;  // 2 adds the BGM slot byte to ANNOUNCE (1 is still parsed)
+constexpr int kProtocolSlots = 9;     // nx::ost::kSlots count
 constexpr size_t kHeader = 24;
 constexpr uint16_t kChunk = 1000;  // 1024-byte UDP packets stay below a 1500-byte Ethernet MTU
 constexpr uint32_t kMaxTrack = 32u * 1024u * 1024u;
@@ -65,7 +67,7 @@ std::vector<uint8_t> make_packet(uint8_t type, const uint8_t* xfer_src, uint32_t
     std::vector<uint8_t> p(kHeader + plen);
     std::memcpy(p.data(), kMagic, 8);
     p[8] = type;
-    p[9] = 1;
+    p[9] = kProtoVersion;
     wr16(p.data() + 10, uint16_t(plen));
     uint32_t xfer = xfer_src ? rd32(xfer_src) : 0;
     wr32(p.data() + 12, xfer);
@@ -75,10 +77,11 @@ std::vector<uint8_t> make_packet(uint8_t type, const uint8_t* xfer_src, uint32_t
     return p;
 }
 
-bool parse_packet(const uint8_t* d, size_t n, uint8_t& type, uint32_t& xfer, uint32_t& seq, const uint8_t*& payload,
-                  size_t& plen) {
-    if (n < kHeader || std::memcmp(d, kMagic, 8) != 0 || d[9] != 1) return false;
+bool parse_packet(const uint8_t* d, size_t n, uint8_t& type, uint8_t& ver, uint32_t& xfer, uint32_t& seq,
+                  const uint8_t*& payload, size_t& plen) {
+    if (n < kHeader || std::memcmp(d, kMagic, 8) != 0 || (d[9] != 1 && d[9] != 2)) return false;
     type = d[8];
+    ver = d[9];
     const size_t len = rd16(d + 10);
     if (len > n - kHeader) return false;
     xfer = rd32(d + 12);
@@ -129,7 +132,7 @@ bool accept_peer() {
 uint32_t send_rate() {
     static const uint32_t r = [] {
         const char* e = std::getenv("NX_OST_NET_RATE");
-        return uint32_t(std::clamp(e && *e ? std::atoi(e) : 400, 50, 1200));
+        return uint32_t(std::clamp(e && *e ? std::atoi(e) : 800, 50, 1200));
     }();
     return r;
 }
@@ -165,7 +168,11 @@ struct Peer {
     uint32_t peer_size = 0;
     uint16_t peer_chunk = kChunk;
     std::string peer_name;
+    int peer_slot = -1;
     uint64_t peer_announce_ns = 0;
+    bool meta_sent = false;
+    uint8_t meta_sha[32]{};
+    int meta_slot = -2;
 
     // Serving our track to this peer.
     bool sending = false;
@@ -182,6 +189,7 @@ struct Peer {
     bool downloading = false;
     uint8_t dl_sha[32]{};
     std::string dl_name;
+    int dl_slot = -1;
     uint32_t dl_size = 0;
     uint16_t dl_chunk = kChunk;
     size_t dl_total = 0, dl_got_count = 0, dl_base = 0;
@@ -198,6 +206,7 @@ struct FetchCheck {
     std::string name;
     uint32_t size = 0;
     uint16_t chunk = kChunk;
+    int slot = -1;
 };
 
 struct DoneDownload {
@@ -206,6 +215,12 @@ struct DoneDownload {
     std::string name;
     uint8_t sha[32]{};
     std::vector<uint8_t> bytes;
+    int slot = -1;
+};
+
+struct PeerMeta {
+    std::string name;
+    int slot = -1;
 };
 
 struct NetState {
@@ -220,6 +235,7 @@ struct NetState {
     uint8_t local_sha[32]{};
     uint64_t local_poll_ns = 0;
     bool local_valid = false;
+    int local_slot = -1;
 };
 
 NetState& state() {
@@ -249,13 +265,18 @@ void queue_packet(std::vector<OutPacket>& out, const Peer& p, std::vector<uint8_
 
 std::vector<uint8_t> make_announce(const TrackInfo& t) {
     std::string name = t.name;
-    if (name.size() > 120) name.resize(120);
-    std::vector<uint8_t> pl(40 + name.size(), 0);
+    if (name.size() > 120) {
+        size_t n = 120;
+        while (n > 0 && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80) n--;  // don't cut a UTF-8 sequence
+        name.resize(n);
+    }
+    std::vector<uint8_t> pl(41 + name.size(), 0);
     wr32(pl.data() + 0, t.size);
     wr16(pl.data() + 4, kChunk);
     wr16(pl.data() + 6, uint16_t(name.size()));
     std::memcpy(pl.data() + 8, t.sha256, 32);
     std::memcpy(pl.data() + 40, name.data(), name.size());
+    pl[40 + name.size()] = t.slot >= 0 && t.slot < kProtocolSlots ? uint8_t(t.slot) : uint8_t(0xFF);
     return make_packet(kAnnounce, t.sha256, 0, pl.data(), pl.size());
 }
 
@@ -271,6 +292,7 @@ void start_download_locked(Peer& peer, const FetchCheck& f) {
     peer.downloading = true;
     std::memcpy(peer.dl_sha, f.sha, 32);
     peer.dl_name = f.name.empty() ? "peer-track" : f.name;
+    peer.dl_slot = f.slot;
     peer.dl_size = f.size;
     peer.dl_chunk = f.chunk;
     peer.dl_total = (size_t(f.size) + f.chunk - 1) / f.chunk;
@@ -297,31 +319,38 @@ void worker_loop() {
         }
         const uint64_t now = now_ns();
         // Refresh the local track outside the network lock (it takes the OST player's lock).
-        if (now - st.local_poll_ns > 250'000'000ull) {
+        if (now - st.local_poll_ns > 10'000'000ull) {
             st.local_poll_ns = now;
             TrackInfo lt = nx::ost::current_track();
             std::lock_guard lk(st.m);
             bool changed = (lt.valid != st.local_valid);
             if (lt.valid && st.local_valid && std::memcmp(lt.sha256, st.local_sha, 32) != 0) changed = true;
             if (lt.valid && st.local_valid && lt.bytes != st.local.bytes) changed = true;
+            if (lt.valid && st.local_valid && lt.slot != st.local_slot) changed = true;
             st.local = lt;
             st.local_valid = lt.valid;
+            st.local_slot = lt.valid ? lt.slot : -1;
             if (lt.valid) {
                 std::memcpy(st.local_sha, lt.sha256, 32);
                 if (changed && lt.size) {
                     char hex[65];
                     sha256_hex(lt.sha256, hex);
-                    ::nx::log("ost-net: local track now '%s' (%u bytes, sha=%s...)", lt.name.c_str(), lt.size, hex);
+                    ::nx::log("ost-net: local track now '%s' (slot %d, %u bytes, sha=%s...)", lt.name.c_str(),
+                              lt.slot, lt.size, hex);
                 }
             }
             if (changed) {
-                for (auto& [k, p] : st.peers) p.sending = false;  // renegotiate/retransfer on the new sha
+                for (auto& [k, p] : st.peers) {
+                    p.sending = false;          // renegotiate/retransfer on the new sha
+                    p.last_announce_ns = 0;     // announce the new track right away
+                }
             }
         }
 
         std::vector<OutPacket> out;
         std::vector<FetchCheck> fetches;
         std::vector<DoneDownload> dones;
+        std::vector<PeerMeta> metas;
 
         {
             std::lock_guard lk(st.m);
@@ -333,11 +362,11 @@ void worker_loop() {
                 if (it == st.peers.end()) continue;
                 Peer& peer = it->second;
                 peer.last_seen_ns = now;
-                uint8_t type = 0;
+                uint8_t type = 0, ver = 0;
                 uint32_t xfer = 0, seq = 0;
                 const uint8_t* pl = nullptr;
                 size_t plen = 0;
-                if (!parse_packet(rp.data.data(), rp.data.size(), type, xfer, seq, pl, plen)) continue;
+                if (!parse_packet(rp.data.data(), rp.data.size(), type, ver, xfer, seq, pl, plen)) continue;
                 if (type == kAnnounce) {
                     if (plen < 40) continue;
                     const uint32_t size = rd32(pl);
@@ -345,20 +374,27 @@ void worker_loop() {
                     const uint16_t name_len = rd16(pl + 6);
                     const uint8_t* sha = pl + 8;
                     if (size == 0 || size > kMaxTrack || chunk < 256 || chunk > kChunk || name_len > 120 ||
-                        plen < 40 + name_len)
+                        plen < 40 + name_len + (ver >= 2 ? 1 : 0))
                         continue;
+                    int slot = -1;
+                    if (ver >= 2) {
+                        const uint8_t sb = pl[40 + name_len];
+                        slot = sb < kProtocolSlots ? int(sb) : -1;
+                    }
                     const bool new_track = !peer.has_peer_track || std::memcmp(peer.peer_sha, sha, 32) != 0;
+                    const bool slot_changed = peer.peer_slot != slot;
                     peer.has_peer_track = true;
                     std::memcpy(peer.peer_sha, sha, 32);
                     peer.peer_size = size;
                     peer.peer_chunk = chunk;
                     peer.peer_name.assign(reinterpret_cast<const char*>(pl + 40), name_len);
+                    peer.peer_slot = slot;
                     peer.peer_announce_ns = now;
-                    if (new_track) {
+                    if (new_track || slot_changed) {
                         char hex[65];
                         sha256_hex(sha, hex);
-                        ::nx::log("ost-net: peer offers '%s' (%u bytes, sha=%s...)", peer.peer_name.c_str(), size,
-                                  hex);
+                        ::nx::log("ost-net: peer offers '%s' (slot %d, %u bytes, sha=%s...)", peer.peer_name.c_str(),
+                                  slot, size, hex);
                     }
                     // Negotiation: same track -> nothing; different tracks -> smaller SHA-256 wins.
                     bool peer_wins = false;
@@ -368,6 +404,13 @@ void worker_loop() {
                         if (!accept_peer() && !st.local_valid) peer_wins = false;
                     }
                     if (peer_wins) {
+                        // Show the peer's title in the UI as soon as the metadata arrives, before the transfer.
+                        if (!peer.meta_sent || peer.meta_slot != slot || std::memcmp(peer.meta_sha, sha, 32) != 0) {
+                            peer.meta_sent = true;
+                            peer.meta_slot = slot;
+                            std::memcpy(peer.meta_sha, sha, 32);
+                            metas.push_back(PeerMeta{peer.peer_name, slot});
+                        }
                         if (size != 0 && chunk >= 256 && chunk <= kChunk) {
                             FetchCheck f;
                             f.key = peer.key;
@@ -375,6 +418,7 @@ void worker_loop() {
                             f.name = peer.peer_name;
                             f.size = size;
                             f.chunk = chunk;
+                            f.slot = slot;
                             fetches.push_back(f);
                         }
                     }
@@ -419,6 +463,7 @@ void worker_loop() {
                         d.key = peer.key;
                         d.connected = peer.connected;
                         d.name = peer.dl_name;
+                        d.slot = peer.dl_slot;
                         std::memcpy(d.sha, peer.dl_sha, 32);
                         d.bytes = std::move(peer.dl_buf);
                         dones.push_back(std::move(d));
@@ -541,14 +586,19 @@ void worker_loop() {
 
         // Send what the tick produced.
         for (const OutPacket& p : out) send_now(p.key, p.connected, p.data);
+        for (const PeerMeta& m : metas) nx::ost::note_peer_meta(m.name, m.slot);
 
         // Cache-hit adoption or starting a download (file I/O + player lock outside the network lock).
         for (const FetchCheck& f : fetches) {
+            {
+                std::lock_guard lk(st.m);
+                if (st.local_valid && std::memcmp(st.local_sha, f.sha, 32) == 0) continue;  // already have it
+            }
             std::vector<uint8_t> cached;
             if (load_cached_track(f.sha, cached)) {
                 auto sp = std::make_shared<std::vector<uint8_t>>(std::move(cached));
-                use_peer_track(f.name, sp);
-                ::nx::log("ost-net: using cached peer track '%s'", f.name.c_str());
+                use_peer_track(f.name, sp, f.slot);
+                ::nx::log("ost-net: using cached peer track '%s' (slot %d)", f.name.c_str(), f.slot);
                 continue;
             }
             OutPacket want_pkt;
@@ -585,10 +635,11 @@ void worker_loop() {
             }
             auto sp = std::make_shared<std::vector<uint8_t>>(std::move(d.bytes));
             cache_peer_track(d.sha, *sp);
-            use_peer_track(d.name, sp);
+            use_peer_track(d.name, sp, d.slot);
             char hex[65];
             sha256_hex(d.sha, hex);
-            ::nx::log("ost-net: peer track '%s' downloaded, verified and cached (sha=%s)", d.name.c_str(), hex);
+            ::nx::log("ost-net: peer track '%s' downloaded, verified and cached (slot %d, sha=%s)", d.name.c_str(),
+                      d.slot, hex);
             send_now(d.key, d.connected, make_done(d.sha));
         }
     }
@@ -602,11 +653,11 @@ bool net_rx_datagram(int gfd, uint32_t ip_be, uint16_t port_be, bool connected, 
         // Always swallow magic-looking packets, even malformed ones, so the game never sees them.
         ensure_thread();
         NetState& st = state();
-        uint8_t type = 0;
+        uint8_t type = 0, ver = 0;
         uint32_t xfer = 0, seq = 0;
         const uint8_t* pl = nullptr;
         size_t plen = 0;
-        if (!parse_packet(data, len, type, xfer, seq, pl, plen)) return true;
+        if (!parse_packet(data, len, type, ver, xfer, seq, pl, plen)) return true;
         const PeerKey key{gfd, ip_be, port_be};
         std::lock_guard lk(st.m);
         auto it = st.peers.find(key);

@@ -30,7 +30,10 @@ bool mix_into(int32_t* stereo, int frames);
 void on_opus_decoder_open(uint64_t id);
 void on_opus_decoder_closed(uint64_t id);
 bool on_opus_decoded(uint64_t id, int channels, int samples);
-// Called when the game opens a data/sound/bgm/*.pac file (lets the classifier react immediately to a new BGM).
+// First Opus packet of a decoder (and after a reset): matched against the BGM .pac signatures opened by the game.
+void note_opus_packet(uint64_t id, const uint8_t* data, size_t size);
+// Called when the game opens a data/sound/bgm/*.pac file (records its signature and, for a mapped slot, the track
+// selected to share with the peer).
 void note_bgm_file(const char* path);
 
 // Current track info for the P2P side, and a peer-provided track (already verified original MP3 bytes).
@@ -40,9 +43,12 @@ struct TrackInfo {
     uint8_t sha256[32] = {};
     uint32_t size = 0;
     std::shared_ptr<const std::vector<uint8_t>> bytes;
+    int slot = -1;  // BGM slot index (kSlots)
 };
 TrackInfo current_track();
-void use_peer_track(const std::string& name, std::shared_ptr<const std::vector<uint8_t>> bytes);
+// Shows the peer's title in the game's localized BGM selectors right away (before the download finishes).
+void note_peer_meta(const std::string& name, int slot);
+void use_peer_track(const std::string& name, std::shared_ptr<const std::vector<uint8_t>> bytes, int slot);
 // True when the peer track differs from the local default playlist (it stays for the session and is cached on disk).
 bool using_peer_track();
 // Persist a downloaded peer track under custom_ost/cache/<sha>.{mp3,wav,hca} (cached path or empty on failure).

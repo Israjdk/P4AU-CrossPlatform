@@ -131,6 +131,8 @@ uint64_t system_tick();
 void add_virtual_file(const std::string& path, std::string data);
 // The contents of a real game file under the data folder ("" if missing).
 std::string read_game_file(const std::string& relative_to_romfs);
+// A byte range of a game file (shorter than `size` if the file ends first; empty if missing).
+std::string read_game_file_range(const std::string& relative_to_romfs, uint64_t offset, uint64_t size);
 std::string guest_to_host_path(const std::string& guest);  // "rom:/a/b" -> host path (hle_fs.cpp), empty if unmounted
 // The last file and directory opens of every thread (a small ring, always on), logged by the crash handlers: what
 // the game was loading when it crashed (hle_fs.cpp).

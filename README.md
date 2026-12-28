@@ -26,13 +26,29 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.1.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.2.apk` |
 
-Todos los paquetes están en **[Releases v1.2.1](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.1)**:
+Todos los paquetes están en **[Releases v1.2.2](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.2)**:
 APK para Android y zips para Linux y Windows. Los zips incluyen launcher, código fuente, scripts y dependencias
 privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
 claves, firmware ni datos del juego.** Los tres launchers detectan automáticamente nuevas releases en GitHub y
 ofrecen descargar e instalar la actualización desde la propia aplicación.
+
+## Novedades de v1.2.2
+
+- **OST personalizado en online (P2P) corregido:** la pista que suena en combate se decide por el BGM que el juego
+  decodifica realmente en `hwopus` (coincidencia del primer paquete Opus con el `.pac` abierto), no por el último
+  archivo abierto. Las precargas, el tema VS, las variantes Knockout y los menús ya no activan ni cancelan la pista
+  personalizada; si no hay pista personalizada para ese BGM suena el original.
+- **P1 comparte su pista y P2 la escucha igual:** al abrir el juego el BGM elegido para el combate, P1 anuncia la
+  pista (protocolo P2P v2 con el hueco BGM) y P2 la descarga y la reproduce en ese mismo hueco, sin pisar menús ni el
+  tema VS y sin mezclar pistas distintas. La descarga es más rápida (anuncio inmediato, pista preleída/hasheada en
+  segundo plano y ritmo por defecto de 800 chunks/s).
+- **Nombre visible en P2 al instante:** al recibir el anuncio (aunque la descarga siga en curso), P2 actualiza en
+  caliente la tabla de localización del juego con el título de la pista de P1, que aparece en la selección de
+  personaje/sincronización y en los selectores de música. Ambos jugadores deben usar v1.2.2 para compartir por P2P v2.
+- Se mantiene todo lo de v1.2.1 (OST local, modo de optimización, correcciones gráficas y APK limpia). Las pistas
+  locales de `private/p4au/custom_ost` no se borran al actualizar.
 
 ## Novedades de v1.2.1
 
@@ -117,7 +133,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.2.1.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.2.2.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan

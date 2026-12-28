@@ -31,6 +31,7 @@ struct OpusState {
     int rate = 48000, channels = 2;
     bool multistream = false;
     uint64_t id = 0;
+    bool packet_seen = false;
     std::mutex lock;
 #if defined(NX_HAVE_OPUS)
     OpusDecoder* dec = nullptr;
@@ -58,6 +59,10 @@ bool decode(OpusState& s, IpcCtx& c, bool reset, bool perf) {
     const int max_samples = out.addr ? int(out.size / (2 * uint64_t(s.channels))) : 0;
     int samples = 0;
     std::lock_guard lk(s.lock);
+    if (!s.packet_seen || reset) {
+        s.packet_seen = true;
+        nx::ost::note_opus_packet(s.id, src + 8, size);
+    }
 #if defined(NX_HAVE_OPUS)
     if (reset) {
         if (s.dec) opus_decoder_ctl(s.dec, OPUS_RESET_STATE);

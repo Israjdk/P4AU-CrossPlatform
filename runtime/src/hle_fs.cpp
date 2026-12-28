@@ -850,4 +850,39 @@ std::string read_game_file(const std::string& relative_to_romfs) {
     return s;
 }
 
+std::string read_game_file_range(const std::string& relative_to_romfs, uint64_t offset, uint64_t size) {
+    if (size == 0 || size > 64 * 1024 * 1024) return {};
+    {
+        std::lock_guard lk(g_fs);
+        if (fs::path mp = mod_file(game_image_path(relative_to_romfs)); !mp.empty()) {
+            if (FILE* f = plat::fopen_utf8(utf8(mp), "rb")) {
+                std::string s;
+                if (plat::fseek64(f, int64_t(offset), SEEK_SET) == 0) {
+                    s.resize(size_t(size));
+                    s.resize(std::fread(s.data(), 1, s.size(), f));
+                }
+                std::fclose(f);
+                return s;
+            }
+        }
+    }
+    if (const nxi::GameImage* img = game_image()) {
+        const nxi::GameImage::Entry* e = img->find(game_image_path(relative_to_romfs));
+        if (!e || e->dir || offset >= e->size) return {};
+        const uint64_t want = std::min<uint64_t>(size, e->size - offset);
+        std::string s(size_t(want), '\0');
+        s.resize(size_t(img->read(*e, offset, s.data(), want)));
+        return s;
+    }
+    FILE* f = plat::fopen_utf8(utf8(data_root() / "extract" / "romfs" / fs::u8path(relative_to_romfs)), "rb");
+    if (!f) return {};
+    std::string s;
+    if (plat::fseek64(f, int64_t(offset), SEEK_SET) == 0) {
+        s.resize(size_t(size));
+        s.resize(std::fread(s.data(), 1, s.size(), f));
+    }
+    std::fclose(f);
+    return s;
+}
+
 }  // namespace nx

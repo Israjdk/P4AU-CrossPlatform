@@ -516,6 +516,7 @@ struct Track {
     std::shared_ptr<const std::vector<uint8_t>> bytes;
     uint8_t sha256[32]{};
     bool peer = false;
+    int slot = -1;
     uint64_t generation = 0;
     size_t loop_start = 0;
     size_t loop_end = 0;  // exclusive end of the looped/playable region (0 = whole track)
@@ -566,6 +567,17 @@ std::shared_ptr<Track> decode_track(const std::string& name, const std::string& 
     return t;
 }
 
+struct ShareInfo {
+    bool valid = false;
+    std::string name;
+    std::string path;
+    std::shared_ptr<const std::vector<uint8_t>> bytes;
+    uint8_t sha256[32]{};
+    uint32_t size = 0;
+    int slot = -1;
+    bool peer = false;
+};
+
 struct Player {
     std::mutex m;
     std::condition_variable cv;
@@ -576,19 +588,29 @@ struct Player {
     std::string folder;
     std::vector<std::string> playlist;
     std::set<std::string> failed;
-    std::shared_ptr<Track> current, next;
-    size_t cur_idx = 0, next_idx = 0;
-    int active_slot = -1;  // placeholder BGM slot selected by the game, -1 = original BGM
+    std::shared_ptr<Track> current;
+    int current_slot = -1;
+    int active_slot = -1;    // mapped BGM slot the music decoder is actually playing (-1 = original BGM)
+    int selected_slot = -1;  // last mapped BGM .pac the game opened (what P1 shares with the peer)
+    int64_t music_decoder = -1;
     size_t pos = 0;  // frames into current
     float fade = 0.0f;  // 0..1 fade-in, avoids a click when original BGM is muted
     bool was_active = false;
 
-    // Peer override: a downloaded track replaces the local playlist for this session.
+    ShareInfo shared[kSlotCount];  // local tracks ready to announce, one per mapped BGM slot
+
+    // Peer override: the other player's track replaces the local playlist for its BGM slot this session.
+    bool peer_present = false;
     std::shared_ptr<const std::vector<uint8_t>> peer_bytes;
+    uint8_t peer_sha[32]{};
+    uint32_t peer_size = 0;
     std::string peer_name;
+    int peer_slot = -1;
     uint64_t peer_gen = 0;
-    bool peer_active = false;
     bool peer_used = false;
+    std::shared_ptr<Track> peer_track;
+    uint64_t peer_track_gen = 0;
+    bool peer_decode_failed = false;
 
     bool ready() const { return current && !current->pcm.empty(); }
 };
@@ -612,18 +634,190 @@ void scan_playlist(Player& p) {
         for (size_t k = 0; k < p.playlist.size() && k < 8; k++)
             ::nx::log("ost:  [%zu] %s -> %s", k + 1, path_utf8(fs::u8path(p.playlist[k]).filename()).c_str(),
                       k < kSlotCount ? kSlots[k].battle_key : "(no slot)");
-    } else {
+    } else if (enabled()) {
         ::nx::log("ost: enabled but no .mp3/.wav/.hca found in %s", p.folder.c_str());
     }
 }
 
+std::string basename_of(const std::string& path) {
+    const size_t s = path.find_last_of("/\\");
+    return s == std::string::npos ? path : path.substr(s + 1);
+}
+
+// ---- localized titles ------------------------------------------------------------------------------------------
+// The game loads the *_idlist.idlist files once at boot into a global table (main.bin .bss at NX_BASE+0x1b5ff40,
+// 20000-entry open-addressing layout): sorted int32 indices at +0x4e210, key pointers at +0x10 + idx*8, value
+// (UTF-16LE) pointers at +0x27110 + idx*8, count at +0x61a90. Patches the titles in place so P2 shows the peer
+// track's name in the character-select/sync screens without waiting for a download or a restart.
+constexpr uint64_t kLocaleTable = NX_BASE + 0x1b5ff40ull;
+constexpr uint32_t kLocaleMax = 20000;
+
+std::mutex g_locale_m;
+std::map<int, std::string> g_locale_pending;
+std::atomic<bool> g_locale_dirty{false};
+
+bool locale_table_ready() {
+    const uint32_t count = nx::ld<uint32_t>(kLocaleTable + 0x61a90);
+    return count >= 1000 && count <= kLocaleMax;
+}
+
+bool valid_guest_ptr(uint64_t p) { return p >= 0x10000ull && p < 0x8000000000ull; }
+
+int locale_find_key(const char* key) {
+    const uint32_t count = nx::ld<uint32_t>(kLocaleTable + 0x61a90);
+    for (uint32_t i = 0; i < count; i++) {
+        const int32_t idx = nx::ld<int32_t>(kLocaleTable + 0x4e210 + uint64_t(i) * 4);
+        if (idx < 0 || uint32_t(idx) >= kLocaleMax) continue;
+        const uint64_t kp = nx::ld<uint64_t>(kLocaleTable + 0x10 + uint64_t(idx) * 8);
+        if (!valid_guest_ptr(kp)) continue;
+        if (std::strcmp(reinterpret_cast<const char*>(kp), key) == 0) return idx;
+    }
+    return -1;
+}
+
+bool patch_locale_keys(const char* const* keys, size_t count, const std::string& label) {
+    if (!locale_table_ready()) return false;
+    std::vector<int> ids;
+    for (size_t i = 0; i < count; i++) {
+        const int id = locale_find_key(keys[i]);
+        if (id >= 0) ids.push_back(id);
+    }
+    if (ids.empty()) return false;
+    std::string text = utf8_to_utf16le(label);
+    // The table stores NUL-terminated UTF-16LE strings (kept alive for the whole process: old pointers may still be
+    // cached by a screen).
+    text.push_back('\0');
+    text.push_back('\0');
+    text.push_back('\0');
+    text.push_back('\0');
+    const uint64_t mem = nx::kernel_alloc(uint64_t(text.size()), 16);
+    std::memcpy(reinterpret_cast<void*>(mem), text.data(), text.size());
+    for (int id : ids) {
+        const uint64_t addr = kLocaleTable + 0x27110 + uint64_t(id) * 8;
+        __atomic_store_n(reinterpret_cast<uint64_t*>(addr), mem, __ATOMIC_RELEASE);
+    }
+    return true;
+}
+
+bool patch_locale_slot(int slot, const std::string& label) {
+    if (slot < 0 || size_t(slot) >= kSlotCount) return false;
+    const char* keys[2] = {kSlots[slot].battle_key, kSlots[slot].menu_key};
+    return patch_locale_keys(keys, 2, label);
+}
+
+void apply_locale_pending() {
+    if (!g_locale_dirty.exchange(false)) return;
+    if (!locale_table_ready()) {
+        g_locale_dirty.store(true);
+        return;
+    }
+    std::map<int, std::string> copy;
+    {
+        std::lock_guard lk(g_locale_m);
+        copy = g_locale_pending;
+    }
+    for (const auto& [slot, label] : copy)
+        if (patch_locale_slot(slot, label)) ::nx::log("ost: UI title for slot %d -> '%s'", slot, label.c_str());
+}
+
+void set_locale_slot(int slot, const std::string& label) {
+    if (slot < 0 || size_t(slot) >= kSlotCount || std::getenv("NX_OST_NO_LOCALE")) return;
+    {
+        std::lock_guard lk(g_locale_m);
+        g_locale_pending[slot] = label;
+    }
+    g_locale_dirty.store(true);
+    apply_locale_pending();
+}
+
+// ---- BGM .pac first-packet signatures ---------------------------------------------------------------------------
+// Each data/sound/bgm/*.pac holds a PSI-wrapped FPAC whose single *.opus stream starts with a 48-byte header and
+// then the same Opus packet stream the game feeds to hwopus. Matching the first packet of each hwopus decoder
+// against these signatures tells which BGM is actually playing (preloads, VS themes and Knockout variants all
+// open files, but only the stream really decoded is the active one).
+struct BgmInfo {
+    bool matched = false;
+    std::string pac;
+    int slot = -1;
+};
+
+struct BgmSigKey {
+    uint32_t size = 0;
+    uint64_t hash = 0;
+    bool operator<(const BgmSigKey& o) const { return size != o.size ? size < o.size : hash < o.hash; }
+};
+
+std::mutex g_bgm_m;
+std::map<std::string, BgmInfo> g_bgm_pacs;  // lower-case .pac basename -> info
+std::map<BgmSigKey, std::string> g_bgm_sigs;  // (first packet size, fnv64) -> lower-case .pac basename
+std::map<uint64_t, BgmInfo> g_decoder_bgm;
+BgmInfo g_last_bgm;  // last data/sound/bgm/*.pac opened (fallback when a pac has no parseable signature)
+
+uint64_t fnv64(const uint8_t* p, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+uint32_t read_be32(const uint8_t* p) {
+    return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+}
+
+void register_bgm_pac(const std::string& base) {
+    const std::string low = lower_ascii(base);
+    {
+        std::lock_guard lk(g_bgm_m);
+        if (g_bgm_pacs.count(low)) return;
+    }
+    BgmInfo info;
+    info.pac = base;
+    info.slot = slot_for_pac(base);
+    const std::string head = nx::read_game_file_range("data/sound/bgm/" + base, 0, 0x1000);
+    if (head.size() >= 0x200) {
+        const uint8_t* d = reinterpret_cast<const uint8_t*>(head.data());
+        for (size_t off = 0; off + 0x40 <= head.size(); off += 4) {
+            if (std::memcmp(d + off, "FPAC", 4) != 0) continue;
+            const uint32_t data_off = rd32(d + off + 4);
+            const uint32_t count = rd32(d + off + 12);
+            const uint32_t namelen = rd32(d + off + 20);
+            if (count != 1 || namelen == 0 || namelen > 64 || off + 32 + namelen + 12 > head.size()) continue;
+            const uint8_t* ent = d + off + 32;
+            std::string name(reinterpret_cast<const char*>(ent), namelen);
+            const size_t nul = name.find('\0');
+            if (nul != std::string::npos) name.resize(nul);
+            if (name.find(".opus") == std::string::npos) continue;
+            const uint32_t foff = rd32(ent + namelen + 4);
+            const uint64_t blob = uint64_t(off) + data_off + foff;
+            if (blob + 0x30 > head.size()) continue;
+            const uint8_t* b = d + blob;
+            if (rd32(b) != 0x80000001u) continue;
+            const uint32_t psize = read_be32(b + 0x28);
+            if (psize < 8 || psize > 4096 || blob + 0x30 + psize > head.size()) continue;
+            const uint64_t phash = fnv64(b + 0x30, psize);
+            BgmSigKey key{psize, phash};
+            info.matched = true;
+            std::lock_guard lk(g_bgm_m);
+            g_bgm_sigs[key] = low;
+            g_bgm_pacs[low] = info;
+            return;
+        }
+    }
+    info.matched = false;
+    std::lock_guard lk(g_bgm_m);
+    g_bgm_pacs[low] = info;
+    ::nx::log("ost: no opus signature in %s", base.c_str());
+}
+
 void update_ready(Player& p) {
     bool ok = false;
-    if (p.ready()) {
-        if (p.current->peer) ok = true;
-        else if (p.active_slot >= 0 && size_t(p.active_slot) < p.playlist.size() &&
-                 p.cur_idx == size_t(p.active_slot))
+    if (p.current && !p.current->pcm.empty() && p.active_slot >= 0 && p.current->slot == p.active_slot) {
+        const bool peer_expected = p.peer_present && p.peer_slot == p.active_slot;
+        if (peer_expected) {
+            ok = p.current->peer && p.current->generation == p.peer_gen;
+        } else if (!p.current->peer && enabled() && size_t(p.active_slot) < p.playlist.size() &&
+                   p.current->path == p.playlist[size_t(p.active_slot)]) {
             ok = true;
+        }
     }
     g_player_ready.store(ok, std::memory_order_relaxed);
 }
@@ -631,88 +825,174 @@ void update_ready(Player& p) {
 void worker_loop() {
     Player& p = player();
     for (;;) {
-        std::shared_ptr<const std::vector<uint8_t>> bytes;
-        std::string name, path;
-        bool peer = false;
+        enum Task { kNone, kActivePeer, kActiveLocal, kPeerPrefetch, kShareRead };
+        Task task = kNone;
+        int slot = -1;
+        std::string path, name;
         uint64_t gen = 0;
-        int target_slot = -2;  // -2 = initial preload for P2P metadata, >= 0 = selected custom BGM slot
-        bool want = false;
+        std::shared_ptr<const std::vector<uint8_t>> bytes;
         {
             std::unique_lock lk(p.m);
             p.cv.wait_for(lk, std::chrono::milliseconds(80), [&] { return p.stopping; });
             if (p.stopping) return;
-            if (p.peer_active) {
-                const bool have = p.current && p.current->peer && p.current->generation == p.peer_gen;
-                if (!have && p.peer_bytes) {
-                    bytes = p.peer_bytes;
-                    name = p.peer_name;
-                    peer = true;
-                    gen = p.peer_gen;
-                    want = true;
-                }
-            } else if (!p.playlist.empty()) {
-                if (p.active_slot >= 0) {
-                    if (size_t(p.active_slot) < p.playlist.size()) {
-                        const size_t idx = size_t(p.active_slot);
-                        if (!p.failed.count(p.playlist[idx]) &&
-                            (!p.current || p.cur_idx != idx || p.current->peer)) {
-                            path = p.playlist[idx];
-                            name = path_utf8(fs::u8path(path).filename());
-                            target_slot = p.active_slot;
-                            want = true;
-                        }
-                    }
-                } else if (!p.current && p.failed.size() < p.playlist.size()) {
-                    while (p.cur_idx < p.playlist.size() && p.failed.count(p.playlist[p.cur_idx])) p.cur_idx++;
-                    if (p.cur_idx < p.playlist.size()) {
-                        path = p.playlist[p.cur_idx];
-                        name = path_utf8(fs::u8path(path).filename());
-                        want = true;
-                    }
-                }
-            }
-        }
-        if (!want) continue;
-        auto t = decode_track(name, path, bytes, peer, gen);
-        std::lock_guard lk(p.m);
-        if (p.stopping) return;
-        if (peer) {
-            if (p.peer_active && p.peer_gen == gen) {
-                if (t) {
-                    p.current = t;
-                    p.next.reset();
+            if (g_locale_dirty.load(std::memory_order_relaxed)) apply_locale_pending();
+            if (p.active_slot >= 0 && p.peer_present && p.peer_slot == p.active_slot && p.peer_track &&
+                p.peer_track_gen == p.peer_gen && p.peer_track->slot == p.active_slot) {
+                if (p.current != p.peer_track) {
+                    p.current = p.peer_track;
+                    p.current_slot = p.active_slot;
                     p.pos = 0;
                     p.fade = 0.0f;
                     p.was_active = false;
                     update_ready(p);
-                    ::nx::log("ost: peer track ready: %s (%zu frames)", t->name.c_str(), t->frames());
+                    ::nx::log("ost: peer track ready: %s (slot %d, %zu frames)", p.current->name.c_str(),
+                              p.active_slot, p.current->frames());
+                }
+            }
+            auto expected = [&](int s) -> int {  // 0 none, 1 local playlist, 2 peer track
+                if (s < 0) return 0;
+                if (p.peer_present && p.peer_slot == s) return 2;
+                if (enabled() && size_t(s) < p.playlist.size() && !p.failed.count(p.playlist[size_t(s)])) return 1;
+                return 0;
+            };
+            if (p.active_slot >= 0) {
+                const int s = p.active_slot;
+                const int kind = expected(s);
+                bool have = false;
+                if (p.current && p.current_slot == s) {
+                    if (kind == 2) have = p.current->peer && p.current->generation == p.peer_gen;
+                    else if (kind == 1) have = !p.current->peer && p.current->path == p.playlist[size_t(s)];
+                }
+                if (!have && kind == 2) {
+                    if (p.peer_bytes && !(p.peer_decode_failed && p.peer_track_gen == p.peer_gen)) {
+                        task = kActivePeer;
+                        slot = s;
+                        gen = p.peer_gen;
+                        bytes = p.peer_bytes;
+                        name = p.peer_name;
+                    }
+                } else if (!have && kind == 1) {
+                    task = kActiveLocal;
+                    slot = s;
+                    path = p.playlist[size_t(s)];
+                    name = path_utf8(fs::u8path(path).filename());
+                    if (size_t(s) < kSlotCount && p.shared[s].valid && p.shared[s].path == path)
+                        bytes = p.shared[s].bytes;
+                }
+            }
+            if (task == kNone && p.peer_present && p.peer_bytes && p.peer_gen && p.peer_track_gen != p.peer_gen &&
+                !p.peer_decode_failed) {
+                task = kPeerPrefetch;
+                slot = p.peer_slot;
+                gen = p.peer_gen;
+                bytes = p.peer_bytes;
+                name = p.peer_name;
+            }
+            if (task == kNone && !p.peer_present && enabled()) {
+                // Preload/hash the tracks for sharing in the background, selected slot first, up to a budget:
+                // the net worker can announce the chosen track the instant the game opens its BGM .pac.
+                const size_t max_slots = std::min(p.playlist.size(), kSlotCount);
+                size_t preloaded = 0;
+                for (size_t k = 0; k < kSlotCount && k < max_slots; k++)
+                    if (p.shared[k].valid && p.shared[k].path == p.playlist[k]) preloaded += p.shared[k].size;
+                auto want_slot = [&](size_t k) {
+                    return k < max_slots && (!p.shared[k].valid || p.shared[k].path != p.playlist[k]);
+                };
+                if (p.selected_slot >= 0 && want_slot(size_t(p.selected_slot))) {
+                    task = kShareRead;
+                    slot = p.selected_slot;
+                    path = p.playlist[size_t(slot)];
+                } else if (preloaded < 64u * 1024u * 1024u) {
+                    for (size_t k = 0; k < max_slots; k++) {
+                        if (!want_slot(k)) continue;
+                        task = kShareRead;
+                        slot = int(k);
+                        path = p.playlist[k];
+                        break;
+                    }
+                }
+            }
+        }
+        if (task == kNone) continue;
+        if (task == kShareRead) {
+            auto b = std::make_shared<std::vector<uint8_t>>();
+            const bool ok = read_file(path, *b);
+            ShareInfo si;
+            if (ok) {
+                si.valid = true;
+                si.name = track_display_name(path);
+                si.path = path;
+                si.bytes = b;
+                si.size = uint32_t(b->size());
+                si.slot = slot;
+                nxi::sha256(b->data(), b->size(), si.sha256);
+            }
+            std::lock_guard lk(p.m);
+            if (p.stopping) return;
+            if (ok && slot >= 0 && size_t(slot) < kSlotCount && size_t(slot) < p.playlist.size() &&
+                p.playlist[size_t(slot)] == path) {
+                p.shared[slot] = si;
+                char hex[65];
+                sha256_hex(si.sha256, hex);
+                ::nx::log("ost: track to share: '%s' (slot %d, %u bytes, sha=%s...)", si.name.c_str(), slot, si.size,
+                          hex);
+            } else if (!ok) {
+                ::nx::log("ost: cannot read %s", path.c_str());
+            }
+            continue;
+        }
+        const bool peer = task == kActivePeer || task == kPeerPrefetch;
+        auto t = decode_track(name, path, bytes, peer, gen);
+        std::lock_guard lk(p.m);
+        if (p.stopping) return;
+        if (peer) {
+            if (p.peer_present && p.peer_gen == gen && p.peer_slot == slot) {
+                if (!t) {
+                    p.peer_track_gen = gen;
+                    p.peer_decode_failed = true;
+                    ::nx::log("ost: cannot decode peer track %s", name.c_str());
+                    continue;
+                }
+                t->slot = slot;
+                p.peer_track = t;
+                p.peer_track_gen = gen;
+                p.peer_decode_failed = false;
+                if (task == kPeerPrefetch) {
+                    ::nx::log("ost: peer track decoded: %s (%zu frames)", t->name.c_str(), t->frames());
+                    if (p.active_slot == slot) {
+                        p.current = t;
+                        p.current_slot = slot;
+                        p.pos = 0;
+                        p.fade = 0.0f;
+                        p.was_active = false;
+                        update_ready(p);
+                        ::nx::log("ost: peer track ready: %s (slot %d, %zu frames)", t->name.c_str(), slot,
+                                  t->frames());
+                    }
+                } else if (p.active_slot == slot) {
+                    p.current = t;
+                    p.current_slot = slot;
+                    p.pos = 0;
+                    p.fade = 0.0f;
+                    p.was_active = false;
+                    update_ready(p);
+                    ::nx::log("ost: peer track ready: %s (slot %d, %zu frames)", t->name.c_str(), slot, t->frames());
                 }
             }
         } else {
+            const bool still_wanted = p.active_slot == slot && size_t(slot) < p.playlist.size() &&
+                                      p.playlist[size_t(slot)] == path && !(p.peer_present && p.peer_slot == slot);
             if (!t) {
                 if (!path.empty()) p.failed.insert(path);
-                continue;
-            }
-            size_t idx = 0;
-            for (size_t i = 0; i < p.playlist.size(); i++)
-                if (p.playlist[i] == path) { idx = i; break; }
-            if (target_slot == -2) {
-                if (!p.current) {
-                    p.current = t;
-                    p.cur_idx = idx;
-                    p.pos = 0;
-                    update_ready(p);
-                    ::nx::log("ost: track ready: %s (%zu frames)", t->name.c_str(), t->frames());
-                }
-            } else if (target_slot >= 0 && p.active_slot == target_slot) {
+            } else if (still_wanted) {
+                t->slot = slot;
                 p.current = t;
-                p.cur_idx = idx;
-                p.next.reset();
+                p.current_slot = slot;
                 p.pos = 0;
                 p.fade = 0.0f;
                 p.was_active = false;
                 update_ready(p);
-                ::nx::log("ost: BGM slot %d ready: %s (%zu frames, loop %zu..%zu)", target_slot, t->name.c_str(),
+                ::nx::log("ost: BGM slot %d ready: %s (%zu frames, loop %zu..%zu)", slot, t->name.c_str(),
                           t->frames(), t->loop_start, t->loop_end);
             }
         }
@@ -725,11 +1005,6 @@ void ensure_started(Player& p) {
     scan_playlist(p);
     p.worker = std::thread(worker_loop);
     p.worker.detach();
-}
-
-std::string basename_of(const std::string& path) {
-    const size_t s = path.find_last_of("/\\");
-    return s == std::string::npos ? path : path.substr(s + 1);
 }
 
 // ---- hwopus music decoder classification ---------------------------------------------------------------------
@@ -746,8 +1021,36 @@ std::map<uint64_t, DecState> g_decs;
 std::atomic<uint64_t> g_music_last_ns{0};
 std::atomic<int64_t> g_music_decoder{-1};
 std::atomic<uint64_t> g_bgm_file_ns{0};
-std::string g_bgm_name;  // guarded by g_dec_m
 std::atomic<uint64_t> g_last_music_log{0};
+
+void on_music_decoder_changed(int64_t id) {
+    BgmInfo info;
+    {
+        std::lock_guard lk(g_bgm_m);
+        auto it = g_decoder_bgm.find(uint64_t(id));
+        if (it != g_decoder_bgm.end() && it->second.matched) info = it->second;
+        else info = g_last_bgm;  // unmatched signature: fall back to the last opened BGM .pac
+    }
+    Player& p = player();
+    bool restart = false;
+    {
+        std::unique_lock lk(p.m);
+        if (playback_wanted()) ensure_started(p);
+        restart = info.slot != p.active_slot || id != p.music_decoder;
+        p.active_slot = info.slot;
+        p.music_decoder = id;
+        if (restart) {
+            p.pos = 0;
+            p.fade = 0.0f;
+            p.was_active = false;
+            p.cv.notify_all();
+        }
+        update_ready(p);
+    }
+    if (restart)
+        ::nx::log("ost: music decoder %lld plays BGM '%s' -> %s", (long long)id, info.pac.c_str(),
+                  info.slot >= 0 ? "custom slot" : "original");
+}
 
 }  // namespace
 
@@ -778,7 +1081,7 @@ bool mix_into(int32_t* stereo, int frames) {
     {
         std::lock_guard lk(p.m);
         ensure_started(p);
-        if (!active || !p.ready()) {
+        if (!active || !p.ready() || !g_player_ready.load(std::memory_order_relaxed)) {
             if (p.was_active) {
                 // Music stopped or decoder paused: restart the playlist from where it is (or start fresh on the
                 // next track start) and fade in again next time.
@@ -837,25 +1140,42 @@ bool mix_into(int32_t* stereo, int frames) {
 }
 
 void on_opus_decoder_open(uint64_t id) {
-    if (!playback_wanted()) return;
     init();
     std::lock_guard lk(g_dec_m);
     g_decs[id] = DecState{};
 }
 
 void on_opus_decoder_closed(uint64_t id) {
-    std::lock_guard lk(g_dec_m);
-    g_decs.erase(id);
+    {
+        std::lock_guard lk(g_dec_m);
+        g_decs.erase(id);
+    }
+    std::lock_guard lk(g_bgm_m);
+    g_decoder_bgm.erase(id);
+}
+
+void note_opus_packet(uint64_t id, const uint8_t* data, size_t size) {
+    if (!data || size == 0 || size > 65535) return;
+    const uint64_t h = fnv64(data, size);
+    BgmInfo info;
+    std::lock_guard lk(g_bgm_m);
+    auto it = g_bgm_sigs.find(BgmSigKey{uint32_t(size), h});
+    if (it != g_bgm_sigs.end()) {
+        auto pit = g_bgm_pacs.find(it->second);
+        if (pit != g_bgm_pacs.end()) info = pit->second;
+    }
+    g_decoder_bgm[id] = info;
 }
 
 bool on_opus_decoded(uint64_t id, int channels, int samples) {
     (void)channels;
     (void)samples;
-    if (!playback_wanted()) return false;
     init();
+    if (g_locale_dirty.load(std::memory_order_relaxed)) apply_locale_pending();
     const uint64_t now = now_ns();
-    bool mute = false;
+    bool is_selected = false;
     int64_t selected = -1;
+    int64_t changed_to = -1;
     {
         std::lock_guard lk(g_dec_m);
         DecState& d = g_decs[id];
@@ -885,55 +1205,45 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
             const int64_t prev = g_music_decoder.exchange(selected, std::memory_order_relaxed);
             g_music_last_ns.store(now, std::memory_order_relaxed);
             if (prev != selected) {
+                changed_to = selected;
                 uint64_t last_log = g_last_music_log.exchange(now, std::memory_order_relaxed);
                 if (!last_log || now - last_log > 500'000'000ull)
-                    ::nx::log("ost: music decoder candidate %lld (bgm '%s')", (long long)selected, g_bgm_name.c_str());
+                    ::nx::log("ost: music decoder candidate %lld", (long long)selected);
             }
         } else if (now - g_music_last_ns.load(std::memory_order_relaxed) > 350'000'000ull) {
             g_music_decoder.store(-1, std::memory_order_relaxed);
         }
-        mute = selected >= 0 && selected == int64_t(id) && g_player_ready.load(std::memory_order_relaxed);
+        is_selected = selected >= 0 && selected == int64_t(id);
     }
-    return mute;
+    if (changed_to >= 0) on_music_decoder_changed(changed_to);
+    return playback_wanted() && is_selected && g_player_ready.load(std::memory_order_relaxed);
 }
 
 void note_bgm_file(const char* path) {
-    if (!playback_wanted() || !path) return;
+    if (!path) return;
     std::string pth(path);
     if (pth.find("sound/bgm/") == std::string::npos || !has_ext(pth, ".pac")) return;
     const std::string base = basename_of(pth);
+    register_bgm_pac(base);
     const int slot = slot_for_pac(base);
     {
-        std::lock_guard lk(g_dec_m);
+        std::lock_guard lk(g_bgm_m);
         g_bgm_file_ns.store(now_ns(), std::memory_order_relaxed);
-        g_bgm_name = base;
-        ::nx::log("ost: game opened BGM %s", base.c_str());
+        auto pit = g_bgm_pacs.find(lower_ascii(base));
+        g_last_bgm.pac = base;
+        g_last_bgm.slot = slot;
+        g_last_bgm.matched = pit != g_bgm_pacs.end() && pit->second.matched;
     }
-    init();
-    Player& p = player();
-    std::lock_guard lk(p.m);
-    int new_slot = -1;
+    ::nx::log("ost: game opened BGM %s", base.c_str());
+    if (playback_wanted()) init();
     if (slot >= 0) {
-        if (p.peer_active && p.peer_bytes) new_slot = slot;
-        else if (size_t(slot) < p.playlist.size()) new_slot = slot;
-    }
-    if (new_slot != p.active_slot) {
-        p.active_slot = new_slot;
-        p.was_active = false;
-        p.fade = 0.0f;
-        if (new_slot >= 0) {
-            p.pos = 0;
+        Player& p = player();
+        std::lock_guard lk(p.m);
+        if (p.selected_slot != slot) {
+            p.selected_slot = slot;
             p.cv.notify_all();
-            if (size_t(new_slot) < p.playlist.size())
-                ::nx::log("ost: BGM slot %d (%s) -> custom track '%s'", new_slot, base.c_str(),
-                          track_display_name(p.playlist[new_slot]).c_str());
-            else
-                ::nx::log("ost: BGM slot %d (%s) -> peer track '%s'", new_slot, base.c_str(), p.peer_name.c_str());
-        } else if (slot >= 0) {
-            ::nx::log("ost: BGM slot %d (%s) has no custom track", slot, base.c_str());
         }
     }
-    update_ready(p);
 }
 
 TrackInfo current_track() {
@@ -942,31 +1252,64 @@ TrackInfo current_track() {
     Player& p = player();
     std::lock_guard lk(p.m);
     ensure_started(p);
-    if (!p.current || !p.current->bytes) return info;
-    info.valid = true;
-    info.name = p.current->name;
-    std::memcpy(info.sha256, p.current->sha256, 32);
-    info.size = uint32_t(p.current->bytes->size());
-    info.bytes = p.current->bytes;
+    if (p.peer_present && p.peer_bytes && (p.selected_slot < 0 || p.peer_slot == p.selected_slot)) {
+        info.valid = true;
+        info.name = p.peer_name;
+        std::memcpy(info.sha256, p.peer_sha, 32);
+        info.size = p.peer_size;
+        info.bytes = p.peer_bytes;
+        info.slot = p.peer_slot;
+        return info;
+    }
+    if (enabled() && p.selected_slot >= 0 && size_t(p.selected_slot) < kSlotCount) {
+        const ShareInfo& si = p.shared[p.selected_slot];
+        if (si.valid && si.bytes) {
+            info.valid = true;
+            info.name = si.name;
+            std::memcpy(info.sha256, si.sha256, 32);
+            info.size = si.size;
+            info.bytes = si.bytes;
+            info.slot = p.selected_slot;
+        }
+    }
     return info;
 }
 
-void use_peer_track(const std::string& name, std::shared_ptr<const std::vector<uint8_t>> bytes) {
+void use_peer_track(const std::string& name, std::shared_ptr<const std::vector<uint8_t>> bytes, int slot) {
     if (!bytes || bytes->empty()) return;
+    const std::string label = track_display_name(name.empty() ? "peer-track" : name);
     g_peer_used.store(true, std::memory_order_relaxed);
+    uint8_t sha[32];
+    nxi::sha256(bytes->data(), bytes->size(), sha);
     Player& p = player();
-    std::lock_guard lk(p.m);
-    ensure_started(p);
-    p.peer_active = true;
-    p.peer_used = true;
-    p.peer_name = name.empty() ? "peer-track" : name;
-    p.peer_bytes = bytes;
-    p.peer_gen++;
-    p.next.reset();
-    // Keep the old track playing until the new one is decoded; the worker swaps it in when ready.
-    update_ready(p);
-    p.cv.notify_all();
-    ::nx::log("ost: adopting peer track %s (%zu bytes)", p.peer_name.c_str(), bytes->size());
+    int used_slot = slot;
+    {
+        std::lock_guard lk(p.m);
+        ensure_started(p);
+        if (used_slot < 0) used_slot = p.selected_slot;
+        if (used_slot < 0) used_slot = 0;
+        if (used_slot >= int(kSlotCount)) used_slot = -1;
+        p.peer_present = true;
+        p.peer_bytes = bytes;
+        p.peer_size = uint32_t(bytes->size());
+        std::memcpy(p.peer_sha, sha, 32);
+        p.peer_name = label;
+        p.peer_slot = used_slot;
+        p.peer_gen++;
+        p.peer_decode_failed = false;
+        p.was_active = false;
+        p.fade = 0.0f;
+        update_ready(p);
+        p.cv.notify_all();
+        ::nx::log("ost: adopting peer track '%s' for slot %d (%zu bytes)", p.peer_name.c_str(), used_slot,
+                  bytes->size());
+    }
+    if (used_slot >= 0) set_locale_slot(used_slot, label);
+}
+
+void note_peer_meta(const std::string& name, int slot) {
+    if (slot < 0 || slot >= int(kSlotCount)) return;
+    set_locale_slot(slot, track_display_name(name.empty() ? "peer-track" : name));
 }
 
 bool using_peer_track() { return g_peer_used.load(std::memory_order_relaxed); }
