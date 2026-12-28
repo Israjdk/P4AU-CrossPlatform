@@ -129,13 +129,18 @@ VkImageView storage_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
 // images the GPU renders stay GENERAL (a bloom chain samples one level while rendering another).
 VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape& shape, const ViewInfo* view,
                          VkImageLayout* layout);
+// The view for a texture gather_textures() already found ready: no content/upload check (nothing to upload or
+// transition), just the view and layout lookup.
+VkImageView sampled_view_ready(VkCommandBuffer cb, const Texture& t, GpuImage& img, const ImageShape& shape,
+                               const ViewInfo* view, VkImageLayout* layout);
+bool sampled_ready(Texture* t, GpuImage* img);
 // The image behind a texture with its contents in place (uploaded, CPU writes applied, never-written ones cleared);
 // null for an unknown texture. Records transfers: outside render passes.
 GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture);
 // nvn_upload.cpp: the texture's pool memory untiled (or taken row by row, pitch-linear) into the image, every level
 // and layer; cleared instead when the copies would read past what was staged. Marks it uploaded.
 // [lo, hi): the bytes of a texture already uploaded that changed (pitch-linear ones send only their rows).
-void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_t lo = 0, uint64_t hi = UINT64_MAX);
+void upload_texture(VkCommandBuffer cb, Texture& t, GpuImage& img, uint64_t lo = 0, uint64_t hi = UINT64_MAX);
 // Every level and layer to zero (colour; magenta with `magenta`), depth and stencil to 0. Leaves TRANSFER_DST.
 void clear_image(VkCommandBuffer cb, GpuImage& img, bool magenta = false);
 // nvn_upload.cpp, for nvnCommandBufferCopyBufferToTexture: `src` holds the tightly packed blocks of `region` ({x, y, z,
@@ -156,6 +161,12 @@ VkFormat view_format(const GpuImage& img, uint32_t nvn);
 void forget_image_views(const GpuImage& img);
 // True when sampled_view() would need no transfer or layout change (it can then be called inside a render pass).
 bool sampled_ready(uint64_t texture);
+bool sampled_ready_obj(Texture* t, GpuImage* img);
+// Small pitch-linear textures the CPU flushed for this frame (P4AU's 256x1 strips, rewritten every frame): queued
+// by nvnMemoryPoolFlushMappedRange and uploaded together before the submit's first render pass, instead of breaking
+// a pass and adding barriers for each one where its draw first samples it.
+void queue_texture_flush(uint64_t guest);
+void flush_queued_textures(VkCommandBuffer cb);
 void pipeline_begin_submit();  // per-submit state (the content checks of pitch-linear textures)
 VkImageViewType view_type(const ImageShape& shape);  // the view type a shader's image declaration samples
 bool dummy_ready(const ImageShape& shape);

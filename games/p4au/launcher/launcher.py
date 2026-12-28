@@ -44,7 +44,7 @@ DEFAULT_SERVER = "189.49.111.202:8080"
 DEFAULT_NNCS1 = "189.49.111.202:10025"
 DEFAULT_NNCS2 = "189.49.111.202:10025"
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2"
 GITHUB_REPO = "Israjdk/P4AU-CrossPlatform"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -198,6 +198,12 @@ DEFAULT_CONFIG = {
     "last_rom": "",
     "last_update": "",
     "last_keys": "",
+    # Graphics settings (same idea as the Android launcher's performance mode). Defaults keep the original
+    # PC quality: scene scale 1.0, high quality, FPS counter on, windowed.
+    "scene_scale": "1.0",
+    "graphics": "high",
+    "show_fps": True,
+    "fullscreen": False,
 }
 
 GENERIC_PID_PREFIX = 0x4000000000000000  # 2^62; PID stays positive (< 2^63) and far from account/legacy ranges
@@ -238,6 +244,11 @@ def load_config():
         pass
     if not isinstance(cfg.get("account"), dict):
         cfg["account"] = {}
+    cfg["scene_scale"] = cfg.get("scene_scale") if cfg.get("scene_scale") in ("0.75", "0.5") else "1.0"
+    quality = str(cfg.get("graphics") or "high").strip().lower()
+    cfg["graphics"] = quality if quality in ("medium", "low") else "high"
+    cfg["show_fps"] = bool(cfg.get("show_fps", True))
+    cfg["fullscreen"] = bool(cfg.get("fullscreen", False))
     old_pid = cfg.get("local_pid")
     ensure_local_pid(cfg)
     if cfg.get("local_pid") != old_pid:
@@ -1090,16 +1101,25 @@ def play_game(ui, cfg):
     users = read_users()
     idx, nick = selected_user(users, cfg)
     env = os.environ.copy()
+    scene = cfg.get("scene_scale") if cfg.get("scene_scale") in ("0.75", "0.5") else "1.0"
+    graphics = cfg.get("graphics") if cfg.get("graphics") in ("medium", "low") else "high"
     env.update({
         "NX_DATA_ROOT": str(DATA_ROOT),
         "NX_USER": str(idx + 1),
         "NX_MEM_LIMIT_GB": "10",
         "NX_GPU": "discrete",
         "NX_FPS_CAP": "60",
-        "NX_SHOW_FPS": "1",
         "NX_HANDHELD": "1",
         "NX_LOG": str(DATA_ROOT / "nx.log"),
+        "NX_SCENE_SCALE": scene,
+        "NX_PERF_MODE": "0" if scene == "1.0" else "1",
+        "NX_LOD_BIAS": "1" if graphics == "low" else "0.5" if graphics == "medium" else "0",
+        "NX_SHOW_FPS": "1" if cfg.get("show_fps", True) else "0",
     })
+    if cfg.get("fullscreen"):
+        env["NX_FULLSCREEN"] = "1"
+    else:
+        env.pop("NX_FULLSCREEN", None)
     # Read the base game + update 1.0.2 directly from the player's NSP/XCI (in place).
     last_rom = str(cfg.get("last_rom") or "")
     last_update = str(cfg.get("last_update") or "")
@@ -1397,20 +1417,37 @@ def dashboard_state(cfg):
         "last_rom": str(cfg.get("last_rom") or ""),
         "last_update": str(cfg.get("last_update") or ""),
         "last_keys": str(cfg.get("last_keys") or ""),
+        "scene_scale": cfg.get("scene_scale") if cfg.get("scene_scale") in ("0.75", "0.5") else "1.0",
+        "graphics": cfg.get("graphics") if cfg.get("graphics") in ("medium", "low") else "high",
+        "show_fps": bool(cfg.get("show_fps", True)),
+        "fullscreen": bool(cfg.get("fullscreen", False)),
         "log_path": str(LOG_PATH),
     }
 
 
 def dashboard_save_settings(cfg, data):
-    server = str(data.get("server", "")).strip()
-    nncs1 = str(data.get("nncs1", "")).strip()
-    nncs2 = str(data.get("nncs2", "")).strip()
+    # The dashboard sends either the server fields (Online) or the graphics fields (Graficos); absent fields keep
+    # their current value.
+    server = str(data.get("server", cfg.get("server", DEFAULT_SERVER))).strip()
+    nncs1 = str(data.get("nncs1", cfg.get("nncs1", DEFAULT_NNCS1))).strip()
+    nncs2 = str(data.get("nncs2", cfg.get("nncs2", DEFAULT_NNCS2))).strip()
     if not server or not nncs1 or not nncs2:
         raise ValueError("Los tres campos (servidor NEX, NNCS 1 y NNCS 2) son obligatorios.")
-    old = cfg.get("server"), cfg.get("nncs1"), cfg.get("nncs2")
+    keys = ("server", "nncs1", "nncs2", "scene_scale", "graphics", "show_fps", "fullscreen")
+    old = {k: cfg.get(k) for k in keys}
     cfg["server"], cfg["nncs1"], cfg["nncs2"] = server, nncs1, nncs2
+    if "scene_scale" in data:
+        cfg["scene_scale"] = data["scene_scale"] if data["scene_scale"] in ("0.75", "0.5") else "1.0"
+    if "graphics" in data:
+        quality = str(data["graphics"]).strip().lower()
+        cfg["graphics"] = quality if quality in ("medium", "low") else "high"
+    if "show_fps" in data:
+        cfg["show_fps"] = bool(data["show_fps"])
+    if "fullscreen" in data:
+        cfg["fullscreen"] = bool(data["fullscreen"])
     if not save_config(cfg):
-        cfg["server"], cfg["nncs1"], cfg["nncs2"] = old
+        for k, v in old.items():
+            cfg[k] = v
         raise ValueError(f"No se pudo guardar la configuración en {CONFIG_PATH}")
     return dashboard_state(cfg)
 

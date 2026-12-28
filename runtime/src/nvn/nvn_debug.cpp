@@ -372,6 +372,7 @@ void gpu_profile_begin(VkCommandBuffer cb) {
 }
 
 void gpu_profile_mark(VkCommandBuffer cb, const std::string& label) {
+    if (gpu_passes_on()) gpu_pass_mark(cb, label);
     if (!gpu_profile_on() || !g_queries || g_labels.size() >= kMarks) return;
     p_vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_queries, uint32_t(g_labels.size()));
     g_labels.push_back(label);

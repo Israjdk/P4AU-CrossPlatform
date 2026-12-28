@@ -197,10 +197,25 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
         log("cubes: copy %llx -> %llx level %u layer %u+%u (z %d depth %d view layer %u) %dx%d", (unsigned long long)c.a[0],
             (unsigned long long)c.a[1], ds.mipLevel, ds.baseArrayLayer, ds.layerCount, info.dst[2], info.dst[5],
             info.dst_view.min_layer, info.dst[3], info.dst[4]);
-    VkImageLayout sly = same ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    VkImageLayout dly = same ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    transition(cb, *src, sly);
-    transition(cb, *dst, dly);
+    // NX_COPY_GENERAL=1: a rendered image is already in GENERAL, which transfers accept too: keep it there
+    // instead of changing layout to TRANSFER_* and back, synchronizing with a memory barrier instead.
+    static const bool copy_general = [] {
+        const char* e = std::getenv("NX_COPY_GENERAL");
+        return e && std::atoi(e) != 0;
+    }();
+    const bool sg = same || (copy_general && src->rendered && src->layout == VK_IMAGE_LAYOUT_GENERAL);
+    const bool dg = same || (copy_general && dst->rendered && dst->layout == VK_IMAGE_LAYOUT_GENERAL);
+    VkImageLayout sly = sg ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    VkImageLayout dly = dg ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    if (!same && (sg || dg)) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
+                               nullptr, 0, nullptr);
+    }
+    if (!sg) transition(cb, *src, sly);
+    if (!dg) transition(cb, *dst, dly);
     if (same) general_barrier(cb, *src);
     bool mirror = info.flags & (4 | 8 | 16);
     if (src->format == dst->format && sr.w == dr.w && sr.h == dr.h && !mirror && ss.layerCount == ds.layerCount) {
@@ -230,7 +245,7 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
                 (unsigned long long)c.a[1], int(src->format), int(dst->format), sr.w, sr.h, dr.w, dr.h);
         return;
     }
-    if (same) general_barrier(cb, *dst);
+    if (same || dg) general_barrier(cb, *dst);
     dst->rendered = true;  // GPU-written from now on
 }
 

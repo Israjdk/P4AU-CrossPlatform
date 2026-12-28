@@ -217,9 +217,32 @@ void game::after_init() {
 #if defined(_WIN32)
     if (!std::getenv("NX_ORIGIN_MODE")) _putenv_s("NX_ORIGIN_MODE", "0");
     if (!std::getenv("NX_BUFFER_CACHE")) _putenv_s("NX_BUFFER_CACHE", "1");
+    // D24S8 as native D24_UNORM_S8_UINT where the GPU supports it: the format the game asks for, less bandwidth.
+    if (!std::getenv("NX_D24S8")) _putenv_s("NX_D24S8", "1");
+    // No compute or storage images in the game: skip STORAGE usage so framebuffer compression stays on.
+    if (!std::getenv("NX_IMAGE_STORAGE")) _putenv_s("NX_IMAGE_STORAGE", "0");
+    // One submit part per frame instead of splitting at 150 draws.
+    if (!std::getenv("NX_SUBMIT_CHUNK_DRAWS")) _putenv_s("NX_SUBMIT_CHUNK_DRAWS", "0");
+    // Render-target copies in GENERAL instead of changing layout to TRANSFER_* and back.
+    if (!std::getenv("NX_COPY_GENERAL")) _putenv_s("NX_COPY_GENERAL", "1");
+    // Whole-target pending clears as transfer clears instead of an empty render pass: on Intel the empty passes
+    // cost ~0.4 ms/frame at 720p in this game (Android already used this path; NX_CLEARS_PASS=1 keeps the old one).
+    if (!std::getenv("NX_CLEARS_TRANSFER")) _putenv_s("NX_CLEARS_TRANSFER", "1");
+    // Dynamic uniform buffer offsets: a fight's descriptor sets drop ~4x (505 peak to ~115 at 720p), and with them
+    // the CPU spent in vkAllocateDescriptorSets/vkUpdateDescriptorSets every frame (report Windows 27/12: ~500 sets,
+    // ~1300 UBOs per submit on an i3-10110U). Same tested Android route; NX_DYNAMIC_UBO=0 turns it off.
+    if (!std::getenv("NX_DYNAMIC_UBO")) _putenv_s("NX_DYNAMIC_UBO", "1");
+    // Replay/present worker thread: the game's render thread returns after recording while the NVN replay and
+    // vkQueueSubmit happen on another core, instead of logic + recording + replay + wait in series every frame
+    // (~30 fps on a 2-core i3). NX_REPLAY_THREAD=0 turns it off.
+    if (!std::getenv("NX_REPLAY_THREAD")) _putenv_s("NX_REPLAY_THREAD", "1");
 #else
     setenv("NX_ORIGIN_MODE", "0", 0);
     setenv("NX_BUFFER_CACHE", "1", 0);
+    setenv("NX_D24S8", "1", 0);
+    setenv("NX_IMAGE_STORAGE", "0", 0);
+    setenv("NX_SUBMIT_CHUNK_DRAWS", "0", 0);
+    setenv("NX_COPY_GENERAL", "1", 0);
 #endif
     const LoadedModule* m = module_at(find_symbol("nnMain"));
     if (!m) return;

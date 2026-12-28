@@ -306,9 +306,11 @@ bool janitor_on();
 void janitor_run(std::function<void()> job);
 void janitor_wait(const std::atomic<bool>& done);
 bool gpu_busy_on();
+bool gpu_passes_on();  // NX_GPU_PASSES=1 with NX_GPU_PROFILE=3: per-label GPU times without waits
+void gpu_pass_mark(VkCommandBuffer cb, const std::string& label);
 void gpu_busy_part_begin(uint32_t slot, uint32_t part, VkCommandBuffer cb);
 void gpu_busy_part_end(uint32_t slot, uint32_t part, VkCommandBuffer cb);
-void gpu_busy_retired(uint32_t slot, uint32_t queued);
+void gpu_busy_retired(uint32_t slot, uint32_t queued, bool replay);
 void gpu_busy_log(uint64_t frames);
 void gpu_profile_begin(VkCommandBuffer cb);
 void gpu_profile_mark(VkCommandBuffer cb, const std::string& label);

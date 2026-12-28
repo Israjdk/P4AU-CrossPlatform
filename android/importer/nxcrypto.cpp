@@ -3,7 +3,7 @@
 // only used on a few kilobytes (NCA headers, key unwrapping) and is the plain byte-wise inverse cipher.
 #include "nxcrypto.h"
 
-#if defined(__aarch64__) && defined(__ARM_FEATURE_AES)
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_SHA2))
 #include <arm_neon.h>
 #endif
 
@@ -234,6 +234,25 @@ Sha256::Sha256() {
 }
 
 void Sha256::block(const uint8_t* p) {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
+    // AArch64 SHA-256 instructions: four rounds and one message-schedule step per group. A 4 MB RomFS chunk
+    // verified on the game's thread went from tens of ms to a few (it is what makes a film's first read hitch).
+    uint32x4_t abcd = vld1q_u32(h_), efgh = vld1q_u32(h_ + 4);
+    const uint32x4_t abcd0 = abcd, efgh0 = efgh;
+    uint32x4_t msg[4];
+    for (int i = 0; i < 4; i++) msg[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16 * i)));
+    for (int g = 0; g < 16; g++) {
+        const uint32x4_t wk = vaddq_u32(msg[g & 3], vld1q_u32(K256 + 4 * g));
+        const uint32x4_t before = abcd;
+        abcd = vsha256hq_u32(abcd, efgh, wk);
+        efgh = vsha256h2q_u32(efgh, before, wk);
+        if (g < 12)
+            msg[g & 3] =
+                vsha256su1q_u32(vsha256su0q_u32(msg[g & 3], msg[(g + 1) & 3]), msg[(g + 2) & 3], msg[(g + 3) & 3]);
+    }
+    vst1q_u32(h_, vaddq_u32(abcd, abcd0));
+    vst1q_u32(h_ + 4, vaddq_u32(efgh, efgh0));
+#else
     uint32_t w[64];
     for (int i = 0; i < 16; i++) w[i] = uint32_t(p[4 * i]) << 24 | uint32_t(p[4 * i + 1]) << 16 | uint32_t(p[4 * i + 2]) << 8 | p[4 * i + 3];
     for (int i = 16; i < 64; i++) {
@@ -248,6 +267,7 @@ void Sha256::block(const uint8_t* p) {
         h = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
     }
     h_[0] += a, h_[1] += b, h_[2] += c, h_[3] += d, h_[4] += e, h_[5] += f, h_[6] += g, h_[7] += h;
+#endif
 }
 
 void Sha256::update(const void* data, size_t n) {

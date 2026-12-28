@@ -8,8 +8,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <map>
 #include <unordered_map>
+#include <vector>
 
 #include "nvn_draw_state.h"
 
@@ -25,21 +25,60 @@ struct Entry {
     uint64_t size = 0, padded = 0;
     Upload upload;
 };
-// By host address; several sizes of one address are rare, so the latest one is kept.
-std::map<const uint8_t*, Entry> g_copies;
 uint64_t g_saved = 0, g_copied = 0;
 
-// In front of the map (a tree walk per bound buffer of every draw, and most are hits): a slot per address hash with a
-// copy of that address's entry in g_copies. A slot of the current generation always equals the map's entry: both are
-// written together, dedup_invalidate clears the slot of each entry it erases, dedup_reset starts a new generation.
-struct Front {
+// By host address; several sizes of one address are rare, so the latest one is kept. An open-addressing table
+// instead of a std::map + small front cache: every bound guest buffer of every draw looks up its copy here, and the
+// tree walk plus a node allocation per distinct buffer of each submit was a measurable part of a fight frame's
+// replay. Invalidated entries become tombstones; dedup_reset bumps the generation (O(1)).
+// A slot of the current generation with p == nullptr is a tombstone (invalidated): probes continue past it.
+struct Slot {
     const uint8_t* p = nullptr;
     uint64_t generation = 0;
-    Entry entry;
+    uint64_t size = 0, padded = 0;
+    Upload upload;
 };
-Front g_front[1024];
+constexpr uint32_t kSlotBits = 14, kSlots = 1u << kSlotBits, kSlotMask = kSlots - 1;
+Slot g_table[kSlots];
+std::vector<uint32_t> g_used_slots;  // indices inserted in this generation (for invalidation)
 uint64_t g_generation = 1;
-Front& front_of(const uint8_t* p) { return g_front[(uintptr_t(p) >> 4 ^ uintptr_t(p) >> 14) & 1023]; }
+uint32_t g_filled = 0;  // live entries + tombstones
+
+uint32_t slot_hash(const uint8_t* p) {
+    return uint32_t(((uintptr_t(p) >> 4) * 11400714819323198485ull) >> (64 - kSlotBits));
+}
+
+Slot* find_slot(const uint8_t* p) {
+    uint32_t i = slot_hash(p);
+    for (uint32_t n = 0; n < kSlots; n++, i = (i + 1) & kSlotMask) {
+        Slot& s = g_table[i];
+        if (s.generation != g_generation) return nullptr;
+        if (s.p == p) return &s;  // p is never null here: null marks a tombstone
+    }
+    return nullptr;
+}
+
+// The slot for p (updated in place if present), or null when the table is too full to hold another entry.
+Slot* insert_slot(const uint8_t* p) {
+    uint32_t i = slot_hash(p);
+    Slot* dead = nullptr;
+    for (uint32_t n = 0; n < kSlots; n++, i = (i + 1) & kSlotMask) {
+        Slot& s = g_table[i];
+        if (s.generation != g_generation) {  // end of the probe chain: this slot is empty
+            if (!dead && g_filled >= kSlots * 3 / 4) return nullptr;
+            Slot* dst = dead ? dead : &s;
+            if (!dead) {
+                g_filled++;
+                g_used_slots.push_back(i);
+            }
+            dst->p = p, dst->generation = g_generation;
+            return dst;
+        }
+        if (s.p == p) return &s;  // live entry for this address (tombstones have p == nullptr)
+        if (!s.p && !dead) dead = &s;
+    }
+    return nullptr;
+}
 
 // NX_UPLOAD_STATS: bytes copied per kind, and of those the bytes equal to the last copy of the same address and size.
 struct KindStats {
@@ -73,47 +112,38 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
         return u;
     }
     static const bool off = std::getenv("NX_NO_DEDUP") != nullptr;  // bisecting: a fresh copy every time
-    Front& f = front_of(p);
-    const Entry* e = nullptr;
-    if (!off && f.generation == g_generation && f.p == p) {
-        e = &f.entry;  // the map's entry for p
-    } else if (auto it = off ? g_copies.end() : g_copies.find(p); it != g_copies.end()) {
-        f = {p, g_generation, it->second};
-        e = &f.entry;
-    }
-    if (e && e->size == size && e->padded == padded && e->upload.offset % align == 0) {
+    Slot* s = off ? nullptr : find_slot(p);
+    if (s && s->size == size && s->padded == padded && s->upload.offset % align == 0) {
         g_saved += padded;
-        return e->upload;
+        return s->upload;
     }
     Upload u;
     if (g_upload_kind != kUploadOther && cache_upload(p, size, padded, align, u)) {  // nvn_buffer_cache.cpp
-        g_copies[p] = {size, padded, u};
-        f = {p, g_generation, {size, padded, u}};
+        if (!off && (s || (s = insert_slot(p)))) *s = {p, g_generation, size, padded, u};
         return u;
     }
     u = upload_alloc(padded, align);
     std::memcpy(u.ptr, p, size);
     if (padded > size) std::memset(u.ptr + size, 0, padded - size);
     if (upload_stats_on()) count_copy(p, size);
-    g_copies[p] = {size, padded, u};
-    f = {p, g_generation, {size, padded, u}};
+    if (!off && (s || (s = insert_slot(p)))) *s = {p, g_generation, size, padded, u};
     g_copied += padded;
     return u;
 }
 
-void dedup_reset() { g_copies.clear(), g_generation++; }
+void dedup_reset() {
+    g_generation++;
+    g_used_slots.clear();
+    g_filled = 0;
+}
 
 void dedup_invalidate(const uint8_t* p, uint64_t size) {
-    // Entries starting before p may still reach into it: look back over the few that can.
-    auto it = g_copies.lower_bound(p + size);
-    while (it != g_copies.begin()) {
-        --it;
-        if (it->first + it->second.size <= p) {
-            if (p - it->first > (64ll << 20)) break;  // nothing larger than 64 MB is copied
-            continue;
-        }
-        if (Front& f = front_of(it->first); f.p == it->first) f.generation = 0;
-        it = g_copies.erase(it);
+    const uintptr_t lo = reinterpret_cast<uintptr_t>(p), hi = lo + size;
+    for (uint32_t idx : g_used_slots) {
+        Slot& s = g_table[idx];
+        if (s.generation != g_generation || !s.p) continue;
+        const uintptr_t sp = reinterpret_cast<uintptr_t>(s.p);
+        if (sp < hi && sp + s.size > lo) s.p = nullptr;  // tombstone: overlapping range changed
     }
 }
 

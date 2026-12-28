@@ -130,6 +130,9 @@ struct ResolvedTexture {
     SamplerInfo sampler;
     ViewInfo view;
     VkSampler vk_sampler = VK_NULL_HANDLE;  // sampler_for(sampler, shadow) when the handle cache has it
+    Texture* object = nullptr;  // cached lookup of texture
+    GpuImage* image = nullptr;
+    bool ready = false;  // sampled_ready passed: no upload or layout change needed
 };
 struct DrawTextures {
     TexBindings bindings;  // the set 2 bindings of the program's stages

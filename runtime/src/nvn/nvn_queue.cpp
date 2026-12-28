@@ -37,6 +37,14 @@ extern std::atomic<uint64_t> g_tick_calls, g_yield_calls, g_sleep_calls;
 }
 namespace nx::nvn {
 
+std::atomic<uint64_t> g_last_present_ns{0};
+std::atomic<int> g_last_present_interval{1};
+
+void present_state(uint64_t* last_present_ns, int* interval) {
+    if (last_present_ns) *last_present_ns = g_last_present_ns.load(std::memory_order_relaxed);
+    if (interval) *interval = g_last_present_interval.load(std::memory_order_relaxed);
+}
+
 extern std::atomic<uint64_t> g_linear_uploads;  // nvn_upload.cpp
 
 // A film's cadence as shown: per present, whether a new picture went up (a large pitch-linear upload since the last
@@ -611,7 +619,10 @@ uint64_t pace_present(int interval) {
     }
     uint64_t now = plat::monotonic_ns();
     const uint64_t late = next && now > next ? now - next : 0;
-    if (next > now) plat::sleep_ns(next - now), now = plat::monotonic_ns();
+    if (next > now) {
+        plat::wait_until_ns(next);
+        now = plat::monotonic_ns();
+    }
 
     uint64_t period = uint64_t(interval) * display_period_ns();
 
@@ -659,10 +670,12 @@ void QueuePresentTexture(CPU& c) {
             next_slot ^= 1;
         }
         const uint64_t late = pace_present(w->interval);
+        g_last_present_interval.store(std::max(1, w->interval), std::memory_order_relaxed);
         const int mode = frameskip_mode();
         g_skip_next = mode == 2 ? !skipped : mode == 1 && !skipped && late > display_period_ns() / 8;
     }
     work_from = plat::monotonic_ns();
+    g_last_present_ns.store(work_from, std::memory_order_relaxed);
     uint64_t n = ++g_presents;
     video_cadence(work_from);
     av_sync(work_from);

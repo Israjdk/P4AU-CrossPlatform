@@ -77,9 +77,9 @@ void replay_list(VkCommandBuffer cb, Targets& st, const CmdList& list, int depth
                 break;
             case Cmd::CopyTextureToTexture:
                 draw_end_rendering(cb, 5);
-                if (gpu_profile_on()) gpu_profile_mark(cb, "texture copies");
+                if (gpu_profile_on() || gpu_passes_on()) gpu_profile_mark(cb, "texture copies");
                 replay_copy(cb, c, list);
-                if (gpu_profile_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
+                if (gpu_profile_on() || gpu_passes_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
                 break;
             case Cmd::CopyBufferToTexture:
             case Cmd::ClearTexture:

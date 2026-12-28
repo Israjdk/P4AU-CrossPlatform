@@ -102,7 +102,9 @@ struct ThreadStart {
 };
 
 static void* thread_entry(void* p) {
-    nx::plat::place_fast_cores();
+    // Only the frame-critical threads are pinned (frame_stats.cpp: the game main thread and the replay/present thread,
+    // plus the display tick in hle_vi.cpp). Audio, movie, network and worker threads stay under the scheduler: on a
+    // 2-big-core phone pinning every guest thread there made them contend with the frame threads themselves.
     ThreadStart s = *static_cast<ThreadStart*>(p);
     delete static_cast<ThreadStart*>(p);
     s.fn(s.arg);
@@ -128,8 +130,16 @@ void exit_process(int code) { _exit(code); }
 void leave_game() { _exit(0); }
 
 void sleep_ns(int64_t ns) {
+    if (ns <= 0) return;
     timespec ts{time_t(ns / 1000000000), long(ns % 1000000000)};
-    nanosleep(&ts, nullptr);
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
+}
+
+void wait_until_ns(uint64_t deadline_ns) {
+    timespec ts{time_t(deadline_ns / 1000000000ull), long(deadline_ns % 1000000000ull)};
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
+    }
 }
 
 // Wonder's job system yields after every job item and in its barriers (svc YieldThread; DEBUG.md #44). NX_YIELD=spin:
@@ -893,6 +903,7 @@ extern "C" void android_main(android_app* app) {
     gpu_turbo();
     app->onAppCmd = on_cmd;
     app->onInputEvent = on_input;
+    android_input_start(app);
     // NX_SHOW_WHEN_LOCKED=1 (unattended test runs, tools/wonder_phone_course.sh): shown over the lock screen and turning
     // the screen on, as an alarm app; the phone itself stays locked.
     uint32_t flags = AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN;

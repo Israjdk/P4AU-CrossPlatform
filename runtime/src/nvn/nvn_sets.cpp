@@ -306,6 +306,19 @@ struct Descriptors {
 };
 Descriptors g_sets;
 
+// Descriptor sets already bound in this command buffer: consecutive draws with the same layout, sets and dynamic
+// offsets (the common case for one material) skip vkCmdBindDescriptorSets. Reset at every submit (a new command
+// buffer / split part) and compared by command buffer handle too.
+struct BoundSets {
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkDescriptorSet sets[4] = {};
+    uint32_t noff = 0;
+    uint32_t offsets[64] = {};
+    bool valid = false;
+} g_bound_sets;
+
 // The set cache (docs/nvn/android-perf/PLAN.md R3): a set with the same layout and the same writes as one made earlier
 // in this submit is that set. Every draw allocated and wrote up to four sets (~1,500 allocations and ~5,000 writes per
 // course frame), most of it driver time on Adreno; texture sets repeat across the draws of a material, and buffer sets
@@ -542,10 +555,13 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
     const DrawTextures& t = g_textures;
     for (size_t k = 0; k < t.bindings.size(); k++) {
         auto [s, b] = t.bindings[k];
-        const ResolvedTexture r = k < t.resolved.size() ? t.resolved[k] : ResolvedTexture{};
+        const ResolvedTexture& r = k < t.resolved.size() ? t.resolved[k] : ResolvedTexture{};
         VkDescriptorImageInfo ii{};
         ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        ii.imageView = r.texture ? sampled_view(cb, r.texture, b->image, &r.view, &ii.imageLayout)
+        static const bool trace_video = std::getenv("NX_TRACE_VIDEO") != nullptr;
+        ii.imageView = r.texture ? (r.ready && r.object && r.image && !trace_video
+                                        ? sampled_view_ready(cb, *r.object, *r.image, b->image, &r.view, &ii.imageLayout)
+                                        : sampled_view(cb, r.texture, b->image, &r.view, &ii.imageLayout))
                                  : dummy_view(cb, b->image);
         ii.sampler = r.vk_sampler ? r.vk_sampler : sampler_for(r.sampler, b->image.depth, g_state.depth.depth_test);
         images.push_back(ii);
@@ -597,20 +613,30 @@ void bind_sets(VkCommandBuffer cb, VkPipelineBindPoint point, const ProgramLayou
         uint32_t b = uint32_t(__builtin_ctzll(m));
         offsets[noff++] = d.dynamic >> b & 1 ? d.dynamic_offset[b] : 0;
     }
+    BoundSets& b = g_bound_sets;
+    const bool same = !draw_slow(kSlowEmptySets) && b.valid && b.cb == cb && b.point == point &&
+                      b.layout == layout.layout && std::memcmp(b.sets, d.sets, sizeof b.sets) == 0 &&
+                      b.noff == noff && std::memcmp(b.offsets, offsets, size_t(noff) * sizeof offsets[0]) == 0;
+    if (same) return;
     if (draw_slow(kSlowEmptySets)) {
         p_vkCmdBindDescriptorSets(cb, point, layout.layout, 0, 4, d.sets, noff, offsets);
-        return;
-    }
-    for (uint32_t k = 0; k < 4;) {
-        if (!d.sets[k]) {
-            k++, g_sets_skipped++;
-            continue;
+    } else {
+        for (uint32_t k = 0; k < 4;) {
+            if (!d.sets[k]) {
+                k++, g_sets_skipped++;
+                continue;
+            }
+            uint32_t n = 1;
+            while (k + n < 4 && d.sets[k + n]) n++;
+            p_vkCmdBindDescriptorSets(cb, point, layout.layout, k, n, d.sets + k, k == 0 ? noff : 0, offsets);
+            k += n;
         }
-        uint32_t n = 1;
-        while (k + n < 4 && d.sets[k + n]) n++;
-        p_vkCmdBindDescriptorSets(cb, point, layout.layout, k, n, d.sets + k, k == 0 ? noff : 0, offsets);
-        k += n;
     }
+    b = {};
+    b.cb = cb, b.point = point, b.layout = layout.layout, b.valid = true;
+    std::memcpy(b.sets, d.sets, sizeof b.sets);
+    b.noff = noff;
+    std::memcpy(b.offsets, offsets, size_t(noff) * sizeof offsets[0]);
 }
 
 // Texture bindings of a program's stages and their handles, into g_textures. kNeedBreak: one needs a transfer or a
@@ -630,6 +656,11 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
     t.handles.assign(t.bindings.size(), 0);
     t.resolved.assign(t.bindings.size(), ResolvedTexture{});
     const uint64_t submit_ns = submit_start_ns();
+    // A draw often samples the same texture from both stages (or through several slots): sampled_ready runs the
+    // content check and state test once per distinct texture of the draw.
+    uint64_t ready_keys[16] = {};
+    bool ready_vals[16] = {};
+    size_t ready_n = 0;
     for (size_t k = 0; k < t.bindings.size(); k++) {
         auto [s, b] = t.bindings[k];
         int st = api_stage(s->stage);
@@ -644,10 +675,11 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
         t.handles[k] = handle;
         ResolvedTexture& r = t.resolved[k];
         uint64_t texture = 0;
+        Texture* obj = nullptr;
         // A pool entry naming a texture that no longer exists samples the dummy, like no texture: it ended the
         // render pass at every draw (~1.4M times in a run, docs/nvn/DEBUG.md #34).
         if (HandleSlot* slot = handle_slot(handle)) {
-            if (slot->object) texture = slot->texture, slot->object->last_sampled = submit_ns;
+            if (slot->object) texture = slot->texture, obj = slot->object, obj->last_sampled = submit_ns;
             r.sampler = slot->sampler, r.view = slot->view;
             // The same for every draw (a cache key built per binding otherwise, nvn_sampler.cpp). NX_LOD_BIAS applies
             // to the 3D draws only: those that test depth.
@@ -657,29 +689,53 @@ uint32_t gather_textures(const std::vector<const ShaderInfo*>& shaders) {
             r.vk_sampler = vk;
         } else {
             lookup_handle(handle, texture, r.sampler, &r.view);
-            if (Texture* sampled = texture ? get<Texture>(texture) : nullptr)
-                sampled->last_sampled = submit_ns;
-            else
-                texture = 0;
+            if (texture) {
+                obj = get<Texture>(texture);
+                if (obj) obj->last_sampled = submit_ns;
+                else texture = 0;
+            }
         }
         r.texture = texture;
-        if (texture ? !sampled_ready(texture) : !dummy_ready(b->image)) out |= kNeedBreak;
-        if (!texture) continue;
-        GpuImage* img = image_of(texture);
-        // Sampling one of the open pass's targets (a depth buffer read back by the character lighting) needs what
-        // was rendered stored first: a fresh pass. SetRenderTargets used to end every pass, which did this by chance
-        // (docs/nvn/DEBUG.md #35). Only when a draw of this pass wrote it (pass_wrote, nvn_draw.cpp).
-        if (pass_wrote(img)) out |= kNeedBreak;
-        if (clears_pending_image(img)) out |= kNeedBreak | kSampledPending;
+        r.object = obj;
+        if (texture) {
+            // image_of() creates the GPU image on first use (a texture not yet uploaded still needs a pass break).
+            GpuImage* img = image_of(texture);
+            r.image = img;
+            bool ready = false, cached = false;
+            for (size_t i = 0; i < ready_n; i++)
+                if (ready_keys[i] == texture) {
+                    ready = ready_vals[i], cached = true;
+                    break;
+                }
+            if (!cached) {
+                ready = sampled_ready_obj(obj, img);
+                if (ready_n < sizeof ready_keys / sizeof ready_keys[0])
+                    ready_keys[ready_n] = texture, ready_vals[ready_n] = ready, ready_n++;
+            }
+            r.ready = ready;
+            if (!ready) out |= kNeedBreak;
+            // Sampling one of the open pass's targets (a depth buffer read back by the character lighting) needs what
+            // was rendered stored first: a fresh pass. SetRenderTargets used to end every pass, which did this by
+            // chance (docs/nvn/DEBUG.md #35). Only when a draw of this pass wrote it (pass_wrote, nvn_draw.cpp).
+            if (img && pass_wrote(img)) out |= kNeedBreak;
+            if (img && clears_pending_image(img)) out |= kNeedBreak | kSampledPending;
+        } else if (!dummy_ready(b->image)) {
+            out |= kNeedBreak;
+        }
     }
     return out;
 }
 
 // The zero stream (vertex binding 15): one per submit instead of 64 bytes per draw. Host bytes that never change, so
 // dedup may share them.
+Upload g_zero_stream;
+bool g_zero_ready = false;
 Upload zero_stream() {
     static const uint8_t zeros[64] = {};
-    if (!draw_slow(kSlowUploads)) return dedup_upload(zeros, sizeof zeros, sizeof zeros, 16);
+    if (!draw_slow(kSlowUploads)) {
+        if (!g_zero_ready) g_zero_stream = dedup_upload(zeros, sizeof zeros, sizeof zeros, 16), g_zero_ready = true;
+        return g_zero_stream;
+    }
     Upload z = upload_alloc(64, 16);
     std::memset(z.ptr, 0, 64);
     return z;
@@ -706,6 +762,8 @@ void sets_begin_submit() {
     handles_reset();
     g_set_generation++, g_set_used = 0, g_set_arena.clear();
     g_support_used = g_constants_used = 0;
+    g_bound_sets.valid = false;
+    g_zero_ready = false;
 }
 
 void sets_log() {

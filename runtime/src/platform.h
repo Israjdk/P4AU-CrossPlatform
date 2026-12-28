@@ -19,6 +19,12 @@ constexpr bool kDiagnostics = true;
 #endif
 
 // ---- memory: fixed-address reservations (guest pointers are host pointers) ----
+// A guest range could not be reserved at its fixed address (on Windows a randomised DLL/ASLR image sometimes lands
+// there). memory_init throws this before any thread or device exists; the Windows entry point relaunches itself.
+struct AddressCollision {
+    uint64_t addr, size;
+    const char* what;
+};
 bool reserve(uint64_t addr, uint64_t size);  // exactly at addr, no access
 bool commit(uint64_t addr, uint64_t size);   // read/write
 void decommit(uint64_t addr, uint64_t size);
@@ -29,6 +35,8 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size);
 [[noreturn]] void exit_thread();
 [[noreturn]] void exit_process(int code);
 void sleep_ns(int64_t ns);
+// Sleep until monotonic_ns() >= deadline_ns. Absolute timers where the platform has them (no accumulated wake drift).
+void wait_until_ns(uint64_t deadline_ns);
 void yield();
 void set_thread_name(const char* name);
 int64_t current_thread_id();  // the host OS thread id
@@ -79,16 +87,23 @@ struct PadState {
     uint64_t buttons_edge = 0;  // NpadButton bits pressed this frame (edge: just went down)
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
+// 0 Nintendo/Switch, 1 Xbox/PC, 2 PlayStation, 3 keyboard keycaps (Linux/Android generated atlas; no controller or
+// physical keyboard active). NX_GAMEPAD_LAYOUT can force any of them.
+int controller_layout();
 void read_pad(PadState& p);  // player 1
 // Player 2's own host pad (hid_input.h): the second XInput controller on Windows; true while it is connected. False
 // elsewhere, where every host pad and the touch controls drive player 1 (input_script.cpp has that fallback).
 bool read_pad2(PadState& p);
-// Touch controls to draw over the picture (touch_layout.cpp, platform_android_input.cpp): circles at x, y (0..1
-// across the landscape screen), radius r (a fraction of its height), opacity alpha, and a label drawn in the middle
-// (touch_label(): up to two glyphs of kFont in nvn/nvn_present.cpp; 0 none). 0 where nothing is drawn.
+// Touch controls to draw over the picture (touch_layout.cpp, platform_android_input.cpp): shapes at x, y (0..1
+// across the landscape screen), radius r (a fraction of its height), opacity alpha, a label drawn in the middle
+// (touch_label(): up to six glyphs of kFont in tools/shaders/present/overlay.glsl; 0 none), and the look: style
+// (TouchStyle), kind (TouchShape) and pressed (0/1). 0 shapes where nothing is drawn.
 struct OverlayShape {
     float x, y, r, alpha;
     uint32_t label = 0;
+    uint8_t style = 0;
+    uint8_t kind = 0;
+    uint8_t pressed = 0;
 };
 size_t touch_overlay(OverlayShape* out, size_t max);
 // Performance hints (perf_hint.cpp; Android ADPF, nothing elsewhere): the calling thread takes part in making frames;

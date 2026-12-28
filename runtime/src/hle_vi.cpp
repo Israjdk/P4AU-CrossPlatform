@@ -59,11 +59,15 @@ std::shared_ptr<EventState> g_vsync = std::make_shared<EventState>();
 
 void vsync_thread() {
     plat::set_thread_name("vsync");
+#if defined(__ANDROID__)
+    plat::place_fast_cores();  // keep the 60 Hz display tick off the little cores: wake jitter here shows as frame pacing
+#endif
     uint64_t next = plat::monotonic_ns();
     for (;;) {
         next += display_period_ns();
-        int64_t wait = int64_t(next - plat::monotonic_ns());
-        if (wait > 0) plat::sleep_ns(wait);
+        const uint64_t now = plat::monotonic_ns();
+        if (next > now + display_period_ns()) next = now + display_period_ns();  // no burst catch-up after a stall
+        if (next > now) plat::wait_until_ns(next);
         g_vsync->signaled = true;
         notify_all();
     }

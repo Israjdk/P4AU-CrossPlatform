@@ -44,6 +44,7 @@ struct KeyEntry {
 
 // The map in use. Main thread only: platform_linux samples it there and the debug menu edits it there.
 // Player 1 (keymap.txt):
+uint64_t keymap_generation();  // bumped whenever the P1 map changes (keyboard HUD keycaps refresh)
 void keymap_reset_defaults();  // the historical WASD/arrows/Space/Shift/J/K/Q/E/Z/C/Enter/Esc layout
 bool keymap_load(const std::string& path);  // false when the file is missing or has no usable line (defaults stay)
 bool keymap_save(const std::string& path);

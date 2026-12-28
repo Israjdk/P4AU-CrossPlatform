@@ -757,40 +757,54 @@ struct VerifiedLevel {
     uint64_t off = 0, size = 0;
     uint32_t bs = 0;
     std::vector<uint8_t> hashes;  // the previous level: one SHA-256 per block of this one
-    // cache
+    // Cache window and per-block verification. Loading a whole 4 MB chunk and hashing every block of it up front
+    // made the first read of a film (its 58 KB moov box) and every chunk boundary stall the game thread for tens of
+    // milliseconds (SHA-256 of 4 MB + the NSP read). A 256 KB window is already enough to amortise the NSP read,
+    // and only the blocks actually read are checked, so a small read costs one block hash.
+    static constexpr uint64_t kWindow = 256u << 10;
     uint64_t c_start = ~0ull;
     std::vector<uint8_t> cache;
+    std::vector<uint8_t> verified;  // one flag per block in cache
     std::vector<uint8_t> pad;
 
     void load(uint64_t start) {
-        uint64_t chunk = std::max<uint64_t>(kChunk / bs, 1) * bs;
-        c_start = start / chunk * chunk;
-        size_t n = size_t(std::min<uint64_t>(chunk, size - c_start));
+        const uint64_t window = (std::max<uint64_t>(kWindow, bs) + bs - 1) / bs * bs;
+        c_start = start / window * window;
+        size_t n = size_t(std::min<uint64_t>(window, size - c_start));
+        n = (n + bs - 1) / bs * bs;
+        if (c_start + n > size) n = size_t(size - c_start);
         cache.resize(n);
         st->read(off + c_start, cache.data(), n);
-        for (size_t b = 0; b < n; b += bs) {
-            uint64_t blk = (c_start + b) / bs;
-            if ((blk + 1) * 32 > hashes.size()) fail("RomFS hash table too short");
-            uint8_t d[32];
-            size_t m = std::min<size_t>(bs, n - b);
-            if (m == bs) {
-                sha256(cache.data() + b, bs, d);
-            } else {  // last block: zero padded
-                pad.assign(bs, 0);
-                std::memcpy(pad.data(), cache.data() + b, m);
-                sha256(pad.data(), bs, d);
-            }
-            if (std::memcmp(d, hashes.data() + blk * 32, 32) != 0)
-                fail("RomFS block %llu fails its SHA-256 check (wrong title key, wrong base/update pair, or a damaged NSP)",
-                     (unsigned long long)blk);
+        verified.assign((n + bs - 1) / bs, 0);
+    }
+    void verify_block(uint64_t blk, size_t b) {
+        uint8_t d[32];
+        const size_t m = std::min<size_t>(bs, cache.size() - b);
+        if (m == bs) {
+            sha256(cache.data() + b, bs, d);
+        } else {  // last block: zero padded
+            pad.assign(bs, 0);
+            std::memcpy(pad.data(), cache.data() + b, m);
+            sha256(pad.data(), bs, d);
         }
+        if (std::memcmp(d, hashes.data() + blk * 32, 32) != 0)
+            fail("RomFS block %llu fails its SHA-256 check (wrong title key, wrong base/update pair, or a damaged NSP)",
+                 (unsigned long long)blk);
+        verified[b / bs] = 1;
     }
     void read(uint64_t pos, void* dst, size_t n) {
         if (pos + n > size) fail("read past the end of the RomFS");
         uint8_t* out = static_cast<uint8_t*>(dst);
         while (n) {
             if (c_start == ~0ull || pos < c_start || pos >= c_start + cache.size()) load(pos);
-            size_t in = size_t(pos - c_start), m = std::min(n, cache.size() - in);
+            const size_t in = size_t(pos - c_start), m = std::min(n, cache.size() - in);
+            const size_t b0 = in / bs, b1 = (in + m - 1) / bs;
+            for (size_t b = b0; b <= b1; b++) {
+                if (verified[b]) continue;
+                const uint64_t blk = c_start / bs + b;
+                if ((blk + 1) * 32 > hashes.size()) fail("RomFS hash table too short");
+                verify_block(blk, b * bs);
+            }
             std::memcpy(out, cache.data() + in, m);
             out += m, pos += m, n -= m;
         }

@@ -40,6 +40,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "controller_icons.h"
 #include "kernel.h"
 #include "platform.h"
 #include "platform_android.h"
@@ -47,6 +48,18 @@
 
 // Android input: game controllers and touch (split from platform_android.cpp).
 namespace nx::plat {
+
+std::atomic<int> g_android_pad_layout{0};
+std::atomic<bool> g_android_pad_connected{false};
+std::atomic<bool> g_android_keyboard_active{false};
+
+int controller_layout() {
+    const int o = controller_layout_override();
+    if (o >= 0) return o;
+    if (g_android_pad_connected.load(std::memory_order_relaxed))
+        return g_android_pad_layout.load(std::memory_order_relaxed);
+    return g_android_keyboard_active.load(std::memory_order_relaxed) ? 3 : 0;
+}
 
 // ---- input: game controllers + touch --------------------------------------------------------------------------
 // Touch: left half = virtual stick (relative to where the finger went down); right half = four buttons in a
@@ -62,6 +75,10 @@ int32_t g_pad_dev[2] = {-1, -1};
 JavaVM* g_vm = nullptr;
 jclass g_input_dev_cls = nullptr;
 jmethodID g_get_dev_mid = nullptr;
+jmethodID g_get_dev_ids_mid = nullptr;
+jmethodID g_get_name_mid = nullptr;
+jmethodID g_get_sources_mid = nullptr;
+bool g_layout_polled = false;
 
 void init_jni(android_app* app) {
     if (g_get_dev_mid || !app || !app->activity || !app->activity->vm) return;
@@ -79,9 +96,104 @@ void init_jni(android_app* app) {
     if (cls) {
         g_input_dev_cls = static_cast<jclass>(env->NewGlobalRef(cls));
         g_get_dev_mid = env->GetStaticMethodID(g_input_dev_cls, "getDevice", "(I)Landroid/view/InputDevice;");
+        g_get_dev_ids_mid = env->GetStaticMethodID(g_input_dev_cls, "getDeviceIds", "()[I");
+        g_get_name_mid = env->GetMethodID(g_input_dev_cls, "getName", "()Ljava/lang/String;");
+        g_get_sources_mid = env->GetMethodID(g_input_dev_cls, "getSources", "()I");
         env->DeleteLocalRef(cls);
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_vm->DetachCurrentThread();
+}
+
+// The HUD and bindings follow the controller in use: PlayStation -> 2, Xbox/generic -> 1, none or Nintendo -> 0.
+// Android's InputDevice gives us the connected pads even before the first button is pressed.
+void poll_pad_layout() {
+    if (!g_vm || !g_input_dev_cls || !g_get_dev_ids_mid || !g_get_dev_mid) return;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    jint st = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) {
+        if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+        attached = true;
+    } else if (st != JNI_OK || !env) {
+        return;
+    }
+    int chosen_id = -1, chosen_kind = -1, backup_id = -1, backup_kind = -1;
+    std::string chosen_name, backup_name;
+    jintArray ids = static_cast<jintArray>(env->CallStaticObjectMethod(g_input_dev_cls, g_get_dev_ids_mid));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        ids = nullptr;
+    }
+    if (ids) {
+        const jsize n = env->GetArrayLength(ids);
+        std::vector<jint> arr(size_t(n > 0 ? n : 0));
+        if (n > 0) env->GetIntArrayRegion(ids, 0, n, arr.data());
+        for (jint id : arr) {
+            jobject dev = env->CallStaticObjectMethod(g_input_dev_cls, g_get_dev_mid, id);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                if (dev) env->DeleteLocalRef(dev);
+                continue;
+            }
+            if (!dev) continue;
+            bool is_pad = true;
+            if (g_get_sources_mid) {
+                jint src = env->CallIntMethod(dev, g_get_sources_mid);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                } else if ((src & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK)) == 0) {
+                    is_pad = false;
+                }
+            }
+            if (!is_pad) {
+                env->DeleteLocalRef(dev);
+                continue;
+            }
+            std::string name;
+            if (g_get_name_mid) {
+                jstring js = static_cast<jstring>(env->CallObjectMethod(dev, g_get_name_mid));
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    js = nullptr;
+                }
+                if (js) {
+                    const char* s = env->GetStringUTFChars(js, nullptr);
+                    if (s) {
+                        name = s;
+                        env->ReleaseStringUTFChars(js, s);
+                    }
+                    env->DeleteLocalRef(js);
+                }
+            }
+            env->DeleteLocalRef(dev);
+            int kind = controller_layout_from_name(name.c_str());
+            if (kind < 0) kind = 1;  // generic controller: Xbox/PC labels
+            if (id == g_pad_dev[0]) {
+                chosen_id = id, chosen_kind = kind, chosen_name = name;
+                break;
+            }
+            if (id == g_pad_dev[1]) {
+                backup_id = id, backup_kind = kind, backup_name = name;
+            } else if (chosen_id < 0) {
+                chosen_id = id, chosen_kind = kind, chosen_name = name;
+            }
+        }
+        env->DeleteLocalRef(ids);
+    }
+    if (chosen_id < 0 && backup_id >= 0) {
+        chosen_id = backup_id, chosen_kind = backup_kind, chosen_name = backup_name;
+    }
+    const bool connected = chosen_id >= 0;
+    const int layout = connected ? chosen_kind : 0;
+    g_android_pad_connected.store(connected, std::memory_order_relaxed);
+    const int prev = g_android_pad_layout.exchange(layout, std::memory_order_relaxed);
+    if (prev != layout || !g_layout_polled) {
+        g_layout_polled = true;
+        log("hid: controller %s (%d: %s)%s%s", connected ? "connected" : "none", layout,
+            layout == 2 ? "PlayStation" : layout == 1 ? "Xbox/PC" : "Nintendo/Switch", chosen_name.empty() ? "" : ": ",
+            chosen_name.c_str());
+    }
     if (attached) g_vm->DetachCurrentThread();
 }
 
@@ -131,6 +243,7 @@ struct Touch {
     float x0, y0, x, y;
     Stick stick;
     uint64_t button;
+    int button_index;  // piece in touch_buttons() (highlight; a macro lights only itself)
     uint64_t down_ns;
     bool dpad;
 };
@@ -138,26 +251,32 @@ std::vector<Touch> g_touches;
 // A quick tap still reaches the game: a button let go sooner than kMinHoldNs after it went down stays held until
 // then, unless tapped again (so fast button mashing always registers distinct presses).
 struct Latch {
-    uint64_t button, until_ns;
+    uint64_t button;
+    int button_index;
+    uint64_t until_ns;
 };
 std::vector<Latch> g_latched;
 constexpr uint64_t kMinHoldNs = 25'000'000;
 
 void release_touch(const Touch& t, uint64_t now) {
-    if (t.button && now < t.down_ns + kMinHoldNs) g_latched.push_back({t.button, t.down_ns + kMinHoldNs});
+    if (t.button && now < t.down_ns + kMinHoldNs)
+        g_latched.push_back({t.button, t.button_index, t.down_ns + kMinHoldNs});
 }
 float g_w = 1, g_h = 1;
 bool g_gamepad = false;  // the last input came from a controller: the drawn touch controls hide
 uint64_t g_last_touch_ns = 0;  // the drawn controls dim after kTouchIdleNs without a touch
 constexpr uint64_t kTouchIdleNs = 8'000'000'000;
-
-bool gamepad_swap_abxy() {
-    static const bool swap = [] {
-        const char* e = std::getenv("NX_GAMEPAD_LAYOUT");
-        return e && std::strcmp(e, "1") == 0;
-    }();
-    return swap;
-}
+// Fixed-stick double-tap dash (NX_TOUCH_STICK_FIXED): two taps on the same side of the stick (left or right of its
+// fixed centre) start a short synthetic left-stick double tap in that direction, so the game's dash triggers even
+// without dragging the stick. Vertical input (jump) keeps its normal behaviour.
+int g_stick_tap_side = 0;
+uint64_t g_stick_tap_ns = 0;
+int g_dash_side = 0;
+uint64_t g_dash_start_ns = 0;
+constexpr uint64_t kDashTapWindowNs = 320'000'000;
+constexpr uint64_t kDashPress1Ns = 50'000'000;
+constexpr uint64_t kDashGapEndNs = 84'000'000;
+constexpr uint64_t kDashTotalNs = 184'000'000;
 
 float stick_sens() {
     static const float s = [] {
@@ -182,7 +301,7 @@ float camera_sens() {
 }
 
 uint64_t key_to_button(int32_t k) {
-    if (gamepad_swap_abxy()) {
+    if (controller_layout() != 0) {
         switch (k) {
             case AKEYCODE_BUTTON_A:
             case AKEYCODE_BUTTON_3: return kA;  // bottom face button (Cross / A)
@@ -232,9 +351,23 @@ uint64_t key_to_button(int32_t k) {
         case AKEYCODE_DPAD_RIGHT: return kRight;
         case AKEYCODE_DPAD_DOWN: return kDown;
         case AKEYCODE_BACK: return kMinus;
-        // A keyboard: Enter / Space confirm (A), Escape goes back (B). (Some tablets keep BUTTON_B for their stylus.)
-        case AKEYCODE_ENTER: case AKEYCODE_NUMPAD_ENTER: case AKEYCODE_SPACE: case AKEYCODE_DPAD_CENTER: return kA;
-        case AKEYCODE_ESCAPE: return kB;
+        // Physical keyboard: same defaults as PC (WASD/arrows, Space, Shift, J/K, Q/E, Z/C, Enter, Esc).
+        case AKEYCODE_W: return kUp;
+        case AKEYCODE_S: return kDown;
+        case AKEYCODE_A: return kLeft;
+        case AKEYCODE_D: return kRight;
+        case AKEYCODE_J: return kX;
+        case AKEYCODE_K: return kY;
+        case AKEYCODE_Q: return kL;
+        case AKEYCODE_E: return kR;
+        case AKEYCODE_Z: return kZL;
+        case AKEYCODE_C: return kZR;
+        case AKEYCODE_SHIFT_LEFT: case AKEYCODE_SHIFT_RIGHT: return kB;
+        // A keyboard follows the PC keymap shown by the generated HUD keycaps: Space = A, Shift = B, Enter = +,
+        // Escape = - (and D-pad center still confirms). Some tablets keep BUTTON_B for their stylus.
+        case AKEYCODE_SPACE: case AKEYCODE_DPAD_CENTER: return kA;
+        case AKEYCODE_ENTER: case AKEYCODE_NUMPAD_ENTER: return kPlus;
+        case AKEYCODE_ESCAPE: return kMinus;
         default: return 0;
     }
 }
@@ -256,12 +389,15 @@ int32_t on_input(android_app* app, AInputEvent* e) {
     int32_t src = AInputEvent_getSource(e);
     int32_t dev = AInputEvent_getDeviceId(e);
     if (type == AINPUT_EVENT_TYPE_KEY) {
+        const bool is_pad_src =
+            (src & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK | AINPUT_SOURCE_DPAD)) != 0;
+        if (is_pad_src && dev != g_pad_dev[0] && dev != g_pad_dev[1]) poll_pad_layout();
         uint64_t b = key_to_button(AKeyEvent_getKeyCode(e));
         if (!b) return 0;
         int32_t action = AKeyEvent_getAction(e);
-        const bool is_pad_src =
-            (src & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK | AINPUT_SOURCE_DPAD)) != 0;
         if (!is_pad_src) {
+            g_android_keyboard_active.store(true, std::memory_order_relaxed);
+            g_gamepad = false;
             if (action == AKEY_EVENT_ACTION_DOWN)
                 g_kbd_buttons.buttons |= b;
             else if (action == AKEY_EVENT_ACTION_UP)
@@ -270,6 +406,7 @@ int32_t on_input(android_app* app, AInputEvent* e) {
         }
         int slot = slot_for_device(dev, action == AKEY_EVENT_ACTION_DOWN);
         if (slot < 0) return 0;
+        g_android_keyboard_active.store(false, std::memory_order_relaxed);
         g_gamepad = true;
         if (action == AKEY_EVENT_ACTION_DOWN)
             g_pads[slot].buttons |= b;
@@ -316,6 +453,7 @@ int32_t on_input(android_app* app, AInputEvent* e) {
         const bool active = (lx || ly || rx || ry || motion_btns != 0);
         int slot = slot_for_device(dev, active);
         if (slot < 0) return 0;
+        g_android_keyboard_active.store(false, std::memory_order_relaxed);
         g_gamepad = true;
         PadState& dst = g_pads[slot];
         dst.lx = lx;
@@ -338,25 +476,48 @@ int32_t on_input(android_app* app, AInputEvent* e) {
     }
     if (kind == AMOTION_EVENT_ACTION_DOWN || kind == AMOTION_EVENT_ACTION_POINTER_DOWN) {
         float x = AMotionEvent_getX(e, index), y = AMotionEvent_getY(e, index);
+        g_android_keyboard_active.store(false, std::memory_order_relaxed);
         g_gamepad = false;
-        size_t drawn = 0;
-        touch_buttons(drawn);
+        const bool drawn = touch_has_layout();
         if (drawn) {  // a drawn layout (touch_layout.cpp): its buttons first, the rest of the left half is the stick
-            uint64_t b = touch_hit(x / g_w, y / g_h, g_w / g_h);
+            TouchHit hit = touch_hit(x / g_w, y / g_h, g_w / g_h);
+            const uint64_t b = hit.buttons;
             if (b) {
                 g_latched.erase(std::remove_if(g_latched.begin(), g_latched.end(),
                                                [&](const Latch& l) { return (l.button & b) != 0; }),
                                 g_latched.end());
             }
-            bool dpad = (b & (kUp | kDown | kLeft | kRight)) != 0;
             bool left = !b && touch_stick_side(x / g_w);
             Stick stick = b ? kNoStick : left ? kLeftStick : touch_right_stick() ? kRightStick : kNoStick;
-            if (b || stick) g_touches.push_back({AMotionEvent_getPointerId(e, index), x, y, x, y, stick, b, now, dpad});
+            if (stick == kLeftStick && touch_stick_fixed()) {
+                float sx, sy, sr;
+                touch_stick_rest(sx, sy, sr);
+                const float dx = x - sx * g_w, dy = y - sy * g_h, band = sr * g_h * 0.18f;
+                // Only the left/right sides of the stick (not its up/jump area) count for a dash.
+                const int side = std::abs(dx) > std::abs(dy) && std::abs(dx) > band ? (dx < 0 ? -1 : 1) : 0;
+                if (side != 0) {
+                    if (g_stick_tap_side == side && now - g_stick_tap_ns <= kDashTapWindowNs) {
+                        g_dash_side = side;
+                        g_dash_start_ns = now;
+                        g_stick_tap_side = 0;
+                        g_stick_tap_ns = 0;
+                    } else {
+                        g_stick_tap_side = side;
+                        g_stick_tap_ns = now;
+                    }
+                } else {
+                    g_stick_tap_side = 0;
+                    g_stick_tap_ns = 0;
+                }
+            }
+            if (b || stick)
+                g_touches.push_back({AMotionEvent_getPointerId(e, index), x, y, x, y, stick, b, hit.index, now,
+                                     hit.dpad});
         } else {
             bool left = x < g_w * 0.5f;
             uint64_t b = left ? 0 : touch_button(x, y);
             g_touches.push_back({AMotionEvent_getPointerId(e, index), x, y, x, y, left ? kLeftStick : kNoStick,
-                                 b, now, false});
+                                 b, -1, now, false});
         }
     } else if (kind == AMOTION_EVENT_ACTION_UP || kind == AMOTION_EVENT_ACTION_POINTER_UP ||
                kind == AMOTION_EVENT_ACTION_CANCEL) {
@@ -378,17 +539,19 @@ int32_t on_input(android_app* app, AInputEvent* e) {
                 if (t.id == id) {
                     t.x = AMotionEvent_getX(e, k);
                     t.y = AMotionEvent_getY(e, k);
-                    if (drawn && t.stick == kNoStick) {
-                        uint64_t hit = touch_hit(t.x / g_w, t.y / g_h, g_w / g_h);
+                    if (touch_has_layout() && t.stick == kNoStick) {
+                        TouchHit hit = touch_hit(t.x / g_w, t.y / g_h, g_w / g_h);
                         if (t.dpad) {
                             constexpr uint64_t kDpadMask = kUp | kDown | kLeft | kRight;
-                            if (hit & kDpadMask) {
-                                t.button = hit & kDpadMask;
+                            if (hit.dpad) {
+                                t.button = hit.buttons & kDpadMask;
+                                t.button_index = hit.index;
                             } else {
                                 float cx = 0, cy = 0;
                                 int dn = 0;
                                 for (size_t bi = 0; bi < drawn; bi++)
-                                    if (btns[bi].button & kDpadMask) cx += btns[bi].x, cy += btns[bi].y, dn++;
+                                    if (btns[bi].shape == kShapeDpad)
+                                        cx += btns[bi].x, cy += btns[bi].y, dn++;
                                 if (dn > 0) {
                                     cx /= dn, cy /= dn;
                                     float dx = (t.x / g_w - cx) * (g_w / g_h), dy = t.y / g_h - cy;
@@ -399,12 +562,13 @@ int32_t on_input(android_app* app, AInputEvent* e) {
                                         else if (dx < -0.38f * dist) dir |= kLeft;
                                         if (dy > 0.38f * dist) dir |= kDown;
                                         else if (dy < -0.38f * dist) dir |= kUp;
-                                        if (dir) t.button = dir;
+                                        if (dir) t.button = dir, t.button_index = -1;
                                     }
                                 }
                             }
-                        } else if (hit) {
-                            t.button = hit;
+                        } else if (hit.index >= 0) {
+                            t.button = hit.buttons;
+                            t.button_index = hit.index;
                         }
                     }
                 }
@@ -420,6 +584,12 @@ bool headless() {  // NX_HEADLESS (platform.h)
 
 void read_pad(PadState& p) {
     std::lock_guard lk(g_in);
+    static uint64_t next_layout_poll = 0;
+    const uint64_t now_ns = monotonic_ns();
+    if (now_ns >= next_layout_poll) {
+        next_layout_poll = now_ns + 1'000'000'000ull;
+        poll_pad_layout();
+    }
     p.buttons |= g_pads[0].buttons | g_kbd_buttons.buttons;
     if (g_pads[0].lx || g_pads[0].ly) {
         p.lx = g_pads[0].lx;
@@ -427,15 +597,26 @@ void read_pad(PadState& p) {
     }
     p.rx = g_pads[0].rx;
     p.ry = g_pads[0].ry;
-    float radius = std::max(1.f, g_h * 0.12f);
-    size_t drawn = 0;
-    touch_buttons(drawn);
+    float rest_x = 0, rest_y = 0, rest_r = kStickRing;
+    touch_stick_rest(rest_x, rest_y, rest_r);
+    const float radius = std::max(1.f, g_h * rest_r);  // the stick's travel matches the ring the editor drew
     const uint64_t now = monotonic_ns();
     g_latched.erase(std::remove_if(g_latched.begin(), g_latched.end(), [&](const Latch& l) { return now >= l.until_ns; }),
                     g_latched.end());
     for (const auto& l : g_latched) p.buttons |= l.button;
+    const bool stick_fixed = touch_stick_fixed();
     for (const auto& t : g_touches) {
-        float dx = (t.x - t.x0) / radius, dy = (t.y - t.y0) / radius;
+        float dx, dy;
+        if (t.stick == kLeftStick && stick_fixed) {
+            // The stick stays at its ring's place: the touch is an offset from that fixed centre (clamped to the ring).
+            dx = (t.x - rest_x * g_w) / radius;
+            dy = (t.y - rest_y * g_h) / radius;
+            const float len = std::hypot(dx, dy);
+            if (len > 1.0f) dx /= len, dy /= len;
+        } else {
+            dx = (t.x - t.x0) / radius;
+            dy = (t.y - t.y0) / radius;
+        }
         if (t.stick == kLeftStick) {
             float sx = dx * stick_sens();
             float sy = -dy * stick_sens();
@@ -443,7 +624,7 @@ void read_pad(PadState& p) {
             p.ly = int32_t(std::clamp(sy, -1.f, 1.f) * kStickMax);
             // A drawn layout's stick pushed nearly all the way may hold a button too (Wonder: Y, dash), so running
             // needs no second thumb on the right side.
-            if (drawn && std::abs(dx) > 0.85f) p.buttons |= touch_stick_full_button();
+            if (touch_has_layout() && std::abs(dx) > 0.85f) p.buttons |= touch_stick_full_button();
         } else if (t.stick == kRightStick) {
             float sx = dx * camera_sens();
             float sy = -dy * camera_sens();
@@ -451,6 +632,16 @@ void read_pad(PadState& p) {
             p.ry = int32_t(std::clamp(sy, -1.f, 1.f) * kStickMax);
         } else {
             p.buttons |= t.button;
+        }
+    }
+    if (g_dash_side) {
+        const uint64_t t = now - g_dash_start_ns;
+        if (t >= kDashTotalNs) {
+            g_dash_side = 0;
+        } else {
+            const bool press = t < kDashPress1Ns || (t >= kDashGapEndNs && t < kDashTotalNs);
+            p.lx = press ? int32_t(g_dash_side * kStickMax) : 0;
+            p.ly = 0;
         }
     }
     input_script(p);  // NX_INPUT_SCRIPT (config.txt): scripted runs on the phone, as on the Mac
@@ -481,45 +672,76 @@ bool read_pad2(PadState& p) {
     return true;
 }
 
-// The drawn layout's buttons (brighter while pressed) and the stick under the thumb; nothing while a controller is
-// in use or for games without a drawn layout.
+// The drawn layout's buttons (pressed ones stand out) and the stick under the thumb; nothing while a controller is
+// in use or for games without a drawn layout. The style comes from NX_TOUCH_STYLE (touch_layout.cpp).
 size_t touch_overlay(OverlayShape* out, size_t max) {
+    std::lock_guard lk(g_in);
+    if (!touch_has_layout() || g_gamepad || !touch_enabled() || touch_hidden()) return 0;
     size_t n = 0, k = 0;
     const TouchButton* b = touch_buttons(n);
-    if (!n) return 0;
-    std::lock_guard lk(g_in);
-    if (g_gamepad || !touch_enabled() || touch_hidden()) return 0;
+    const uint8_t style = uint8_t(touch_style());
     // Dimmed to a third while nobody touches the screen (cutscenes, videos), back at once on the next touch.
     const bool idle = g_touches.empty() && monotonic_ns() - g_last_touch_ns > kTouchIdleNs;
     const float shade = touch_opacity_scale() * (idle ? 0.35f : 1.0f);
     const Touch* stick = nullptr;
     const Touch* camera = nullptr;
-    uint64_t held = 0;
     for (const auto& t : g_touches) {
         if (t.stick == kLeftStick) stick = &t;
         if (t.stick == kRightStick) camera = &t;
-        held |= t.button;
     }
-    for (const auto& l : g_latched) held |= l.button;
-    for (size_t i = 0; i < n && k < max; i++)
-        out[k++] = {b[i].x, b[i].y, b[i].r, std::min(1.0f, (held & b[i].button ? 0.5f : 0.2f) * shade), b[i].label};
-    // A stick under the thumb: its ring where the finger went down and the knob where it is now.
-    auto draw_stick = [&](const Touch& t) {
+    for (size_t i = 0; i < n && k < max; i++) {
+        bool pressed = false;
+        for (const auto& t : g_touches) {
+            if (t.button_index == int(i) || (t.dpad && b[i].shape == kShapeDpad && (t.button & b[i].button))) {
+                pressed = true;
+                break;
+            }
+        }
+        if (!pressed)
+            for (const auto& l : g_latched)
+                if (l.button_index == int(i)) {
+                    pressed = true;
+                    break;
+                }
+        out[k++] = {b[i].x, b[i].y, b[i].r, std::min(1.0f, (pressed ? 0.5f : 0.2f) * shade), b[i].label,
+                    style, b[i].shape, uint8_t(pressed)};
+    }
+    // A stick under the thumb: its ring (fixed at rest in fixed mode, where the finger went down otherwise) and the
+    // knob where it is now.
+    const bool stick_fixed = touch_stick_fixed();
+    auto draw_stick = [&](const Touch& t, float sx, float sy, float sr, bool fixed) {
         if (k + 2 > max) return;
-        float r = 0.12f, dx = (t.x - t.x0) / g_h, dy = (t.y - t.y0) / g_h;
-        float len = std::hypot(dx, dy), s = len > r ? r / len : 1.f;
-        out[k++] = {t.x0 / g_w, t.y0 / g_h, r, std::min(1.0f, 0.14f * shade)};
-        out[k++] = {(t.x0 / g_h + dx * s) * g_h / g_w, t.y0 / g_h + dy * s, 0.055f, std::min(1.0f, 0.45f * shade)};
+        const float knob_r = sr * (0.055f / 0.12f);
+        float ox, oy, dx, dy;
+        if (fixed) {
+            ox = sx, oy = sy;
+            dx = (t.x - sx * g_w) / g_h;
+            dy = (t.y - sy * g_h) / g_h;
+        } else {
+            ox = t.x0 / g_w, oy = t.y0 / g_h;
+            dx = (t.x - t.x0) / g_h;
+            dy = (t.y - t.y0) / g_h;
+        }
+        const float len = std::hypot(dx, dy), s = len > sr ? sr / len : 1.f;
+        out[k++] = {ox, oy, sr, std::min(1.0f, 0.14f * shade), 0, style, kShapeStickRing, 0};
+        out[k++] = {ox + dx * s * g_h / g_w, oy + dy * s, knob_r, std::min(1.0f, 0.45f * shade), 0,
+                    style, kShapeStickKnob, 0};
     };
+    float sx, sy, sr;
+    touch_stick_rest(sx, sy, sr);
     if (stick) {
-        draw_stick(*stick);
+        draw_stick(*stick, sx, sy, sr, stick_fixed);
     } else if (k < max) {  // where the stick goes
-        float sx, sy, sr;
-        touch_stick_rest(sx, sy, sr);
-        out[k++] = {sx, sy, sr, std::min(1.0f, 0.08f * shade)};
+        out[k++] = {sx, sy, sr, std::min(1.0f, 0.08f * shade), 0, style, kShapeStickRing, 0};
     }
-    if (camera) draw_stick(*camera);
+    if (camera) draw_stick(*camera, sx, sy, sr, false);
     return k;
+}
+
+void android_input_start(android_app* app) {
+    std::lock_guard lk(g_in);
+    init_jni(app);
+    poll_pad_layout();
 }
 
 }  // namespace nx::plat

@@ -26,13 +26,37 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.1.1.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.apk` |
 
-Todos los paquetes están en **[Releases v1.1.1](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.1.1)**:
+Todos los paquetes están en **[Releases v1.2](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2)**:
 APK para Android y zips para Linux y Windows. Los zips incluyen launcher, código fuente, scripts y dependencias
 privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
 claves, firmware ni datos del juego.** Los tres launchers detectan automáticamente nuevas releases en GitHub y
 ofrecen descargar e instalar la actualización desde la propia aplicación.
+
+## Novedades de v1.2
+
+- **HUD adaptativo al mando:** los iconos y prompts del juego siguen automáticamente al mando conectado en Windows,
+  Linux y Android: Xbox, PlayStation, Nintendo Switch y teclado (en PC). Si no hay mando conectado se muestra el HUD
+  de Nintendo Switch por defecto. Al cambiar de mando en caliente se actualiza el atlas de iconos sin reiniciar.
+- **HUD táctil Android renovado:** cuatro estilos (CRT Midnight, Tinta Sumi-e, Glitch TV y Clásico), editor completo
+  de piezas con tirador de tamaño y botones −/+, añadir/eliminar botones, macros (A+B), configuración por dirección de
+  la cruceta dentro de su caja, barra de opacidad global y joystick fijo con dash por doble toque en los lados.
+- **Nuevo apartado Gráficos en los launchers de PC (Windows y Linux):** escala de render 3D 100/75/50 %, calidad de
+  texturas alta/media/baja (LOD), contador de FPS, pantalla completa y perfiles rápidos (Calidad original,
+  Equilibrado y Rendimiento). Los valores por defecto mantienen la calidad original; se pueden bajar si el equipo
+  necesita más rendimiento.
+- **Vídeos:** reproducción de las películas corregida y estabilizada en Android y PC (decodificación asíncrona,
+  conversión YUV420P→NV12 directa, control de backlog, sincronización con la pantalla y arranque sin bloqueos del
+  códec).
+- **Rendimiento:** optimizaciones del runtime NVN/Vulkan (hilo de replay/present, buffers uniformes dinámicos, menos
+  descriptor sets, deduplicación de buffers más rápida, escritura observada en Windows, render passes más ligeros,
+  hash CRC32 en x86-64 y ajustes de clears/copias), además del modo rendimiento Android ya existente.
+- **Estabilidad y compilación en Windows:** corregido el script `build_pc.ps1` para PowerShell, evitado el crash del
+  driver Intel con dynamic rendering (render passes/framebuffers), relanzado automático ante colisiones ASLR, timers
+  de alta resolución y prioridad del proceso.
+- **Nota de rendimiento:** el juego compila y se probó en Windows, pero el rendimiento puede variar según el equipo y
+  se probó poco; si hace falta, baja la escala 3D o la calidad en la pestaña **Gráficos** del launcher.
 
 ## Instalación rápida
 
@@ -78,11 +102,12 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.1.1.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.2.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
-   automáticamente y puedes elegir el layout Nintendo o Xbox/PC.
+   automáticamente y los iconos/botones del HUD se adaptan al mando conectado (Xbox, PlayStation o Nintendo Switch
+   por defecto); también puedes forzar el layout en el launcher.
 4. El launcher avisa al abrirse cuando hay una release nueva en GitHub y la descarga e instala desde la propia app
    (o usa **Buscar actualización** en Sistema). Para instalar APKs de actualización, permite «Instalar aplicaciones
    desconocidas» para P4AU cuando Android lo pida.
@@ -114,7 +139,9 @@ En el canal **P4AU CrossPlatform** se publican las **novedades y actualizaciones
   launcher se ha probado bajo Wine/GE-Proton 11-16.
 - **Android:** launcher nativo con importación desde `.nsp`/`.xci` + `prod.keys`, cuentas del servidor, usuarios
   locales, PID genérico, modo rendimiento (`NX_SCENE_SCALE`, 50 % por defecto), resoluciones 480p–1080p, controles
-  táctiles ligeros con editor y **mandos Bluetooth/USB (hasta 2, layout Nintendo o Xbox/PC)**.
+  táctiles con 4 estilos (CRT Midnight, Tinta Sumi-e, Glitch TV y Clásico), editor de piezas/macros, joystick fijo y
+  **mandos Bluetooth/USB (hasta 2)**; el HUD del juego cambia solo a iconos Xbox/PlayStation o Nintendo Switch por
+  defecto.
 - **Online / servidor:** NEX + NNCS/NAT traversal + combate P2P + panel web y SQLite funcionando. Incluye salas,
   combate clasificatorio (emparejamiento, PSR/grado/EXP y ranking), clasificación, mensajes rápidos/chat de sala y
   cuentas. Rankings de Lluvia de puntos (categorías 43–47), tiempo (48–52) y Golden Arena definitiva (53, importada del
@@ -278,8 +305,14 @@ Build Tools con **Desktop development with C++** y `clang-cl`, o Zig/CMake/Ninja
 - Los campos de texto del juego (tarjeta-P: apodo, título y comentario) abren el teclado nativo: diálogo del
   escritorio en PC y el teclado del sistema en Android.
 - **Mandos y controles Android:** soporta mandos Bluetooth/USB estándar (sticks, cruceta, botones, gatillos y
-  Start/Select), hasta **2 mandos** (P1/P2). Al usar un mando se ocultan los controles táctiles; el launcher permite
-  elegir el layout de botones **Nintendo** o **Xbox/PC**. También funciona con teclado físico.
+  Start/Select), hasta **2 mandos** (P1/P2). Al usar un mando se ocultan los controles táctiles; los iconos y botones
+  del juego se adaptan automáticamente a Xbox, PlayStation o Nintendo Switch (por defecto), con opción de forzarlo en
+  el launcher. También funciona con teclado físico.
+- **HUD táctil y editor:** el launcher elige el estilo (`NX_TOUCH_STYLE=crt|sumi|glitch|classic`), la opacidad global
+  (`NX_TOUCH_OPACITY`), el joystick fijo (`NX_TOUCH_STICK_FIXED`, por defecto activado: el stick se queda en su sitio
+  y un doble toque en su lado izquierdo/derecho hace dash) y abre el editor de controles. El editor mueve cada pieza
+  por separado (la cruceta se mueve entera, pero cada dirección se redimensiona dentro de su caja con −/+ y el
+  tirador cambia la caja completa), añade o borra botones y crea macros (un botón que pulsa varios, p. ej. A+B).
 - El APK se compila en Linux con el Android SDK/NDK, JDK y Vulkan headers en `private/third_party` (ver
   [Compilar en Android](#compilar-en-android)).
 
@@ -487,8 +520,7 @@ recompilan en paralelo. `XInput` y `XAudio2` se cargan dinámicamente para que e
 esas DLL (audio/mandos pasan a modo silencioso/teclado). Si el juego se cierra, el launcher registra el código de
 salida y el final de `nx.log`, y avisa si falta `vulkan-1.dll`. Dentro del juego, **F1** abre el menú nativo de
 configuración (`win_menu.cpp`): pestañas **TECLADO P1**, **TECLADO P2** y **MANDO**; permite reasignar teclas al
-instante y cambiar el layout de XInput entre Nintendo y Xbox/PC. Se guarda en `private\p4au\keymap_win.txt`,
-`keymap2_win.txt` y `gamepad_win.txt`.
+instante y muestra el estado del mando. Los mapas se guardan en `private\p4au\keymap_win.txt` y `keymap2_win.txt`.
 
 Desde un clon del código fuente (sin `dependencias_windows\`) se puede usar Visual Studio 2022 Build Tools con
 **Desktop development with C++** + `clang-cl`, o tener Zig, CMake y Ninja en el PATH; Python 3.11+ y driver Vulkan.
@@ -514,10 +546,18 @@ los shaders en el teléfono, cargando el `exefs` del dump del jugador con el run
 
 - **Linux:** teclado y mandos estándar vía SDL3 (hasta 2); el jugador 1 usa teclado/mando 1 y el jugador 2 el mando 2.
 - **Windows:** teclado (P1 y P2 reasignables con **F1**) y **XInput** (hasta 2 mandos, P1 y P2). F1 abre un menú
-  Win32 con pestañas TECLADO P1 / TECLADO P2 / MANDO (layout Nintendo o Xbox/PC); guarda `keymap_win.txt`,
-  `keymap2_win.txt` y `gamepad_win.txt`. F11 o Alt+Enter: pantalla completa.
-- **Android:** controles táctiles en pantalla + **mandos Bluetooth/USB** (hasta 2, P1/P2) con layout Nintendo o
-  Xbox/PC; los controles táctiles se ocultan al usar un mando. También admite teclado físico.
+  Win32 con pestañas TECLADO P1 / TECLADO P2 / MANDO; guarda `keymap_win.txt` y `keymap2_win.txt`. El HUD y los
+  botones siguen automáticamente al mando conectado (Xbox con XInput; Nintendo Switch por defecto sin mando).
+  F11 o Alt+Enter: pantalla completa.
+- **Android:** controles táctiles en pantalla (estilos CRT, Sumi-e, Glitch y Clásico, editor y macros) + **mandos
+  Bluetooth/USB** (hasta 2, P1/P2); los iconos y prompts del HUD se adaptan solos al mando conectado (Xbox,
+  PlayStation, teclado físico o Nintendo Switch por defecto), con override manual en el launcher. Los controles
+  táctiles se ocultan al usar un mando. También admite teclado físico.
+- **Iconos del HUD:** el runtime parchea el atlas de iconos del juego (`icon.hip`) al subirlo a la GPU para mostrar
+  los botones Xbox/PlayStation que ya incluye el propio juego. En Linux/Android, si no hay mando (o se usa teclado
+  físico en Android) dibuja keycaps de teclado propios según `keymap.txt`; en Windows de momento sigue con el layout
+  de mando. `NX_GAMEPAD_LAYOUT=auto|0|1|2|3` (también `nintendo`, `xbox`, `playstation`, `keyboard`) permite forzar
+  el layout.
 
 ## Tests
 

@@ -162,6 +162,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/keymap.cpp
     runtime/src/debug_menu.cpp
     runtime/src/touch_layout.cpp
+    runtime/src/controller_icons.cpp
     runtime/src/perf_hint.cpp
     runtime/src/frame_stats.cpp
     runtime/src/write_watch.cpp

@@ -96,6 +96,60 @@ uint64_t hash_memory(const uint8_t* p, uint64_t size) {
         h = (h ^ p[j]) * 0x100000001B3ull + (h >> 29);
     return h;
 }
+#elif defined(__x86_64__) || defined(_M_X64)
+// x86-64 SSE4.2 CRC32 (x86-64-v3 on Linux/Windows; runtime dispatch for older runtime builds): the vertex/index
+// buffers hashed every frame in the buffer cache (games/p4au/game.cpp) go through this at several GB/s instead of
+// the scalar multiply chain (~2.5 GB/s), as on AArch64 above.
+#include <nmmintrin.h>
+static inline uint64_t hash_finish(const uint32_t l[4], const uint8_t* p, uint64_t size) {
+    uint64_t h = (uint64_t(l[0]) << 32 | l[1]) ^ ((uint64_t(l[2]) << 32 | l[3]) * 0x9E3779B97F4A7C15ull);
+    for (uint64_t j = (size / 8) * 8; j < size; j++) h = (h ^ p[j]) * 0x100000001B3ull + (h >> 29);
+    return h;
+}
+#if defined(__SSE4_2__) || defined(__AVX2__) || (defined(_MSC_VER) && defined(_M_AVX2))
+uint64_t hash_memory(const uint8_t* p, uint64_t size) {
+    uint32_t l[4] = {0x9E3779B9u, 1u, 2u, 3u};
+    const uint64_t* w = reinterpret_cast<const uint64_t*>(p);
+    uint64_t n = size / 8, k = 0;
+    for (; k + 4 <= n; k += 4) {
+        l[0] = uint32_t(_mm_crc32_u64(l[0], w[k + 0]));
+        l[1] = uint32_t(_mm_crc32_u64(l[1], w[k + 1]));
+        l[2] = uint32_t(_mm_crc32_u64(l[2], w[k + 2]));
+        l[3] = uint32_t(_mm_crc32_u64(l[3], w[k + 3]));
+    }
+    for (; k < n; k++) l[0] = uint32_t(_mm_crc32_u64(l[0], w[k]));
+    return hash_finish(l, p, size);
+}
+#elif (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("sse4.2"))) static uint64_t hash_memory_crc(const uint8_t* p, uint64_t size) {
+    uint32_t l[4] = {0x9E3779B9u, 1u, 2u, 3u};
+    const uint64_t* w = reinterpret_cast<const uint64_t*>(p);
+    uint64_t n = size / 8, k = 0;
+    for (; k + 4 <= n; k += 4) {
+        l[0] = uint32_t(_mm_crc32_u64(l[0], w[k + 0]));
+        l[1] = uint32_t(_mm_crc32_u64(l[1], w[k + 1]));
+        l[2] = uint32_t(_mm_crc32_u64(l[2], w[k + 2]));
+        l[3] = uint32_t(_mm_crc32_u64(l[3], w[k + 3]));
+    }
+    for (; k < n; k++) l[0] = uint32_t(_mm_crc32_u64(l[0], w[k]));
+    return hash_finish(l, p, size);
+}
+static uint64_t hash_memory_scalar(const uint8_t* p, uint64_t size) {
+    uint64_t h[4] = {0x9E3779B97F4A7C15ull, 1, 2, 3}, n = size / 32;
+    const uint64_t* w = reinterpret_cast<const uint64_t*>(p);
+    for (uint64_t k = 0; k < n; k++)
+        for (int l = 0; l < 4; l++) h[l] = (h[l] ^ w[4 * k + l]) * 0x100000001B3ull + (h[l] >> 29);
+    uint64_t r = h[0] ^ h[1] * 3 ^ h[2] * 5 ^ h[3] * 7;
+    for (uint64_t k = n * 4; k < size / 8; k++) r = (r ^ w[k]) * 0x100000001B3ull + (r >> 29);
+    return r;
+}
+uint64_t hash_memory(const uint8_t* p, uint64_t size) {
+    static const bool has_crc = [] {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("sse4.2") != 0;
+    }();
+    return has_crc ? hash_memory_crc(p, size) : hash_memory_scalar(p, size);
+}
 #else
 uint64_t hash_memory(const uint8_t* p, uint64_t size) {
     uint64_t h[4] = {0x9E3779B97F4A7C15ull, 1, 2, 3}, n = size / 32;
@@ -106,6 +160,7 @@ uint64_t hash_memory(const uint8_t* p, uint64_t size) {
     for (uint64_t k = n * 4; k < size / 8; k++) r = (r ^ w[k]) * 0x100000001B3ull + (r >> 29);
     return r;
 }
+#endif
 #endif
 
 // A pitch-linear texture the GPU does not write: did the CPU change it since the last upload?

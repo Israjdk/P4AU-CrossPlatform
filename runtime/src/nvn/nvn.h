@@ -222,6 +222,9 @@ struct Texture : Object {
     // is hashed at most once per submit that samples them, and a change means an upload.
     uint64_t content_hash = 0, hashed_submit = 0;
     bool watched = false;  // large ones: a write watch instead of the hash (write_watch.cpp)
+    bool icon_atlas = false;      // P4AU 512x1024 button prompt atlas (controller_icons.cpp)
+    int icon_layout = -1;         // controller layout applied to icon_atlas by the last upload
+    uint64_t icon_keymap_gen = 0;  // keymap generation used for the keyboard keycaps
     std::shared_ptr<GpuImage> image;  // made on first use by the GPU
     std::atomic<uint64_t> last_sampled{0};  // host ns of the last draw that sampled it (kept textures, nvn_objects.cpp)
     ~Texture();  // nvn_vk.cpp: the image is freed once the GPU is done with it

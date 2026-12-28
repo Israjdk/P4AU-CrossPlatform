@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "nvn_vk.h"
+#include "nvn_pipeline.h"
 #include "platform.h"
 
 #include <nx/game.h>
@@ -243,7 +244,7 @@ bool init() {
     g_features = features.features;
     // NX_ASTC_DECODE=1|linear|srgb: the CPU decoder even where the GPU has ASTC (to compare the two on one GPU).
     set_astc_native(g_features.textureCompressionASTC_LDR);
-    log("nvn/vk: ASTC %s", astc_native() ? "native" : "decoded to RGBA8 at upload (no textureCompressionASTC_LDR)");
+    log("nvn/vk: ASTC %s, BC %s", astc_native() ? "native" : "decoded to RGBA8 at upload (no textureCompressionASTC_LDR)", g_features.textureCompressionBC ? "native" : "decoded to RGBA8");
     log("nvn/vk: depthClamp %u, depthBiasClamp %u, depthBounds %u, depth clip control %u (extension %u)",
         g_features.depthClamp, g_features.depthBiasClamp, g_features.depthBounds, g_depth_clip_control,
         has_extension(dext, "VK_EXT_depth_clip_control") ? 1u : 0u);
@@ -638,6 +639,7 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     }
     if (!begin(true)) return;
     draw_begin_submit();
+    flush_queued_textures(g_cb);
     gpu_profile_begin(g_cb);
     zero_draws_begin_submit(g_cb);
     occlusion_begin_submit(g_cb);

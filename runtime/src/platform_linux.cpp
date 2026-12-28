@@ -46,6 +46,7 @@
 
 #include "kernel.h"
 #include "platform.h"
+#include "controller_icons.h"
 #include "debug_menu.h"
 #include "keymap.h"
 
@@ -161,8 +162,15 @@ void exit_process(int code) {
 }
 
 void sleep_ns(int64_t ns) {
+    if (ns <= 0) return;
     timespec ts{time_t(ns / 1000000000), long(ns % 1000000000)};
     while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {
+    }
+}
+
+void wait_until_ns(uint64_t deadline_ns) {
+    timespec ts{time_t(deadline_ns / 1000000000ull), long(deadline_ns % 1000000000ull)};
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
     }
 }
 
@@ -278,6 +286,14 @@ float default_render_scale() { return 1.0f; }
 
 // ---- input: first SDL gamepad + keyboard (sampled on the main thread) -----------------------------------------
 
+// 0 Nintendo pad, 1 Xbox/PC, 2 PlayStation, 3 keyboard (default on PC when no controller is connected).
+static std::atomic<int> g_pad_layout{3};
+
+int controller_layout() {
+    const int o = controller_layout_override();
+    return o >= 0 ? o : g_pad_layout.load(std::memory_order_relaxed);
+}
+
 static SDL_Gamepad* pad1 = nullptr;
 static SDL_Gamepad* pad2 = nullptr;
 
@@ -300,11 +316,45 @@ static void sample_input() {
         SDL_CloseGamepad(pad1);
         pad1 = nullptr;
     }
+
+    // Player 2 gamepad (index 1)
+    if (!pad2) {
+        int n = 0;
+        SDL_JoystickID* ids = SDL_GetGamepads(&n);
+        if (ids && n > 1) pad2 = SDL_OpenGamepad(ids[1]);
+        SDL_free(ids);
+    }
+    if (pad2 && !SDL_GamepadConnected(pad2)) {
+        SDL_CloseGamepad(pad2);
+        pad2 = nullptr;
+    }
+
+    // The HUD prompts follow the first connected controller; none -> Nintendo/Switch icons and layout.
+    {
+        SDL_Gamepad* active = pad1 ? pad1 : pad2;
+        int layout = 3;  // no controller on a PC: keyboard keycaps
+        const char* name = active ? SDL_GetGamepadName(active) : nullptr;
+        if (active) {
+            int kind = controller_layout_from_name(name);
+            layout = kind >= 0 ? kind : 1;  // generic controller: Xbox/PC labels
+        }
+        int prev = g_pad_layout.exchange(layout, std::memory_order_relaxed);
+        if (prev != layout)
+            log("input: controller layout %d (%s)%s%s", layout,
+                layout == 3 ? "Keyboard" : layout == 2 ? "PlayStation" : layout == 1 ? "Xbox/PC" : "Nintendo/Switch",
+                name ? ": " : "", name ? name : "");
+    }
+
     if (pad1) {
         struct Map { SDL_GamepadButton b; uint64_t bit; };
+        const bool direct = controller_layout() != 0;
+        const Map face[] = {
+            {SDL_GAMEPAD_BUTTON_EAST, direct ? kB : kA},  {SDL_GAMEPAD_BUTTON_SOUTH, direct ? kA : kB},
+            {SDL_GAMEPAD_BUTTON_NORTH, direct ? kY : kX}, {SDL_GAMEPAD_BUTTON_WEST, direct ? kX : kY},
+        };
+        for (const Map& m : face)
+            if (SDL_GetGamepadButton(pad1, m.b)) p1.buttons |= m.bit;
         static const Map map[] = {
-            {SDL_GAMEPAD_BUTTON_EAST, kA},           {SDL_GAMEPAD_BUTTON_SOUTH, kB},
-            {SDL_GAMEPAD_BUTTON_NORTH, kX},          {SDL_GAMEPAD_BUTTON_WEST, kY},
             {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
             {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
             {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},
@@ -327,22 +377,16 @@ static void sample_input() {
         p1.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true);
     }
 
-    // Player 2 gamepad (index 1)
-    if (!pad2) {
-        int n = 0;
-        SDL_JoystickID* ids = SDL_GetGamepads(&n);
-        if (ids && n > 1) pad2 = SDL_OpenGamepad(ids[1]);
-        SDL_free(ids);
-    }
-    if (pad2 && !SDL_GamepadConnected(pad2)) {
-        SDL_CloseGamepad(pad2);
-        pad2 = nullptr;
-    }
     if (pad2) {
         struct Map { SDL_GamepadButton b; uint64_t bit; };
+        const bool direct = controller_layout() != 0;
+        const Map face[] = {
+            {SDL_GAMEPAD_BUTTON_EAST, direct ? kB : kA},  {SDL_GAMEPAD_BUTTON_SOUTH, direct ? kA : kB},
+            {SDL_GAMEPAD_BUTTON_NORTH, direct ? kY : kX}, {SDL_GAMEPAD_BUTTON_WEST, direct ? kX : kY},
+        };
+        for (const Map& m : face)
+            if (SDL_GetGamepadButton(pad2, m.b)) p2.buttons |= m.bit;
         static const Map map[] = {
-            {SDL_GAMEPAD_BUTTON_EAST, kA},           {SDL_GAMEPAD_BUTTON_SOUTH, kB},
-            {SDL_GAMEPAD_BUTTON_NORTH, kX},          {SDL_GAMEPAD_BUTTON_WEST, kY},
             {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
             {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
             {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},
@@ -653,7 +697,34 @@ void game_thread() {
 
 }  // namespace
 
+// Player settings like Android's config.txt: NX_* lines in <data root>/config.txt become environment variables
+// for the settings the environment did not already set (the launcher's variables win; the same file works when
+// p4au is started directly). Graphics presets, scene scale, FPS counter, fullscreen, etc.
+static void load_pc_config() {
+    const std::string path = nx::plat::data_root() + "/config.txt";
+    FILE* f = nx::plat::fopen_utf8(path, "rb");
+    if (!f) return;
+    char line[1024];
+    int applied = 0;
+    while (std::fgets(line, sizeof line, f)) {
+        size_t n = std::strlen(line);
+        while (n && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ' || line[n - 1] == '\t'))
+            line[--n] = 0;
+        if (std::strncmp(line, "NX_", 3) != 0) continue;
+        char* eq = std::strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char* key = line;
+        const char* value = eq + 1;
+        if (std::getenv(key)) continue;
+        if (setenv(key, value, 0) == 0) applied++;
+    }
+    std::fclose(f);
+    if (applied) nx::log("config: %d NX_* settings from %s", applied, path.c_str());
+}
+
 int main() {
+    load_pc_config();
     nx::plat::g_main_thread = pthread_self();
 
     // The crash handler runs on its own stack: a guest stack overflow would leave it none.

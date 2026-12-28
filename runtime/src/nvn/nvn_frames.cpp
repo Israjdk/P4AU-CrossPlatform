@@ -176,7 +176,7 @@ bool retire_oldest() {
     if (!s) return false;
     VkFence fences[kMaxParts];
     wait_fences(fences, queued_fences(*s, kMaxParts, fences));
-    gpu_busy_retired(uint32_t(s - g_slots), s->queued);  // NX_GPU_PROFILE=3
+    gpu_busy_retired(uint32_t(s - g_slots), s->queued, s->replay);  // NX_GPU_PROFILE=3
     apply_write_backs(*s);
     // Its command and descriptor pools: reset on the janitor thread (PHASE4.md C2b), or here (NX_JANITOR=0).
     if (janitor_on()) {
@@ -232,15 +232,18 @@ bool begin_part(VkCommandBuffer cb) {
 }
 
 // Ends `cb` and queues it (Metal encoding happens inside vkQueueSubmit: MoltenVK's synchronous submits). False:
-// nothing was queued, `fence` will not signal.
-bool submit_part(VkCommandBuffer cb, VkFence fence, VkSemaphore wait, VkSemaphore signal) {
+// nothing was queued, `fence` will not signal. `host_read`: this part's results are read by the host after its
+// fence (compute write-backs, frame dumps): only then is the GPU->HOST barrier needed; on a frame without any it
+// makes the GPU drain its pipelines before the submit ends (every submit part, the present one included).
+bool submit_part(VkCommandBuffer cb, VkFence fence, VkSemaphore wait, VkSemaphore signal, bool host_read = true) {
     uint64_t t0 = plat::monotonic_ns();
-    // The host reads compute results after the fence.
-    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0,
-                           nullptr);
+    if (host_read) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr,
+                               0, nullptr);
+    }
     p_vkEndCommandBuffer(cb);
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -292,7 +295,10 @@ int env_int(const char* name) {
 VkCommandBuffer next_part(Slot& s) {
     pass_end_only(s.cbs[s.part], 0);
     gpu_busy_part_end(uint32_t(&s - g_slots), s.part, s.cbs[s.part]);
-    if (s.ok && submit_part(s.cbs[s.part], s.fences[s.part], VK_NULL_HANDLE, VK_NULL_HANDLE)) s.queued |= 1u << s.part;
+    // Host read-back only when this part can carry compute results or debug read-backs (see submit_part).
+    const bool host_read = g_plan_dispatches > 0 || debug_snapshots_pending() || gpu_profile_on() || zero_draws_on();
+    if (s.ok && submit_part(s.cbs[s.part], s.fences[s.part], VK_NULL_HANDLE, VK_NULL_HANDLE, host_read))
+        s.queued |= 1u << s.part;
     s.part++;
     s.ok = begin_part(s.cbs[s.part]);
     if (s.ok) gpu_busy_part_begin(uint32_t(&s - g_slots), s.part, s.cbs[s.part]);
@@ -472,7 +478,8 @@ void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> w
         if (s.split_part >= 0) g_stats.replay_ns += plat::monotonic_ns() - s.begin_ns;
     }
     if (s.ok) gpu_busy_part_end(uint32_t(&s - g_slots), s.part, s.cbs[s.part]);
-    const bool has_last = s.ok && submit_part(s.cbs[s.part], s.fences[s.part], wait, signal);
+    const bool host_read = wait_done || !write_backs.empty();
+    const bool has_last = s.ok && submit_part(s.cbs[s.part], s.fences[s.part], wait, signal, host_read);
     if (has_last) s.queued |= 1u << s.part;
     if (!s.queued) return;  // nothing ran: no results to copy back, the slot stays free
     s.serial = ++g_submitted;

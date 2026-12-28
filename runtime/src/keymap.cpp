@@ -1,8 +1,10 @@
 #include "keymap.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 
 #include "platform.h"  // kA..kDown, kStickMax
 
@@ -77,6 +79,10 @@ const ActionInfo* find_action(KeyAction a) {
 
 std::vector<KeyEntry> g_entries;
 std::vector<KeyEntry> g_entries2;
+std::mutex g_keymap_mutex;
+std::atomic<uint64_t> g_keymap_generation{1};
+
+void bump_keymap_generation() { g_keymap_generation.fetch_add(1, std::memory_order_relaxed); }
 
 void set_defaults() {
     // The layout platform_linux.cpp had hardcoded: WASD and the arrows move, Space A, Shift B (run), J X, K Y, Q/E L/R,
@@ -170,7 +176,13 @@ bool key_action_from_bind(const KeyBind& bind, KeyAction* out) {
     return false;
 }
 
-void keymap_reset_defaults() { set_defaults(); }
+uint64_t keymap_generation() { return g_keymap_generation.load(std::memory_order_relaxed); }
+
+void keymap_reset_defaults() {
+    std::lock_guard lk(g_keymap_mutex);
+    set_defaults();
+    bump_keymap_generation();
+}
 
 bool keymap_load(const std::string& path) {
     std::ifstream f(path);
@@ -200,7 +212,11 @@ bool keymap_load(const std::string& path) {
         parsed.push_back({sc, key_action_bind(a)});
     }
     if (parsed.empty()) return false;  // all comments or garbage: keep the defaults
-    g_entries = std::move(parsed);
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        g_entries = std::move(parsed);
+        bump_keymap_generation();
+    }
     return true;
 }
 
@@ -222,6 +238,7 @@ std::vector<KeyEntry> keymap_entries() { return g_entries; }
 std::vector<uint32_t> keymap_keys(KeyAction a) {
     KeyBind b = key_action_bind(a);
     std::vector<uint32_t> out;
+    std::lock_guard lk(g_keymap_mutex);
     for (const KeyEntry& e : g_entries)
         if (e.bind == b) out.push_back(e.scancode);
     return out;
@@ -238,19 +255,27 @@ void keymap_assign(KeyAction a, uint32_t scancode) {
     if (b.empty()) return;
     // A rebind replaces what the action had (the menu shows one key per row afterwards) and takes the key away from
     // whatever action held it, so no scancode drives two pad buttons.
-    g_entries.erase(std::remove_if(g_entries.begin(), g_entries.end(),
-                                   [b, scancode](const KeyEntry& e) {
-                                       return e.scancode == scancode || e.bind == b;
-                                   }),
-                    g_entries.end());
-    g_entries.push_back({scancode, b});
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        g_entries.erase(std::remove_if(g_entries.begin(), g_entries.end(),
+                                       [b, scancode](const KeyEntry& e) {
+                                           return e.scancode == scancode || e.bind == b;
+                                       }),
+                        g_entries.end());
+        g_entries.push_back({scancode, b});
+        bump_keymap_generation();
+    }
 }
 
 void keymap_unbind(KeyAction a) {
     KeyBind b = key_action_bind(a);
-    g_entries.erase(std::remove_if(g_entries.begin(), g_entries.end(),
-                                   [b](const KeyEntry& e) { return e.bind == b; }),
-                    g_entries.end());
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        g_entries.erase(std::remove_if(g_entries.begin(), g_entries.end(),
+                                       [b](const KeyEntry& e) { return e.bind == b; }),
+                        g_entries.end());
+        bump_keymap_generation();
+    }
 }
 
 // Player 2 keymap functions

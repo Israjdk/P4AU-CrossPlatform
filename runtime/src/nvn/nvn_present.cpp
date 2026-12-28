@@ -67,14 +67,15 @@ const uint32_t kVertex[] = {
 // The touch controls: tools/shaders/overlay/overlay.vert + overlay.frag (one small quad per shape).
 #include "nvn_overlay_spirv.inc"
 
-constexpr size_t kOverlayMax = 32;  // OverlayShape count per frame
+constexpr size_t kOverlayMax = 64;  // OverlayShape count per frame (custom layouts can add many buttons)
 
 struct Push {
     float rot[4], off[4], box[4], crop[4];
 };
 
 struct OverlayVert {
-    float pos[2], local[2], info[4];
+    float pos[2], local[2], info[4];  // info: radius, opacity, flags (style | kind << 4 | pressed << 8), pixel size
+    uint32_t label;                    // up to six 5-bit glyphs (overlay.vert reads it as uint)
 };
 
 #include "nvn_fsr_spirv.inc"
@@ -227,13 +228,14 @@ bool build_overlay_pipeline(VkRenderPass pass, VkPipeline* out) {
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT, stages[0].module = vs, stages[0].pName = "main";
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT, stages[1].module = fs, stages[1].pName = "main";
     VkVertexInputBindingDescription bind{0, sizeof(OverlayVert), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attr[3] = {
+    VkVertexInputAttributeDescription attr[4] = {
         {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
         {1, 0, VK_FORMAT_R32G32_SFLOAT, 8},
-        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}};
+        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+        {3, 0, VK_FORMAT_R32_UINT, 32}};
     VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vin.vertexBindingDescriptionCount = 1, vin.pVertexBindingDescriptions = &bind;
-    vin.vertexAttributeDescriptionCount = 3, vin.pVertexAttributeDescriptions = attr;
+    vin.vertexAttributeDescriptionCount = 4, vin.pVertexAttributeDescriptions = attr;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -308,7 +310,8 @@ bool make_pipeline(VkFormat format) {
     VkAttachmentDescription color{};
     color.format = format;
     color.samples = VK_SAMPLE_COUNT_1_BIT;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;  // every pixel is written
+    // CLEAR to black: the picture is scissored to its box (skipping the bars' fragments) and the overlay draws over it.
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -505,12 +508,16 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         for (size_t k = 0; k < count; k++) {
             const plat::OverlayShape& s = shapes[k];
             if (s.r <= 0.0f) continue;
-            const float lim = s.r + 0.005f, hx = lim / aspect, hy = lim;
-            const float alpha = std::clamp(s.alpha, 0.0f, 1.0f), id = float(s.label);
+            const float lim = s.style == 0 ? s.r + 0.005f : plat::touch_overlay_extent(s.r, s.kind) + 0.004f;
+            const float hx = lim / aspect, hy = lim;
+            const float alpha = std::clamp(s.alpha, 0.0f, 1.0f);
+            const uint32_t flags = uint32_t(s.style & 15u) | uint32_t(s.kind & 15u) << 4 |
+                                   uint32_t(s.pressed ? 1 : 0) << 8;
             auto vertex = [&](float sx, float sy) {
                 float ux, uy;
                 host_uv(s.x + sx * hx, s.y + sy * hy, ux, uy);
-                return OverlayVert{{ux * 2.0f - 1.0f, uy * 2.0f - 1.0f}, {sx * lim, sy * lim}, {s.r, alpha, id, 0.0f}};
+                return OverlayVert{{ux * 2.0f - 1.0f, uy * 2.0f - 1.0f}, {sx * lim, sy * lim},
+                                   {s.r, alpha, float(flags), 1.0f / th}, s.label};
             };
             OverlayVert a = vertex(-1, -1), b = vertex(1, -1), c = vertex(1, 1), d = vertex(-1, 1);
             overlay_verts.push_back(a), overlay_verts.push_back(b), overlay_verts.push_back(c);
@@ -551,9 +558,28 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
 
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rb.renderPass = g.render_pass, rb.framebuffer = g.framebuffers[index], rb.renderArea = {{0, 0}, g.extent};
+    VkClearValue black{};
+    black.color.float32[3] = 1.0f;  // the shader's bars were opaque black
+    rb.clearValueCount = 1, rb.pClearValues = &black;
     p_vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport v{0, 0, float(g.extent.width), float(g.extent.height), 0, 1};
-    VkRect2D sc{{0, 0}, g.extent};
+    // The shown picture sits in box (upright uv); undo the swapchain rotation to get its framebuffer-space rect.
+    // Pixels outside it stay the black clear, so the full-screen triangle does not need to shade them.
+    float x0 = 0, y0 = 0, x1 = 1, y1 = 1;
+    if (!rcas_set && (p.box[2] < 0.9999f || p.box[3] < 0.9999f)) {
+        const float bx = p.box[0], by = p.box[1], bw = p.box[2], bh = p.box[3];
+        switch (r) {
+            case 1: x0 = 1 - by - bh, x1 = 1 - by, y0 = bx, y1 = bx + bw; break;  // up = (v, 1 - u)
+            case 2: x0 = 1 - bx - bw, x1 = 1 - bx, y0 = 1 - by - bh, y1 = 1 - by; break;
+            case 3: x0 = by, x1 = by + bh, y0 = 1 - bx - bw, y1 = 1 - bx; break;  // up = (1 - v, u)
+            default: x0 = bx, x1 = bx + bw, y0 = by, y1 = by + bh; break;
+        }
+    }
+    const int32_t sx0 = std::clamp(int32_t(std::floor(x0 * g.extent.width)), 0, int32_t(g.extent.width));
+    const int32_t sy0 = std::clamp(int32_t(std::floor(y0 * g.extent.height)), 0, int32_t(g.extent.height));
+    const int32_t sx1 = std::clamp(int32_t(std::ceil(x1 * g.extent.width)), 0, int32_t(g.extent.width));
+    const int32_t sy1 = std::clamp(int32_t(std::ceil(y1 * g.extent.height)), 0, int32_t(g.extent.height));
+    VkRect2D sc{{sx0, sy0}, {uint32_t(std::max(0, sx1 - sx0)), uint32_t(std::max(0, sy1 - sy0))}};
     p_vkCmdSetViewport(cb, 0, 1, &v);
     p_vkCmdSetScissor(cb, 0, 1, &sc);
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, rcas_set ? g.rcas : g.pipeline);
@@ -564,6 +590,8 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
     if (!overlay_verts.empty()) {
         Upload vb = upload_alloc(overlay_verts.size() * sizeof(OverlayVert), 64);
         std::memcpy(vb.ptr, overlay_verts.data(), overlay_verts.size() * sizeof(OverlayVert));
+        sc = {{0, 0}, g.extent};
+        p_vkCmdSetScissor(cb, 0, 1, &sc);
         p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.overlay);
         p_vkCmdBindVertexBuffers(cb, 0, 1, &vb.buffer, &vb.offset);
         p_vkCmdDraw(cb, uint32_t(overlay_verts.size()), 1, 0, 0);

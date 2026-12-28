@@ -9,6 +9,7 @@ namespace nx::plat {
 
 ANativeWindow* android_window();                   // platform_android.cpp: the current window, or null
 int32_t on_input(android_app*, AInputEvent* e);    // platform_android_input.cpp: the glue's input callback
+void android_input_start(android_app*);            // platform_android_input.cpp: JNI + connected controller layout
 // Ends the game and goes back to the launcher: ends the process; the launcher, below the game in the task, comes
 // back in a new process.
 [[noreturn]] void leave_game();

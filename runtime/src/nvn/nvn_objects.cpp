@@ -189,6 +189,7 @@ void MemoryPoolFlushMappedRange(CPU& c) {
         if (t->image) {  // rendered images ignore it (nvn_pipeline.cpp)
             uint64_t base = std::max(off, t->offset), end = std::min(off + size, t->offset + t->storage_size);
             t->mark_dirty(base - t->offset, end - t->offset);
+            if (t->stride && t->storage_size <= (64u << 10)) queue_texture_flush(guest);
             film_trace(*t, "flushed", base - t->offset, end - t->offset);
         }
     }

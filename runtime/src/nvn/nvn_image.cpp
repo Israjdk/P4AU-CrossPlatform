@@ -276,6 +276,10 @@ GpuImage* image_of(uint64_t guest) {
             img->width, img->height, img->layers, img->levels, t->target, t->format, int(img->format));
     t->image = img;
     if (t->memory) g_live_images[key] = img;
+    if (created % 256 == 0) {  // drop expired sharing entries instead of letting the map grow for a whole session
+        for (auto it = g_live_images.begin(); it != g_live_images.end();)
+            it = it->second.expired() ? g_live_images.erase(it) : std::next(it);
+    }
     return img.get();
 }
 

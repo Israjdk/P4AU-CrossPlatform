@@ -4,6 +4,7 @@
 #include <cctype>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -23,6 +24,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "controller_icons.h"
 #include "kernel.h"
 #include "platform.h"
 #include "win_menu.h"
@@ -71,7 +73,31 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
 
 void exit_thread() { ExitThread(0); }
 void exit_process(int code) { ExitProcess(UINT(code)); }
-void sleep_ns(int64_t ns) { std::this_thread::sleep_for(std::chrono::nanoseconds(ns)); }
+void sleep_ns(int64_t ns) {
+    if (ns <= 0) { SwitchToThread(); return; }
+    // std::this_thread::sleep_for uses the default Windows timer (~15.6 ms unless something raised the resolution).
+    // The movie pump (2 ms), guest sleeps and frame pacing need millisecond waits: a high-resolution waitable timer
+    // wakes in ~1 ms without changing the global timer resolution. Older Windows: fall back to sleep_for.
+    static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */,
+                                                              TIMER_ALL_ACCESS);
+    if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<int64_t>(1, ns / 100);  // relative time, 100 ns units
+        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+            WaitForSingleObject(timer, INFINITE);
+            return;
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+}
+
+void wait_until_ns(uint64_t deadline_ns) {
+    for (;;) {
+        const uint64_t now = monotonic_ns();
+        if (now >= deadline_ns) break;
+        sleep_ns(int64_t(deadline_ns - now));
+    }
+}
 void yield() { SwitchToThread(); }
 void set_thread_name(const char*) {}
 float default_render_scale() { return 1.0f; }
@@ -243,6 +269,14 @@ void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 
 // ---- input: XInput pad 0 + keyboard (player 1), XInput pad 1 (player 2) ---------------------------------------
 
+static std::atomic<uint32_t> g_xinput_connected{0};
+
+int controller_layout() {
+    const int o = controller_layout_override();
+    if (o >= 0) return o;
+    return g_xinput_connected.load(std::memory_order_relaxed) ? 1 : 0;  // XInput = Xbox/PC pads; none -> Switch HUD
+}
+
 static bool key(int vk) { return g_window && GetForegroundWindow() == g_window && (GetAsyncKeyState(vk) & 0x8000); }
 
 bool headless() {  // NX_HEADLESS (platform.h)
@@ -267,17 +301,19 @@ static XInputGetStateFn load_xinput() {
 
 // One XInput pad into p; false when it is not connected.
 static bool read_xinput(DWORD index, PadState& p) {
+    const uint32_t bit = index < 32 ? (1u << index) : 0;
     XInputGetStateFn get_state = load_xinput();
     if (!get_state) return false;
     XINPUT_STATE xs{};
     if (get_state(index, &xs) == ERROR_SUCCESS) {
+        if (bit) g_xinput_connected.fetch_or(bit, std::memory_order_relaxed);
         const auto& g = xs.Gamepad;
-        if (nx::winmenu::gamepad_layout() == 0) {  // Nintendo layout: B=A, A=B, Y=X, X=Y
+        if (controller_layout() == 0) {  // Nintendo layout: B=A, A=B, Y=X, X=Y
             if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kA;
             if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kB;
             if (g.wButtons & XINPUT_GAMEPAD_Y) p.buttons |= kX;
             if (g.wButtons & XINPUT_GAMEPAD_X) p.buttons |= kY;
-        } else {  // Xbox/PC layout: direct face buttons
+        } else {  // Xbox/PC direct labels
             if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kA;
             if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kB;
             if (g.wButtons & XINPUT_GAMEPAD_X) p.buttons |= kX;
@@ -302,13 +338,22 @@ static bool read_xinput(DWORD index, PadState& p) {
         p.ry = dz(g.sThumbRY);
         return true;
     }
+    if (bit) g_xinput_connected.fetch_and(~bit, std::memory_order_relaxed);
     return false;
 }
 
 static bool key_cb(int vk) { return key(vk); }
 
 void read_pad(PadState& p) {
-    read_xinput(0, p);
+    // An empty XInput slot was slow to poll on Windows (see read_pad2): probe it every 250 ms while absent, every
+    // frame while connected (a pad still connects within 250 ms).
+    static uint64_t next_probe = 0;
+    static bool connected = false;
+    const uint64_t now = monotonic_ns();
+    if (connected || now >= next_probe) {
+        connected = read_xinput(0, p);
+        if (!connected) next_probe = now + 250'000'000ull;
+    }
     // Keyboard map (keymap_win.txt, editable from the F1 menu): defaults match WASD/arrows, Space A, Shift B,
     // J X, K Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -.
     if (!nx::winmenu::visible()) nx::winmenu::apply_keyboard(0, p, key_cb);
@@ -603,7 +648,82 @@ LONG WINAPI throw_tracer(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// Windows ASLR (especially with mandatory ASLR) sometimes maps a DLL or the exe itself inside one of the fixed
+// guest ranges (0x58_0000_0000..0x6c_0000_0000): the reservation then fails before anything was initialised.
+// Relaunching the process gets a fresh random layout; up to 6 times, the parent waits and mirrors the child's exit
+// code so the launcher still sees one game process.
+[[noreturn]] static void relaunch_after_collision(const nx::plat::AddressCollision& c) {
+    char buf[16] = {};
+    const DWORD n = GetEnvironmentVariableA("NX_ASLR_RETRY", buf, sizeof buf);
+    const int attempt = n ? std::atoi(buf) : 0;
+    if (attempt >= 6) nx::fatal("cannot reserve %s at %llx (+%llx): the range is in use after %d relaunches", c.what,
+                                (unsigned long long)c.addr, (unsigned long long)c.size, attempt);
+    nx::log("memory: %s range at %llx is occupied by a Windows ASLR image; relaunching the game (attempt %d)",
+            c.what, (unsigned long long)c.addr, attempt + 1);
+    SetEnvironmentVariableA("NX_ASLR_RETRY", std::to_string(attempt + 1).c_str());
+    for (DWORD h : {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE}) {
+        HANDLE x = GetStdHandle(h);
+        if (x && x != INVALID_HANDLE_VALUE) SetHandleInformation(x, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    }
+    std::wstring cmd = GetCommandLineW();
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi))
+        nx::fatal("cannot relaunch after address collision: CreateProcess error %lu", GetLastError());
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    ExitProcess(code);
+}
+
+// Player settings for PC, like Android's config.txt: NX_* lines in <data root>/config.txt become environment
+// variables for the settings the launcher/environment did not already set (so the launcher's own variables win, and
+// the same file works when p4au.exe is started directly). Graphics presets, scene scale, FPS, fullscreen, etc.
+static void load_pc_config() {
+    const std::string path = nx::plat::data_root() + "/config.txt";
+    FILE* f = nx::plat::fopen_utf8(path, "rb");
+    if (!f) return;
+    char line[1024];
+    int applied = 0;
+    while (std::fgets(line, sizeof line, f)) {
+        size_t n = std::strlen(line);
+        while (n && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ' || line[n - 1] == '\t'))
+            line[--n] = 0;
+        if (std::strncmp(line, "NX_", 3) != 0) continue;
+        char* eq = std::strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char* key = line;
+        const char* value = eq + 1;
+        if (GetEnvironmentVariableA(key, nullptr, 0) != 0) continue;  // already set by the launcher or environment
+        if (_putenv_s(key, value) == 0) applied++;
+    }
+    std::fclose(f);
+    if (applied) nx::log("config: %d NX_* settings from %s", applied, path.c_str());
+}
+
 int main() {
+    load_pc_config();
+    // A game should win against background browsers/Discord on a small laptop: without this the film's media thread
+    // was regularly descheduled for 100-200 ms when the desktop was busy. NX_PRIORITY=normal|below|above|high.
+    {
+        DWORD pc = HIGH_PRIORITY_CLASS;
+        if (const char* e = std::getenv("NX_PRIORITY")) {
+            std::string s = e;
+            for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            if (s == "normal") pc = NORMAL_PRIORITY_CLASS;
+            else if (s == "below") pc = BELOW_NORMAL_PRIORITY_CLASS;
+            else if (s == "above") pc = ABOVE_NORMAL_PRIORITY_CLASS;
+        }
+        SetPriorityClass(GetCurrentProcess(), pc);
+    }
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memguard_win.cpp)
     SetUnhandledExceptionFilter(crash_handler);
     if (const char* t = std::getenv("NX_THROW_TRACE"); t && *t == '1') AddVectoredExceptionHandler(1, throw_tracer);
@@ -627,6 +747,8 @@ int main() {
     }
     try {
         nx::boot();
+    } catch (const nx::plat::AddressCollision& c) {
+        relaunch_after_collision(c);
     } catch (const nx::LongJmp& j) {
         nx::fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)j.buf);
     } catch (const std::exception& e) {

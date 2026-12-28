@@ -257,9 +257,9 @@ void dispatch(VkCommandBuffer cb, const Cmd& c) {
     build_sets(cb, stages, layout);
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     bind_sets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout);
-    if (gpu_profile_on()) gpu_profile_mark(cb, "compute " + cs->hash);
+    if (gpu_profile_on() || gpu_passes_on()) gpu_profile_mark(cb, "compute " + cs->hash);
     if (!gpu_args || !written_indirect(cb, args)) p_vkCmdDispatch(cb, x, y, z);
-    if (gpu_profile_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
+    if (gpu_profile_on() || gpu_passes_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -445,7 +445,6 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         (targets_changed ? g_stats.breaks_targets : g_stats.breaks_textures)++;
         draw_end_rendering(cb, 1);
     }
-
     build_sets(cb, *shaders, layout);
     // Vertex and index data before the pass begins: a range a dispatch of this submit wrote may need a GPU copy
     // (nvn_written.cpp), which cannot be recorded inside a pass.
@@ -456,7 +455,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     }
     check_vertex_ranges(vs, fs, indexed, c, in);  // NX_CHECK_VERTS (nvn_written.cpp)
     if (!g_rendering) {
-        if (gpu_profile_on()) {
+        if (gpu_profile_on() || gpu_passes_on()) {
             GpuImage* img = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
             char label[128];
             std::snprintf(label, sizeof label, "%ux%u L%u fs %s", img ? img->width : 0, img ? img->height : 0,
@@ -764,7 +763,7 @@ void pass_end_only(VkCommandBuffer cb, int reason) {
     for (uint32_t k = 0; k < 9; k++)  // this pass's targets only (the other slots may name freed images)
         if ((k < g_pass.color_count || (k == 8 && g_pass.depth)) && g_pass_images[k])
             g_pass_images[k]->rendered_at = g_pass_serial;
-    gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
+    if (gpu_profile_on() || gpu_passes_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
 }
 void draw_end_rendering(VkCommandBuffer cb, int reason) {  // and the pending clears (nvn_clears.cpp)
     pass_end_only(cb, reason);

@@ -18,9 +18,15 @@ std::map<uint64_t, VmInfo> g_vm;  // start -> block (non-overlapping; gaps are f
 uint64_t g_kernel_next = kKernelBase;
 
 void reserve(uint64_t addr, uint64_t size, const char* what) {
-    if (!plat::reserve(addr, size))
-        fatal("cannot reserve %s at %llx (+%llx): the range is in use", what, (unsigned long long)addr,
-              (unsigned long long)size);
+    if (plat::reserve(addr, size)) return;
+#if defined(_WIN32)
+    // On Windows a randomised DLL/ASLR image can land in the fixed guest ranges; the win32 entry point catches this
+    // and relaunches itself with a fresh ASLR layout. Elsewhere keep the clear FATAL message.
+    throw plat::AddressCollision{addr, size, what};
+#else
+    fatal("cannot reserve %s at %llx (+%llx): the range is in use", what, (unsigned long long)addr,
+          (unsigned long long)size);
+#endif
 }
 
 }  // namespace

@@ -22,6 +22,7 @@
 #include <tuple>
 #include <unordered_map>
 
+#include "controller_icons.h"
 #include "nvn_pipeline.h"
 #include "nvn_ultrawide.h"
 #include "platform.h"
@@ -894,13 +895,25 @@ std::unique_ptr<PipeBuild> prepare_graphics_pipeline(const PipelineKey& key, con
                    : v == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE  ? VK_BLEND_FACTOR_ZERO  // min(As, 1 - 1)
                                                               : v;
         };
-        att[k].blendEnable = key.color.blend_enable[k] ? VK_TRUE : VK_FALSE;
         att[k].srcColorBlendFactor = factor(b.src_rgb);
         att[k].dstColorBlendFactor = factor(b.dst_rgb);
         att[k].colorBlendOp = vk_blend_op(b.eq_rgb);
         att[k].srcAlphaBlendFactor = factor(b.src_a);
         att[k].dstAlphaBlendFactor = factor(b.dst_a);
         att[k].alphaBlendOp = vk_blend_op(b.eq_a);
+        // ONE / ZERO on an ADD blend is a plain write: leave blending off (the game enables it on every opaque draw).
+        static const bool trivial_blend = [] {
+            const char* e = std::getenv("NX_NO_TRIVIAL_BLEND");
+            return !e || std::atoi(e) == 0;
+        }();
+        auto plain = [](VkBlendOp op, VkBlendFactor s, VkBlendFactor d) {
+            return op == VK_BLEND_OP_ADD && s == VK_BLEND_FACTOR_ONE && d == VK_BLEND_FACTOR_ZERO;
+        };
+        bool blend_on = key.color.blend_enable[k] && !(trivial_blend && plain(att[k].colorBlendOp, att[k].srcColorBlendFactor,
+                                                                              att[k].dstColorBlendFactor) &&
+                                                        plain(att[k].alphaBlendOp, att[k].srcAlphaBlendFactor,
+                                                              att[k].dstAlphaBlendFactor));
+        att[k].blendEnable = blend_on ? VK_TRUE : VK_FALSE;
         att[k].colorWriteMask = key.mask.mask[k] & 0xF;
     }
     VkPipelineColorBlendStateCreateInfo& cb = B.cb;
@@ -989,17 +1002,26 @@ void pipeline_begin_submit() {
 
 uint64_t g_not_ready[6];  // why sampled_ready said no: no image, dirty, texel writes, rendered, not uploaded, layout
 
+bool sampled_ready_obj(Texture* t, GpuImage* img) {
+    if (!t || !img) return g_not_ready[0]++, false;  // no image yet (missing textures are the caller's)
+    check_linear_content(*t);
+    if (t->icon_atlas) {  // controller layout / keymap changed: the atlas must be patched and uploaded again
+        const int layout = plat::controller_layout();
+        bool stale = layout != t->icon_layout;
+        if (layout == 3 && plat::controller_keyboard_keymap_generation() != t->icon_keymap_gen) stale = true;
+        if (stale) t->mark_dirty(0, UINT64_MAX);
+    }
+    if (t->dirty && !img->rendered) return g_not_ready[1]++, false;
+    if (t->has_writes.load(std::memory_order_acquire)) return g_not_ready[2]++, false;  // no lock (nvn.h)
+    bool ok = img->rendered ? img->layout == VK_IMAGE_LAYOUT_GENERAL
+                            : img->uploaded && img->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (!ok) g_not_ready[img->rendered ? 3 : !img->uploaded ? 4 : 5]++;
+    return ok;
+}
+
 bool sampled_ready(uint64_t texture) {
     Texture* t = get<Texture>(texture);
-    if (!t || !t->image) return g_not_ready[0]++, false;  // no image yet (missing textures are the caller's)
-    check_linear_content(*t);
-    if (t->dirty && !t->image->rendered) return g_not_ready[1]++, false;
-    if (t->has_writes.load(std::memory_order_acquire)) return g_not_ready[2]++, false;  // no lock (nvn.h)
-    const GpuImage& img = *t->image;
-    bool ok = img.rendered ? img.layout == VK_IMAGE_LAYOUT_GENERAL
-                           : img.uploaded && img.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    if (!ok) g_not_ready[img.rendered ? 3 : !img.uploaded ? 4 : 5]++;
-    return ok;
+    return sampled_ready_obj(t, t ? t->image.get() : nullptr);
 }
 
 void sampled_ready_log() {
@@ -1034,9 +1056,20 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
     Texture* t = get<Texture>(texture);
     GpuImage* img = t ? image_of(texture) : nullptr;
     if (!img) return nullptr;
-    bool dirty = t->dirty.exchange(false);
-    uint64_t dirty_lo = t->dirty_lo.exchange(UINT64_MAX), dirty_hi = t->dirty_hi.exchange(0);
-    if (dirty_hi <= dirty_lo) dirty_lo = 0, dirty_hi = UINT64_MAX;  // marked without a range: all of it
+    if (t->icon_atlas) {
+        const int layout = plat::controller_layout();
+        bool stale = layout != t->icon_layout;
+        if (layout == 3 && plat::controller_keyboard_keymap_generation() != t->icon_keymap_gen) stale = true;
+        if (stale) t->mark_dirty(0, UINT64_MAX);
+    }
+    // Load before exchanging: most sampled textures of a draw are clean, and an atomic RMW writes the cache line.
+    bool dirty = false;
+    uint64_t dirty_lo = 0, dirty_hi = 0;
+    if (t->dirty.load(std::memory_order_relaxed)) {
+        dirty = t->dirty.exchange(false);
+        dirty_lo = t->dirty_lo.exchange(UINT64_MAX), dirty_hi = t->dirty_hi.exchange(0);
+        if (dirty_hi <= dirty_lo) dirty_lo = 0, dirty_hi = UINT64_MAX;  // marked without a range: all of it
+    }
     static const bool reupload = std::getenv("NX_TEXELS_REUPLOAD") != nullptr;  // bisecting: the old way
     bool upload = !img->rendered && (!img->uploaded || (dirty && (!img->texels || reupload)));
     // A render target (COMPRESSIBLE, flag 0x8) the GPU never wrote through this image: its guest memory never holds
@@ -1053,7 +1086,8 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
             upload = false;
         }
     }
-    film_trace(*t, upload ? "ensure: upload" : "ensure: kept", dirty, img->uploaded);
+    static const bool film_trace_on = std::getenv("NX_TRACE_VIDEO") != nullptr;
+    if (film_trace_on) film_trace(*t, upload ? "ensure: upload" : "ensure: kept", dirty, img->uploaded);
     // A texture already on the GPU that the CPU wrote part of: only those bytes go again (the glyph cache).
     if (upload) upload_texture(cb, *t, *img, img->uploaded && dirty ? dirty_lo : 0, img->uploaded && dirty ? dirty_hi : UINT64_MAX);
     apply_texel_writes(cb, *t, *img);
@@ -1068,18 +1102,11 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
     return img;
 }
 
-VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape& shape, const ViewInfo* view,
-                         VkImageLayout* layout) {
-    *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    GpuImage* img = ensure_contents(cb, texture);
-    static uint64_t no_image = 0, incompatible = 0;
-    if (!img) {
-        if (++no_image % 100000 == 1) log("nvn/vk: dummy sampled: %llu with no image, %llu with an incompatible view",
-                                          (unsigned long long)no_image, (unsigned long long)incompatible);
-        return dummy_view(cb, shape);
-    }
-    *layout = img->rendered ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    transition(cb, *img, *layout);
+namespace {
+VkImageView finish_sampled_view(VkCommandBuffer cb, uint64_t texture, const Texture* t, GpuImage& img,
+                                const ImageShape& shape, const ViewInfo* view, VkImageLayout* layout) {
+    *layout = img.rendered ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    static uint64_t incompatible = 0;
     // The swizzle belongs to the texture (its builder, or its pool view), not to the image: an image may be shared
     // with or inherited from another texture over the same memory (#36, #42), whose swizzle differs. With the
     // image's, the UI's single-channel masks lost their alpha and drew as rectangles (docs/nvn/DEBUG.md #44).
@@ -1087,29 +1114,48 @@ VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
     // mask read as G G G G: a flat silhouette, DEBUG-2.md #67). NX_POOL_SWIZZLE_ANY=1: as before.
     static const bool pool_any = std::getenv("NX_POOL_SWIZZLE_ANY") != nullptr;
     ViewInfo vi = view ? *view : ViewInfo{};
-    if (!vi.swizzle && !img->alpha_from_r)
-        if (Texture* t = get<Texture>(texture)) {
-            uint32_t s = pool_any || !view ? t->pool_swizzle.load() : 0u;
-            if (!s)
-                for (int k = 0; k < 4; k++) s |= uint32_t(std::min<uint8_t>(t->swizzle[k], 5)) << (8 * k);
-            vi.swizzle = s;
-        }
+    if (!vi.swizzle && !img.alpha_from_r && t) {
+        uint32_t s = pool_any || !view ? t->pool_swizzle.load() : 0u;
+        if (!s)
+            for (int k = 0; k < 4; k++) s |= uint32_t(std::min<uint8_t>(t->swizzle[k], 5)) << (8 * k);
+        vi.swizzle = s;
+    }
     // R11G11B10F: a channel reading A (NVNtextureSwizzle 5) reads ONE (1), after the texture's swizzle (G4).
-    if (!ufloat_raw() && !img->alpha_from_r && (img->nvn_format == 0x3f || vi.format == 0x3f)) {
+    if (!ufloat_raw() && !img.alpha_from_r && (img.nvn_format == 0x3f || vi.format == 0x3f)) {
         uint32_t s = vi.swizzle ? vi.swizzle : 0x05040302u;  // 0: identity (R G B A)
         for (int k = 0; k < 4; k++)
             if ((s >> (8 * k) & 0xFF) == 5) s = (s & ~(0xFFu << (8 * k))) | (1u << (8 * k));
         vi.swizzle = s;
     }
-    VkImageView v = view_of(*img, view_type(shape), vi);
+    VkImageView v = view_of(img, view_type(shape), vi);
     if (!v) {
         *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (++incompatible % 1000 == 1)
             log("nvn/vk: texture %llx (%ux%u x%u, view type %d) sampled as view type %d: dummy", (unsigned long long)texture,
-                img->width, img->height, img->layers, int(img->view_type), int(view_type(shape)));
+                img.width, img.height, img.layers, int(img.view_type), int(view_type(shape)));
         return dummy_view(cb, shape);
     }
     return v;
+}
+}  // namespace
+
+VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape& shape, const ViewInfo* view,
+                         VkImageLayout* layout) {
+    *layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    GpuImage* img = ensure_contents(cb, texture);
+    static uint64_t no_image = 0;
+    if (!img) {
+        if (++no_image % 100000 == 1) log("nvn/vk: dummy sampled: %llu with no image", (unsigned long long)no_image);
+        return dummy_view(cb, shape);
+    }
+    transition(cb, *img, img->rendered ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    Texture* t = get<Texture>(texture);
+    return finish_sampled_view(cb, texture, t, *img, shape, view, layout);
+}
+
+VkImageView sampled_view_ready(VkCommandBuffer cb, const Texture& t, GpuImage& img, const ImageShape& shape,
+                               const ViewInfo* view, VkImageLayout* layout) {
+    return finish_sampled_view(cb, t.memory, &t, img, shape, view, layout);
 }
 
 VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgramLayout& layout) {

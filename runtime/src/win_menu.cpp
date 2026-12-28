@@ -141,7 +141,6 @@ std::string trim(const std::string& s) {
 std::mutex g_mtx;
 bool g_loaded = false;
 std::vector<Entry> g_keys[2];
-std::atomic<int> g_layout{0};  // 0 Nintendo, 1 Xbox/PC
 std::atomic<bool> g_visible{false};
 
 void add_defaults(std::vector<Entry>& v, int player) {
@@ -207,27 +206,9 @@ bool save_map(const std::string& path, int player) {
     return f.good();
 }
 
-void load_gamepad(const std::string& path) {
-    std::ifstream f(path);
-    if (!f) return;
-    std::string line;
-    while (std::getline(f, line)) {
-        line = trim(line);
-        if (line == "xbox" || line == "layout=xbox" || line == "layout = xbox") g_layout = 1;
-        else if (line == "nintendo" || line == "layout=nintendo" || line == "layout = nintendo") g_layout = 0;
-    }
-}
-
-void save_gamepad(const std::string& path) {
-    std::ofstream f(path, std::ios::trunc);
-    if (f) f << (g_layout.load() ? "xbox" : "nintendo") << '\n';
-}
-
 std::string map_path(int player) {
     return nx::plat::data_root() + (player ? "/keymap2_win.txt" : "/keymap_win.txt");
 }
-
-std::string gamepad_path() { return nx::plat::data_root() + "/gamepad_win.txt"; }
 
 // ---- native menu window ----------------------------------------------------------------------------------------
 
@@ -254,7 +235,6 @@ enum {
     kIdTabKeys = 1,
     kIdTabKeys2 = 2,
     kIdTabPad = 3,
-    kIdPadLayout = 4,
     kIdDefaults = 5,
     kIdReload = 6,
     kIdClose = 7,
@@ -367,27 +347,19 @@ void paint(HDC target) {
         draw_text(target, 20, 188, 900, 26, "Start = +, Back = -, LB/RB = L/R. El mando siempre funciona; el teclado",
                   kDim, g_font);
         draw_text(target, 20, 216, 900, 26, "se configura en las pestanas TECLADO P1 / TECLADO P2.", kDim, g_font);
-        bool xbox = g_layout.load() == 1;
-        fill_rect(target, 20, 270, 900, 76, kPanel);
-        box(target, 20, 270, 900, 76, kBorder);
-        draw_text(target, 40, 278, 620, 28, "LAYOUT DE MANDO", kDim, g_font_s);
-        draw_text(target, 40, 304, 620, 30,
-                  xbox ? "XBOX / PC: A=A, B=B, X=X, Y=Y (botones directos)"
-                       : "NINTENDO: B=A, A=B, Y=X, X=Y (intercambia A/B y X/Y)",
+        const int layout = nx::plat::controller_layout();
+        fill_rect(target, 20, 270, 900, 138, kPanel);
+        box(target, 20, 270, 900, 138, kBorder);
+        draw_text(target, 40, 280, 860, 28, "ICONOS Y BOTONES DEL JUEGO: AUTOMATICO", kDim, g_font_s);
+        draw_text(target, 40, 308, 860, 30,
+                  layout == 1 ? "Detectado: Xbox / PC (mando XInput conectado)"
+                              : "Detectado: Nintendo Switch (sin mando conectado, por defecto)",
                   kText, g_font);
-        fill_rect(target, 700, 286, 200, 44, kAccent);
-        box(target, 700, 286, 200, 44, kAccent);
-        draw_text(target, 700, 286, 200, 44, xbox ? "CAMBIAR A NINTENDO" : "CAMBIAR A XBOX/PC", kDark, g_font,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        add_hit(700, 286, 200, 44, kIdPadLayout);
-        draw_text(target, 20, 378, 900, 28,
-                  "El layout se guarda al instante en gamepad_win.txt y se aplica en el siguiente frame.", kDim,
+        draw_text(target, 40, 348, 860, 26,
+                  "El HUD y los menus del juego cambian solos al layout del mando conectado.", kDim, g_font_s);
+        draw_text(target, 40, 374, 860, 26,
+                  "Para forzar PlayStation/PC: NX_GAMEPAD_LAYOUT=2 o 1 (y =0 Nintendo) antes de iniciar.", kDim,
                   g_font_s);
-        draw_text(target, 20, 420, 900, 28,
-                  "Nota: el juego usa los botones de Switch; en un mando Xbox el layout Nintendo mantiene la posicion",
-                  kDim, g_font_s);
-        draw_text(target, 20, 446, 900, 28,
-                  "de los botones de un mando de Switch (A derecha, B abajo).", kDim, g_font_s);
     }
 
     // Bottom buttons and status
@@ -497,25 +469,16 @@ LRESULT CALLBACK menu_wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             if (hit == kIdTabKeys) { g_tab = 0; g_capture = -1; refresh(); return 0; }
             if (hit == kIdTabKeys2) { g_tab = 1; g_capture = -1; refresh(); return 0; }
             if (hit == kIdTabPad) { g_tab = 2; g_capture = -1; refresh(); return 0; }
-            if (hit == kIdPadLayout) {
-                g_layout = g_layout.load() ? 0 : 1;
-                std::lock_guard lk(g_mtx);
-                save_gamepad(gamepad_path());
-                set_status(g_layout.load() ? "Layout Xbox/PC guardado" : "Layout Nintendo guardado");
-                return 0;
-            }
             if (hit == kIdDefaults) {
                 {
                     std::lock_guard lk(g_mtx);
                     if (g_tab == 0) add_defaults(g_keys[0], 0);
                     else if (g_tab == 1) add_defaults(g_keys[1], 1);
-                    else g_layout = 0;
                     if (g_tab == 0) save_map(map_path(0), 0);
                     else if (g_tab == 1) save_map(map_path(1), 1);
-                    else save_gamepad(gamepad_path());
                 }
                 g_capture = -1;
-                set_status("Valores por defecto restaurados");
+                set_status(g_tab == 2 ? "El layout del mando es automatico" : "Valores por defecto restaurados");
                 return 0;
             }
             if (hit == kIdReload) {
@@ -523,7 +486,6 @@ LRESULT CALLBACK menu_wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                     std::lock_guard lk(g_mtx);
                     if (g_tab == 0) { add_defaults(g_keys[0], 0); load_map(map_path(0), 0); }
                     else if (g_tab == 1) { add_defaults(g_keys[1], 1); load_map(map_path(1), 1); }
-                    else { g_layout = 0; load_gamepad(gamepad_path()); }
                 }
                 g_capture = -1;
                 set_status("Configuracion recargada");
@@ -609,9 +571,7 @@ void init() {
     add_defaults(g_keys[1], 1);
     load_map(map_path(0), 0);
     load_map(map_path(1), 1);
-    load_gamepad(gamepad_path());
-    nx::log("win_menu: loaded keymap_win.txt (%zu), keymap2_win.txt (%zu), gamepad=%s", g_keys[0].size(),
-            g_keys[1].size(), g_layout.load() ? "xbox" : "nintendo");
+    nx::log("win_menu: loaded keymap_win.txt (%zu), keymap2_win.txt (%zu)", g_keys[0].size(), g_keys[1].size());
 }
 
 void toggle(void* game_hwnd) {
@@ -637,8 +597,6 @@ void toggle(void* game_hwnd) {
 void close() { hide_menu(); }
 
 bool visible() { return g_visible.load(); }
-
-int gamepad_layout() { return g_layout.load(); }
 
 void apply_keyboard(int player, nx::plat::PadState& p, bool (*is_down)(int vk)) {
     if (player < 0 || player > 1 || !is_down) return;

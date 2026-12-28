@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <set>
 #include <vector>
 
+#include "controller_icons.h"
 #include "nvn_astc.h"
 #include "nvn_pipeline.h"
 #include "nvn_tiling.h"
@@ -155,9 +157,128 @@ void clear_image(VkCommandBuffer cb, GpuImage& img, bool magenta) {
 // Uploads of large pitch-linear textures: the CPU-written pictures of a film (nvn_queue.cpp counts them per present).
 std::atomic<uint64_t> g_linear_uploads{0};
 
-void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_t lo, uint64_t hi) {
-    if (t.stride && uint64_t(t.width) * t.height >= 640 * 360) {
+namespace {
+std::mutex g_flush_queue_lock;
+std::vector<uint64_t> g_flush_queue;
+}  // namespace
+uint64_t hash_memory(const uint8_t* p, uint64_t size);  // nvn_sampler.cpp
+
+void queue_texture_flush(uint64_t guest) {
+    std::lock_guard lk(g_flush_queue_lock);
+    g_flush_queue.push_back(guest);
+}
+
+void flush_queued_textures(VkCommandBuffer cb) {
+    std::vector<uint64_t> list;
+    {
+        std::lock_guard lk(g_flush_queue_lock);
+        list.swap(g_flush_queue);
+    }
+    if (list.empty()) return;
+    std::sort(list.begin(), list.end());
+    list.erase(std::unique(list.begin(), list.end()), list.end());
+
+    // Batch the small pitch-linear strips into one GPU->transfer and transfer->sampled barrier pair. They are
+    // rewritten every frame; each used to break a render pass and add barriers where its draw first sampled it,
+    // and doing them one by one here still cost one pair of full barriers per strip.
+    struct BatchItem {
+        VkBuffer buffer;
+        VkImage image;
+        VkBufferImageCopy copy;
+    };
+    std::vector<BatchItem> batch;
+    std::vector<VkImageMemoryBarrier> pre, post;
+    for (uint64_t guest : list) {
+        Texture* t = get<Texture>(guest);
+        if (!t || !t->stride || t->storage_size > (64u << 10)) continue;
+        GpuImage* img = t->image.get();
+        if (!img || !img->uploaded || img->rendered || img->texels ||
+            img->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || t->has_writes.load(std::memory_order_acquire))
+            continue;  // first upload, render target, texel writes: the normal path in ensure_contents
+        if (!t->dirty.load(std::memory_order_relaxed)) continue;
+        const bool dirty = t->dirty.exchange(false);
+        const uint64_t lo = t->dirty_lo.exchange(UINT64_MAX), hi = t->dirty_hi.exchange(0);
+        if (!dirty) continue;
+        auto restore = [&] {
+            if (hi > lo) t->mark_dirty(lo, hi);
+            else t->mark_dirty(0, UINT64_MAX);
+        };
+        uint32_t bw = 1, bh = 1, bytes = 4;
+        format_block(t->format, bw, bh, bytes);
+        static const bool full = [] { return std::getenv("NX_FULL_UPLOAD") != nullptr; }();
+        const bool simple = !t->icon_atlas && bw == 1 && bh == 1 && img->layers == 1 && img->levels == 1 &&
+                            img->aspect == VK_IMAGE_ASPECT_COLOR_BIT && !img->alpha_from_r &&
+                            t->format != 0x3f && t->stride >= uint32_t(img->width) * bytes && !full;
+        if (!simple) {
+            restore();
+            continue;  // ensure_contents handles it in the draw path, exactly as before
+        }
+        uint64_t y0 = 0, y1 = img->height;
+        if (hi != UINT64_MAX && hi > lo) {
+            y0 = std::min<uint64_t>(y1, lo / t->stride);
+            uint64_t e = std::min<uint64_t>(y1, (hi + t->stride - 1) / t->stride);
+            if (e > y0) y1 = e;
+        }
+        if (y1 > y0) {
+            const uint64_t staged = uint64_t(t->stride) * (y1 - y0);
+            Upload u = texture_stage(staged);
+            std::memcpy(u.ptr, reinterpret_cast<const uint8_t*>(t->memory) + y0 * t->stride, staged);
+            VkBufferImageCopy r{};
+            r.bufferOffset = u.offset;
+            r.imageSubresource = {img->aspect, 0, 0, 1};
+            r.imageOffset = {0, int32_t(y0), 0};
+            r.imageExtent = {img->width, uint32_t(y1 - y0), 1};
+            r.bufferRowLength = t->stride / bytes * bw;
+            if (!copies_fit(*t, &r, 1, u.offset, staged, bw, bh, bytes)) {
+                restore();
+                continue;
+            }
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.srcAccessMask = 0;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = img->image;
+            b.subresourceRange = {img->aspect, 0, 1, 0, 1};
+            pre.push_back(b);
+            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            post.push_back(b);
+            batch.push_back({u.buffer, img->image, r});
+        }
+        if (t->memory) t->content_hash = hash_memory(reinterpret_cast<const uint8_t*>(t->memory), t->storage_size);
+        t->hashed_submit = g_frame.load(std::memory_order_relaxed) + 1;
+    }
+    if (!pre.empty()) {
+        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                               nullptr, uint32_t(pre.size()), pre.data());
+        for (const BatchItem& it : batch)
+            p_vkCmdCopyBufferToImage(cb, it.buffer, it.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &it.copy);
+        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               0, 0, nullptr, 0, nullptr, uint32_t(post.size()), post.data());
+    }
+}
+
+void upload_texture(VkCommandBuffer cb, Texture& t, GpuImage& img, uint64_t lo, uint64_t hi) {
+    // P4AU's NV12 movie has a 1280x720 luma plane and a 640x360 chroma plane, both pitch-linear: count the luma
+    // plane only, or a frame whose two uploads straddle a present looks like two different pictures to the cadence
+    // log. NX_VIDEO_CADENCE_CHROMA=1 counts every large linear upload (the old behaviour for 640x360 films).
+    static const bool all_planes = std::getenv("NX_VIDEO_CADENCE_CHROMA") != nullptr;
+    const bool p4au_chroma = !all_planes && t.width == 640 && t.height == 360;
+    // Landscape only: P4AU's portrait glyph cache (1024x2048, pitch-linear) is written as text appears and must not
+    // be mistaken for a new film picture by the cadence log either.
+    if (t.stride && t.width >= t.height && uint64_t(t.width) * t.height >= 640 * 360 && !p4au_chroma) {
         g_linear_uploads++;
+        static const bool cadence_log = std::getenv("NX_VIDEO_CADENCE_LOG") != nullptr;
+        if (cadence_log)
+            log("cadence upload t %.1f %llx %ux%u frame %llu", double(plat::monotonic_ns() % 1000000000000ull) / 1e6,
+                (unsigned long long)t.memory, t.width, t.height,
+                (unsigned long long)g_frame.load(std::memory_order_relaxed));
         static long trace = std::getenv("NX_TRACE_VIDEO") ? 3 * std::atol(std::getenv("NX_TRACE_VIDEO")) : 0;
         if (trace > 0 && trace--)  // the film's cadence (hle_movie.cpp, nvn_queue.cpp)
             log("movie trace: upload %llx %ux%u rows %llu..%llu at %.1f ms", (unsigned long long)t.memory, t.width,
@@ -167,7 +288,7 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_
     }
     const bool was_uploaded = img.uploaded;
     img.uploaded = true;
-    if (gpu_profile_on()) gpu_profile_mark(cb, "texture uploads");
+    if (gpu_profile_on() || gpu_passes_on()) gpu_profile_mark(cb, "texture uploads");
     if (!t.memory || !t.storage_size) return;
     if (std::getenv("NX_TRACE_UPLOADS") && t.storage_size >= (1u << 20)) {
         const uint8_t* m = reinterpret_cast<const uint8_t*>(t.memory);
@@ -247,6 +368,25 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_
             staged = uint64_t(t.stride) * (y1 - y0) * layers;
             u = texture_stage(staged);
             std::memcpy(u.ptr, reinterpret_cast<const uint8_t*>(t.memory) + y0 * t.stride, staged);
+            if (y0 == 0 && y1 == rows && layers == 1 && t.stride >= img.width * 4) {
+                uint8_t* p = reinterpret_cast<uint8_t*>(u.ptr);
+                if (!t.icon_atlas && plat::controller_icon_atlas_match(p, img.width, img.height, t.stride)) t.icon_atlas = true;
+                if (t.icon_atlas) {
+                    const int layout = plat::controller_layout();
+                    if (layout == 1 || layout == 2 || layout == 3)
+                        plat::controller_icon_atlas_apply(p, img.width, img.height, t.stride, layout);
+                    t.icon_keymap_gen = layout == 3 ? plat::controller_keyboard_keymap_generation() : 0;
+                    if (t.icon_layout != layout) {
+                        static int last_logged = -1;
+                        if (last_logged != layout) {
+                            last_logged = layout;
+                            log("controller icons: layout %d (%s)", layout,
+                                layout == 3 ? "Keyboard" : layout == 2 ? "PlayStation" : layout == 1 ? "Xbox" : "Nintendo");
+                        }
+                    }
+                    t.icon_layout = layout;
+                }
+            }
             r.bufferRowLength = t.stride / bytes * bw;
         }
         r.bufferOffset = u.offset;

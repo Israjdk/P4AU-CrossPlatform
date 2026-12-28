@@ -36,6 +36,7 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -88,7 +89,7 @@ public class Launcher extends Activity {
     static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
     static final String DEFAULT_NEX_SERVER = "189.49.111.202:8080";
     static final String DEFAULT_NEX_NNCS = "189.49.111.202:10025";
-    static final String APP_VERSION = "1.1.1";
+    static final String APP_VERSION = "1.2";
     static final String GITHUB_LATEST_API =
             "https://api.github.com/repos/Israjdk/P4AU-CrossPlatform/releases/latest";
     boolean updateChecked = false, updateDownloading = false;
@@ -114,6 +115,8 @@ public class Launcher extends Activity {
     Switch perfSwitch;
     LinearLayout sceneScaleBlock;
     View touchOptions;
+    SeekBar touchOpacityBar;
+    TextView touchOpacityValue;
 
     public static boolean isSpanish() {
         return Locale.getDefault().getLanguage().equals("es");
@@ -1380,6 +1383,10 @@ public class Launcher extends Activity {
     String choiceCurrent(String key) {
         if ("__resolution".equals(key)) return screenResolution();
         if ("__scene_scale".equals(key)) return sceneScalePref();
+        if ("NX_TOUCH_STYLE".equals(key)) {
+            String v = config.get(key);
+            return v == null || v.isEmpty() ? "crt" : v;
+        }
         return config.get(key);
     }
 
@@ -1690,15 +1697,66 @@ public class Launcher extends Activity {
                 t("Los toques siguen funcionando, pero los botones no se dibujan.",
                         "Touches still work, but buttons are not drawn."),
                 "NX_TOUCH_HIDE", "1", "0", "0", true);
+        addChoice(touchBox, "NX_TOUCH_STYLE", t("Estilo del HUD táctil", "Touch HUD style"),
+                t("Aspecto de los botones en pantalla. CRT, Sumi-e y Glitch son los tres diseños nuevos.",
+                        "Look of the on-screen buttons. CRT, Sumi-e and Glitch are the three new designs."),
+                new String[] {"crt", "sumi", "glitch", "classic"},
+                new String[] {"CRT Midnight", t("Tinta Sumi-e", "Sumi-e ink"), "Glitch TV", t("Clásico", "Classic")});
         addChoice(touchBox, "NX_TOUCH_SIZE", t("Tamaño de los botones", "Button size"), null,
                 new String[] {"80", "100", "125"},
                 new String[] {t("Pequeño", "Small"), t("Normal", "Normal"), t("Grande", "Large")});
-        addChoice(touchBox, "NX_TOUCH_OPACITY", t("Opacidad de los botones", "Button opacity"), null,
-                new String[] {"50", "85", "100"},
-                new String[] {t("Baja", "Low"), t("Normal", "Normal"), t("Alta", "High")});
+
+        int opacity = 85;
+        try {
+            opacity = Integer.parseInt(config.get("NX_TOUCH_OPACITY"));
+        } catch (Exception ignored) {
+        }
+        opacity = Math.max(10, Math.min(100, opacity));
+        LinearLayout opacityBlock = new LinearLayout(this);
+        opacityBlock.setOrientation(LinearLayout.VERTICAL);
+        opacityBlock.setPadding(0, dp(6), 0, dp(6));
+        opacityBlock.addView(textColumn(t("Opacidad de los controles", "Control opacity"),
+                t("Brillo de todos los botones táctiles (10–100%).", "Brightness of all touch buttons (10–100%).")));
+        LinearLayout opacityRow = new LinearLayout(this);
+        opacityRow.setOrientation(LinearLayout.HORIZONTAL);
+        opacityRow.setGravity(Gravity.CENTER_VERTICAL);
+        opacityRow.setPadding(0, dp(4), 0, 0);
+        touchOpacityBar = new SeekBar(this);
+        touchOpacityBar.setMax(90);
+        touchOpacityBar.setProgress(opacity - 10);
+        touchOpacityValue = labelView(opacity + "%", 13, ACCENT);
+        touchOpacityValue.setTypeface(Typeface.DEFAULT_BOLD);
+        touchOpacityValue.setGravity(Gravity.CENTER);
+        touchOpacityValue.setPadding(dp(8), 0, dp(2), 0);
+        opacityRow.addView(touchOpacityBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        opacityRow.addView(touchOpacityValue, new LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.WRAP_CONTENT));
+        opacityBlock.addView(opacityRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        touchOpacityBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                int v = 10 + progress;
+                if (touchOpacityValue != null) touchOpacityValue.setText(v + "%");
+                if (updatingUi || !fromUser) return;
+                config.put("NX_TOUCH_OPACITY", String.valueOf(v));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                if (updatingUi) return;
+                int v = 10 + seekBar.getProgress();
+                config.put("NX_TOUCH_OPACITY", String.valueOf(v));
+                save();
+            }
+        });
+        touchBox.addView(opacityBlock);
+
+        addSwitch(touchBox, t("Joystick fijo", "Fixed joystick"),
+                t("El stick se queda donde lo colocaste; toca dos veces su lado izquierdo o derecho para hacer dash.",
+                        "The stick stays where you placed it; tap its left or right side twice for a dash."),
+                "NX_TOUCH_STICK_FIXED", "1", "0", "1", true);
+
         ctlCard.addView(touchBox);
 
-        Button moveBtn = button(t("Mover botones", "Move buttons"), false);
+        Button moveBtn = button(t("Editar controles", "Edit controls"), false);
         moveBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1707,16 +1765,19 @@ public class Launcher extends Activity {
                 startActivity(new Intent(Launcher.this, ControlsEditor.class));
             }
         });
-        addRow(ctlCard, t("Posición de los controles", "Controls position"),
-                t("Coloca cada botón donde te resulte cómodo.", "Place each button where it feels comfortable."), moveBtn);
+        addRow(ctlCard, t("Botones y macros táctiles", "Touch buttons and macros"),
+                t("Mueve y redimensiona cada pieza, borra o añade botones y crea macros (A+B en uno).",
+                        "Move and resize each piece, delete or add buttons and make macros (A+B in one)."), moveBtn);
 
         addSwitch(ctlCard, t("Contador de FPS", "FPS counter"),
                 t("Muestra los fps arriba a la izquierda.", "Shows fps in the top-left corner."),
                 "NX_SHOW_FPS", "1", "0", "0", true);
-        addChoice(ctlCard, "NX_GAMEPAD_LAYOUT", t("Botones del mando físico", "Physical gamepad buttons"),
-                t("Disposición de los botones del mando.", "Gamepad face button layout."),
-                new String[] {"0", "1"},
-                new String[] {t("Nintendo", "Nintendo"), t("Xbox / PC", "Xbox / PC")});
+        addChoice(ctlCard, "NX_GAMEPAD_LAYOUT", t("Iconos y botones del mando", "Gamepad icons and buttons"),
+                t("Automático detecta el mando: Xbox, PlayStation, teclado físico o Nintendo Switch por defecto.",
+                        "Automatic follows the connected controller: Xbox, PlayStation, physical keyboard or Nintendo Switch by default."),
+                new String[] {"auto", "0", "1", "2", "3"},
+                new String[] {t("Automático", "Automatic"), t("Nintendo", "Nintendo"), t("Xbox / PC", "Xbox / PC"),
+                        t("PlayStation", "PlayStation"), t("Teclado", "Keyboard")});
         content.addView(ctlCard);
 
         // ---- Online ----
@@ -1928,6 +1989,16 @@ public class Launcher extends Activity {
                 String ts = config.containsKey("NX_TOUCH_SHOW") ? config.get("NX_TOUCH_SHOW") : "1";
                 touchOptions.setVisibility("1".equals(ts) ? View.VISIBLE : View.GONE);
             }
+            if (touchOpacityBar != null) {
+                int op = 85;
+                try {
+                    op = Integer.parseInt(config.get("NX_TOUCH_OPACITY"));
+                } catch (Exception ignored) {
+                }
+                op = Math.max(10, Math.min(100, op));
+                touchOpacityBar.setProgress(op - 10);
+                if (touchOpacityValue != null) touchOpacityValue.setText(op + "%");
+            }
             for (ChoiceRow cr : choiceBlocks) {
                 String cur = choiceCurrent(cr.key);
                 for (int i = 0; i < cr.buttons.size(); i++)
@@ -2093,6 +2164,9 @@ public class Launcher extends Activity {
     void load() {
         config.clear();
         config.putAll(readConfig(new File(dataDir(), "config.txt")));
+        // Older builds defaulted NX_GAMEPAD_LAYOUT to a fixed 0 (Nintendo) or 1; follow the controller now.
+        String layout = config.get("NX_GAMEPAD_LAYOUT");
+        if ("0".equals(layout) || "1".equals(layout)) config.put("NX_GAMEPAD_LAYOUT", "auto");
     }
 
     // config.txt for the next start.
@@ -2107,9 +2181,11 @@ public class Launcher extends Activity {
         setDefault(config, "NX_SHOW_FPS", "0");
         setDefault(config, "NX_TOUCH_SHOW", "1");
         setDefault(config, "NX_TOUCH_HIDE", "0");
+        setDefault(config, "NX_TOUCH_STYLE", "crt");
         setDefault(config, "NX_TOUCH_SIZE", "100");
         setDefault(config, "NX_TOUCH_OPACITY", "85");
-        setDefault(config, "NX_GAMEPAD_LAYOUT", "0");
+        setDefault(config, "NX_TOUCH_STICK_FIXED", "1");
+        setDefault(config, "NX_GAMEPAD_LAYOUT", "auto");
         setDefault(config, "scene_scale_pref", "0.5");
         setDefault(config, "NX_PERF_MODE", perfModeOn() ? "1" : "0");
 

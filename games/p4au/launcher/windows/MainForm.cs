@@ -16,7 +16,7 @@ public partial class MainForm : Form
 
     private readonly Dictionary<string, NavButton> _navButtons = new();
     private readonly Dictionary<string, Panel> _views = new();
-    private readonly string[] _navOrder = { "home", "online", "account", "install", "build" };
+    private readonly string[] _navOrder = { "home", "online", "account", "install", "build", "graphics" };
     private readonly Dictionary<string, (string title, string sub)> _viewTitles = new()
     {
         ["home"] = ("Jugar", "Panel principal"),
@@ -24,6 +24,7 @@ public partial class MainForm : Form
         ["account"] = ("Cuenta", "Cuenta del servidor"),
         ["install"] = ("Instalar", "ROM y prod.keys"),
         ["build"] = ("Compilar", "Compilacion del juego"),
+        ["graphics"] = ("Graficos", "Rendimiento y calidad"),
     };
 
     private SidebarPanel _sidebar;
@@ -146,7 +147,7 @@ public partial class MainForm : Form
         root.Controls.Add(right, 1, 0);
         Controls.Add(root);
 
-        string[] navLabels = { "01    Jugar", "02    Online", "03    Cuenta", "04    Instalar", "05    Compilar" };
+        string[] navLabels = { "01    Jugar", "02    Online", "03    Cuenta", "04    Instalar", "05    Compilar", "06    Graficos" };
         for (int i = 0; i < _navOrder.Length; i++)
         {
             string key = _navOrder[i];
@@ -238,11 +239,13 @@ public partial class MainForm : Form
         var account = BuildAccountView();
         var install = BuildInstallView();
         var build = BuildBuildView();
+        var graphics = BuildGraphicsView();
         _views["home"] = home;
         _views["online"] = online;
         _views["account"] = account;
         _views["install"] = install;
         _views["build"] = build;
+        _views["graphics"] = graphics;
         foreach (var view in _views.Values)
         {
             view.Dock = DockStyle.Fill;
@@ -284,6 +287,9 @@ public partial class MainForm : Form
             case "build":
                 LayoutBuildView();
                 break;
+            case "graphics":
+                LayoutGraphicsView();
+                break;
         }
         RefreshState();
     }
@@ -298,6 +304,7 @@ public partial class MainForm : Form
         if (_tbRom != null) _tbRom.Value = _cfg.LastRom;
         if (_tbUpdate != null) _tbUpdate.Value = _cfg.LastUpdate;
         if (_tbKeys != null) _tbKeys.Value = _cfg.LastKeys;
+        ApplyGraphicsToFields();
         if (_tbAccUser != null && _chkAccRemember != null)
         {
             _accountFieldsLoading = true;

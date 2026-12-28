@@ -51,7 +51,12 @@ extern "C" {
 #include "mp4_demux.h"
 #include "platform.h"
 
+namespace nx::nvn {
+void present_state(uint64_t* last_present_ns, int* interval);
+}
 namespace nx {
+uint64_t display_period_ns();
+
 
 namespace {
 
@@ -208,22 +213,58 @@ struct Decoder {
     bool input_wanted = false;
     size_t backlog() const {
 #if defined(__ANDROID__)
-        if (codec) return to_codec.size();
+        if (codec || codec_init_needed || codec_initing) return to_codec.size();
+#elif defined(NX_HAVE_FFMPEG)
+        if (avctx) {  // FFmpeg: queued packets + decoded pictures waiting + pictures the game holds
+            size_t n = pkt_queue.size() + pending.size() + ready.size();
+            for (int k = 0; k < output_slots(); k++) n += outputs[k].busy ? 1 : 0;
+            return n;
+        }
 #endif
         return pending.size() + ready.size();
     }
     // 8 stalled the opening film in the emulator (the reader blocked on video while the game held all 16 pictures);
     // 64 (about 2 s of either stream) still bounds the queue.
     static constexpr size_t kMaxBacklog = 64;
+    size_t max_backlog() const {
+#if defined(NX_HAVE_FFMPEG) && !defined(__ANDROID__)
+        // FFmpeg decodes asynchronously on the pump thread, so the queued packets must count too: the old
+        // ready+pending count let the feeder spin at tens of thousands of packets per second and starve the film.
+        // Do NOT make this too small: P4AU feeds audio and video from the same feeder, so refusing audio input
+        // (16 pictures held + a few queued already) also stalls the video packets and makes the film burst.
+        // 512 compressed packets is a few MB (the film's full audio is ~5000 AAC frames) and lets both decoders keep
+        // their 16 output pictures plus a real queue ahead, so the shared feeder never starves video. At 64 the audio
+        // decoder filled the gate every ~10 ms and the film ran at 15-25 fps in 100 ms bursts. NX_MOVIE_BACKLOG=<n>
+        // overrides it for tuning.
+        if (avctx) {
+            static const size_t limit = [] {
+                const char* e = std::getenv("NX_MOVIE_BACKLOG");
+                return e ? size_t(std::clamp(std::atoi(e), 8, 2048)) : size_t(512);
+            }();
+            return limit;
+        }
+#endif
+        return kMaxBacklog;
+    }
     // Video frames are released to the game by their PTS, so the picture follows the audio: both the hardware codec
     // (Android) and the FFmpeg software decoder (PC) run faster than real time while the game's feeder pulls pictures
     // as fast as it can. Shared by both backends, hence outside their #ifdefs.
     bool pace_ref_set = false;
     bool pace_waiting = false;  // Acquire refused a future picture; the pump thread signals its event when due
     uint64_t pace_ref_ns = 0;
+    uint64_t pace_grid_ns = 0;  // Android: last present time the video cadence is locked to
+    uint64_t pace_base_frame = 0;  // Android frame-locked pacing: g_frame of the first picture
+    uint64_t last_video_frame = UINT64_MAX;  // g_frame of the last picture handed out (at most one per game frame)
     int64_t pace_ref_pts = 0;
 #if defined(__ANDROID__)
     AMediaCodec* codec = nullptr;
+    // MediaCodec configure/create/start can block for hundreds of ms on MediaTek. Configure only records the stream
+    // parameters and Start queues the codec creation for the pump thread, so the game's main thread never freezes
+    // when a film begins. codec_generation invalidates an initialisation still in flight when Stop/Start races it.
+    bool codec_init_needed = false;
+    bool codec_initing = false;
+    bool codec_failed = false;
+    uint64_t codec_generation = 0;
     struct Input {
         std::vector<uint8_t> data;
         int64_t pts;
@@ -280,7 +321,9 @@ struct Decoder {
         win = {}, win_from_ns = last_got_ns = last_sent_ns = 0;
         pace_ref_set = false;
         pace_waiting = false;
-        pace_ref_ns = pace_ref_pts = 0;
+        pace_ref_ns = pace_grid_ns = pace_ref_pts = 0;
+        pace_base_frame = 0;
+        last_video_frame = UINT64_MAX;
 #if defined(__ANDROID__)
         to_codec.clear();
         eos_sent = codec_eos = false;
@@ -297,6 +340,34 @@ struct Decoder {
 
 #if defined(__ANDROID__)
 constexpr int32_t kColorI420 = 19, kColorQcom32m = 0x7FA30C04;
+
+struct CodecParams {
+    bool audio = false;
+    std::string mime, csd0, csd1;
+    int width = 0, height = 0, max_input = 0, sample_rate = 48000, channels = 2;
+};
+CodecParams codec_params(const Decoder& d) {
+    CodecParams p;
+    p.audio = d.audio, p.mime = d.mime, p.csd0 = d.csd0, p.csd1 = d.csd1;
+    p.width = d.width, p.height = d.height, p.max_input = d.max_input;
+    p.sample_rate = d.sample_rate, p.channels = d.channels;
+    return p;
+}
+
+// Interleave two planar rows (U and V, `pairs` samples each) into NV12's UV row. The codec hands 720p frames as
+// separate U/V planes; a byte-at-a-time loop cost ~2 ms per picture while holding the movie lock, stalling the
+// game's feeder and event threads. Build 4 pairs (8 bytes of output) at a time; all Android targets are
+// little-endian.
+void interleave_uv(uint8_t* dst, const uint8_t* u, const uint8_t* v, int32_t pairs) {
+    int32_t x = 0;
+    for (; x + 4 <= pairs; x += 4) {
+        uint64_t w = uint64_t(u[x]) | (uint64_t(v[x]) << 8) | (uint64_t(u[x + 1]) << 16) |
+                     (uint64_t(v[x + 1]) << 24) | (uint64_t(u[x + 2]) << 32) | (uint64_t(v[x + 2]) << 40) |
+                     (uint64_t(u[x + 3]) << 48) | (uint64_t(v[x + 3]) << 56);
+        std::memcpy(dst + 2 * x, &w, 8);
+    }
+    for (; x < pairs; x++) dst[2 * x] = u[x], dst[2 * x + 1] = v[x];
+}
 
 // The codec's picture (color format `color`, rows of `stride` bytes, `rows` rows per plane) into tight NV12 of the
 // video's size, from the crop origin. I420 is interleaved; every other format is taken as semi-planar (NV12 and the
@@ -319,8 +390,11 @@ void to_nv12(const Decoder& d, const uint8_t* src, size_t size, std::vector<uint
             const uint64_t ua = uo + uint64_t(r) * d.plane_row[1], va = vo + uint64_t(r) * d.plane_row[2];
             if (ua + uint64_t(w / 2 - 1) * d.plane_col[1] >= size || va + uint64_t(w / 2 - 1) * d.plane_col[2] >= size) return;
             uint8_t* row = uv + size_t(r) * w;
-            for (int32_t x = 0; x < w / 2; x++)
-                row[2 * x] = src[ua + uint64_t(x) * d.plane_col[1]], row[2 * x + 1] = src[va + uint64_t(x) * d.plane_col[2]];
+            if (d.plane_col[1] == 1 && d.plane_col[2] == 1)
+                interleave_uv(row, src + ua, src + va, w / 2);
+            else
+                for (int32_t x = 0; x < w / 2; x++)
+                    row[2 * x] = src[ua + uint64_t(x) * d.plane_col[1]], row[2 * x + 1] = src[va + uint64_t(x) * d.plane_col[2]];
         }
         return;
     }
@@ -340,8 +414,7 @@ void to_nv12(const Decoder& d, const uint8_t* src, size_t size, std::vector<uint
         for (int32_t r = 0; r < h / 2; r++) {
             size_t at = chroma + size_t(d.crop_top / 2 + r) * cs + d.crop_left / 2;
             if (at + plane + w / 2 > size) return;
-            for (int32_t x = 0; x < w / 2; x++)
-                uv[size_t(r) * w + 2 * x] = src[at + x], uv[size_t(r) * w + 2 * x + 1] = src[at + plane + x];
+            interleave_uv(uv + size_t(r) * w, src + at, src + at + plane, w / 2);
         }
         return;
     }
@@ -388,7 +461,7 @@ void read_codec_format(Decoder& d) {
     AMediaFormat_delete(f);
 }
 
-AMediaCodec* make_codec(const Decoder& d, bool force_sw = false);
+AMediaCodec* make_codec(const CodecParams& d, bool force_sw = false);
 
 // Feeds the codec what it will take, then takes its pictures into free output slots (waiting up to `wait_us` for the
 // first). True when an output became ready.
@@ -419,7 +492,7 @@ bool pump(Decoder& d, int64_t wait_us) {
             d.sw_fallback = true;
             AMediaCodec_stop(d.codec);
             AMediaCodec_delete(d.codec);
-            d.codec = make_codec(d, true);
+            d.codec = make_codec(codec_params(d), true);
             if (d.codec && AMediaCodec_start(d.codec) != AMEDIA_OK) {
                 AMediaCodec_delete(d.codec);
                 d.codec = nullptr;
@@ -451,7 +524,7 @@ bool pump(Decoder& d, int64_t wait_us) {
 
 // The device's decoder for the stream (VP9 for P5R's CRI films; H.264 and AAC from P4AU's MP4 films), configured for
 // it (null: none, black frames or silence).
-AMediaCodec* make_codec(const Decoder& d, bool force_sw) {
+AMediaCodec* make_codec(const CodecParams& d, bool force_sw) {
     const char* mime = d.mime.empty() ? "video/x-vnd.on2.vp9" : d.mime.c_str();
     auto configure_one = [&](AMediaCodec* c) -> AMediaCodec* {
         if (!c) return nullptr;
@@ -529,6 +602,11 @@ static bool ffmpeg_init_avctx(Decoder& d) {
         d.avctx->width = d.width;
         d.avctx->height = d.height;
         d.avctx->pix_fmt = AV_PIX_FMT_YUV420P;
+        // Frame threading: 720p H.264 on a 2-core laptop needs the extra decoder threads to keep 30 fps while the
+        // recompiled game is running. 0 = FFmpeg's automatic count. NX_MOVIE_THREADS=<n> overrides it for tuning.
+        const char* mt = std::getenv("NX_MOVIE_THREADS");
+        d.avctx->thread_count = mt ? std::max(1, std::atoi(mt)) : 0;
+        d.avctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         if (!d.csd0.empty()) {
             d.avctx->extradata = (uint8_t*)av_malloc(d.csd0.size() + AV_INPUT_BUFFER_PADDING_SIZE);
             d.avctx->extradata_size = d.csd0.size();
@@ -615,6 +693,22 @@ static void ffmpeg_free(Decoder& d) {
     d.pkt_queue.clear();
 }
 
+// YUV420P (H.264's planar output) to the tight NV12 the game's movie texture expects. The old sws_scale path
+// (bilinear scaler + colour convert) did the same-size format conversion through the generic scaler; for a 720p30
+// film on a 2-core laptop that cost milliseconds per picture and made the opening stutter. This is a straight
+// copy of Y plus interleaving U and V (no scaling, no colour conversion: H.264 output here is already limited-range
+// BT.601/709 YUV like NV12).
+static void yuv420p_to_nv12(const AVFrame* f, uint8_t* dst, int w, int h) {
+    for (int y = 0; y < h; y++) std::memcpy(dst + size_t(y) * w, f->data[0] + size_t(y) * f->linesize[0], w);
+    uint8_t* uv = dst + size_t(w) * h;
+    for (int y = 0; y < h / 2; y++) {
+        const uint8_t* u = f->data[1] + size_t(y) * f->linesize[1];
+        const uint8_t* v = f->data[2] + size_t(y) * f->linesize[2];
+        uint8_t* d = uv + size_t(y) * w;
+        for (int x = 0; x < w / 2; x++) d[2 * x] = u[x], d[2 * x + 1] = v[x];
+    }
+}
+
 static void emit_ffmpeg_frame(Decoder& d, int slot, AVFrame* frame, bool eos) {
     if (d.audio) {
         if (d.swr) {
@@ -633,23 +727,52 @@ static void emit_ffmpeg_frame(Decoder& d, int slot, AVFrame* frame, bool eos) {
             d.frames[slot].assign(frame->data[0], frame->data[0] + sz);
         }
     } else if (d.sws) {
-        // Convert to tight NV12
-        d.frames[slot].resize(d.nv12_size());
-        uint8_t* dst[2] = { d.frames[slot].data(), d.frames[slot].data() + d.width * d.height };
-        int dst_stride[2] = { d.width, d.width };
-        sws_scale(d.sws, (const uint8_t* const*)frame->data, frame->linesize,
-                  0, d.height, dst, dst_stride);
+        // Convert to tight NV12. H.264 decodes to YUV420P: copy/interleave directly; anything else (or an odd
+        // width/height) keeps the generic sws path.
+        const uint64_t t0 = plat::monotonic_ns();
+        const bool direct = frame->format == AV_PIX_FMT_YUV420P && frame->data[0] && frame->data[1] && frame->data[2];
+        if (direct) {
+            d.frames[slot].resize(d.nv12_size());
+            yuv420p_to_nv12(frame, d.frames[slot].data(), d.width, d.height);
+        } else {
+            d.frames[slot].resize(d.nv12_size());
+            uint8_t* dst[2] = { d.frames[slot].data(), d.frames[slot].data() + d.width * d.height };
+            int dst_stride[2] = { d.width, d.width };
+            sws_scale(d.sws, (const uint8_t* const*)frame->data, frame->linesize, 0, d.height, dst, dst_stride);
+        }
+        d.win.convert_ns += plat::monotonic_ns() - t0;
+        d.win.decoded++;
     } else {
         d.frames[slot].clear();
     }
     d.outputs[slot] = { frame->pts, eos ? kEndOfStream : 0u, true };
     d.ready.push_back(slot);
     d.decoded++;
+    {
+        static const bool dec_log = std::getenv("NX_MOVIE_TRACE") != nullptr;
+        static uint64_t last_dec_ns = 0;
+        static int dec_logs = 0;
+        if (dec_log && !d.audio && dec_logs < 75) {
+            const uint64_t t = plat::monotonic_ns();
+            if (dec_logs == 0)
+                log("movie dec: #1 pts %lld us (first) tid %lld", (long long)frame->pts, (long long)plat::current_thread_id());
+            else
+                log("movie dec: #%d pts %lld us dt %.1f ms tid %lld", dec_logs + 1, (long long)frame->pts,
+                    double(t - last_dec_ns) / 1e6, (long long)plat::current_thread_id());
+            last_dec_ns = t, dec_logs++;
+        }
+    }
 }
 
-static bool pump_ffmpeg(Decoder& d) {
+// Decode at most max_frames pictures per call. The pump thread calls this every 2 ms while holding the movie lock:
+// one picture per call (30/s needed, up to 500/s possible) keeps the lock hold to a single decode instead of
+// draining every free output slot in one go, which used to block the game's audio/video threads for hundreds of
+// milliseconds at the start of a film. max_frames > 1 is used only for the end-of-stream flush loops.
+static bool pump_ffmpeg(Decoder& d, int max_frames = 1) {
     if (!d.avctx) return false;
 
+    const uint64_t pump_t0 = plat::monotonic_ns();
+    int sent_now = 0, recv_now = 0;
     bool any = false;
     // Feed packets from queue
     while (!d.pkt_queue.empty()) {
@@ -666,6 +789,7 @@ static bool pump_ffmpeg(Decoder& d) {
             log("movie: avcodec_send_packet failed: %d (%s)", ret, errbuf);
         }
         d.pkt_queue.pop_front();
+        sent_now++;
     }
 
     // If EOS was sent and queue is empty, send NULL packet to flush
@@ -680,7 +804,8 @@ static bool pump_ffmpeg(Decoder& d) {
 
     // Receive frames. Once the game sent EOS, keep the last frame held until the decoder reports EOF, so that
     // frame carries kEndOfStream (as MediaCodec does on Android).
-    for (int slot; (slot = d.free_slot()) >= 0;) {
+    int emitted = 0;
+    for (int slot; emitted < max_frames && (slot = d.free_slot()) >= 0;) {
         int ret = avcodec_receive_frame(d.avctx, d.avframe);
         if (ret == AVERROR(EAGAIN)) break;
         if (ret == AVERROR_EOF) {
@@ -688,7 +813,7 @@ static bool pump_ffmpeg(Decoder& d) {
             if (d.has_eos_hold) {
                 emit_ffmpeg_frame(d, slot, d.eos_hold, true);
                 d.has_eos_hold = false;
-                any = true;
+                any = true, emitted++;
             }
             break;
         }
@@ -696,11 +821,12 @@ static bool pump_ffmpeg(Decoder& d) {
             log("movie: avcodec_receive_frame failed: %d", ret);
             break;
         }
+        recv_now++;
         if (d.eos_sent) {
             if (d.has_eos_hold) {
                 emit_ffmpeg_frame(d, slot, d.eos_hold, false);
                 d.has_eos_hold = false;
-                any = true;
+                any = true, emitted++;
             }
             av_frame_unref(d.eos_hold);
             av_frame_move_ref(d.eos_hold, d.avframe);
@@ -708,9 +834,15 @@ static bool pump_ffmpeg(Decoder& d) {
             continue;
         }
         emit_ffmpeg_frame(d, slot, d.avframe, false);
-        any = true;
+        any = true, emitted++;
     }
 
+    if (std::getenv("NX_MOVIE_LOG")) {
+        const uint64_t took = plat::monotonic_ns() - pump_t0;
+        if (took > 15'000'000ull)
+            log("movie pc: pump %s took %.1f ms (sent %d, recv %d, emitted %d, queue %zu, ready %zu)", d.audio ? "audio" : "video",
+                double(took) / 1e6, sent_now, recv_now, emitted, d.pkt_queue.size(), d.ready.size());
+    }
     return any;
 }
 #endif
@@ -799,7 +931,11 @@ void DecoderConfigure(CPU& c) {
         log("movie: decoder configured: %s %dx%d, csd %zu+%zu bytes, input buffers of %d bytes",
             d->mime.empty() ? "VP9" : d->mime.c_str(), d->width, d->height, d->csd0.size(), d->csd1.size(), d->max_input);
 #if defined(__ANDROID__)
-    if (!d->codec && (d->audio || (d->width > 0 && d->height > 0))) d->codec = make_codec(*d);
+    if (!d->codec && (d->audio || (d->width > 0 && d->height > 0))) {
+        d->codec_init_needed = true;
+        d->codec_failed = false;
+        d->codec_initing = false;
+    }
 #elif defined(NX_HAVE_FFMPEG)
     if (!d->avctx && (d->audio || (d->width > 0 && d->height > 0))) ffmpeg_init_avctx(*d);
 #endif
@@ -840,6 +976,104 @@ void DecoderGetOutputFormat(CPU& c) {
     c.x[0] = d ? 0 : kTryAgain;
 }
 
+// How early a video picture is released before its PTS (NX_MOVIE_LEAD_MS, default 16 ms: one display interval at
+// 60 Hz). Releasing exactly at the PTS left the game no margin to copy/upload the picture before the next present,
+// so every few milliseconds of decode/scheduler jitter turned into a dropped or repeated film frame. A 16 ms lead
+// keeps one picture ready ahead of the display without any visible A/V offset (less than one 30 fps frame).
+bool movie_grid_pacing() {
+#if defined(__ANDROID__)
+    static const bool on = [] {
+        const char* e = std::getenv("NX_MOVIE_GRID");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+#else
+    return false;
+#endif
+}
+
+uint64_t movie_pace_lead_ns() {
+    static const uint64_t lead = [] {
+        const char* e = std::getenv("NX_MOVIE_LEAD_MS");
+        // Android locks releases to the game's presentation grid, so half a display interval sits in the middle
+        // between two presents (the largest margin against wake-up jitter). Other platforms keep the 16 ms default.
+        double def = movie_grid_pacing() ? double(display_period_ns()) / 2e6 : 16.0;
+        double ms = e ? std::atof(e) : def;
+        ms = std::clamp(ms, 0.0, 50.0);
+        return uint64_t(ms * 1e6);
+    }();
+    return lead;
+}
+
+#if defined(__ANDROID__)
+// Frame-locked pacing: a video picture is released on the game frame that precedes its display frame, addressed by
+// the game's own present counter (g_frame), not by a wall-clock grid that drifts against it. This makes the
+// 2-present cadence of a 30 fps film independent of scheduler jitter, and skips pictures that missed their frame
+// during a loading hitch instead of showing a burst. Releasing at the start of the frame (phase 0) gives the game's
+// movie thread the whole frame to copy before its next-frame upload; measured on the phone, 0-2 ms had a third of the
+// cadence slips of the old 4 ms phase (a 10 ms phase was far worse). NX_MOVIE_PHASE_MS overrides it for tuning.
+uint64_t movie_frame_phase_ns() {
+    static const uint64_t phase = [] {
+        const char* e = std::getenv("NX_MOVIE_PHASE_MS");
+        double ms = e ? std::atof(e) : 0.0;
+        ms = std::clamp(ms, 0.0, 12.0);
+        return uint64_t(ms * 1e6);
+    }();
+    return phase;
+}
+
+// How many game frames before its nominal PTS slot a film picture is released (NX_MOVIE_LEAD_FRAMES, 0..4,
+// default 0). The game's movie thread copies the picture and uploads it a frame later; releasing it earlier gives
+// that hand-over extra slack when Android schedules the movie thread late. 0 keeps the nominal timing.
+int movie_lead_frames() {
+    static const int lead = [] {
+        const char* e = std::getenv("NX_MOVIE_LEAD_FRAMES");
+        return e ? std::clamp(std::atoi(e), 0, 4) : 0;
+    }();
+    return lead;
+}
+
+uint64_t movie_target_frame(const Decoder& d, int64_t pts) {
+    int interval = 1;
+    nx::nvn::present_state(nullptr, &interval);
+    const uint64_t period = display_period_ns() * uint64_t(std::max(1, interval));
+    const int64_t diff = pts - d.pace_ref_pts;
+    int64_t k = 0;
+    if (diff > 0 && period) {
+        const __int128 num = (__int128)diff * 1000;  // pts microseconds -> nanoseconds
+        k = int64_t((num + __int128(period / 2)) / __int128(period));
+    }
+    return d.pace_base_frame + uint64_t(std::max<int64_t>(0, k - movie_lead_frames()));
+}
+
+bool movie_frame_stale(const Decoder& d, int64_t pts) {
+    if (!movie_grid_pacing() || !d.pace_ref_set) return false;
+    // A picture that only slipped one present still fits: showing it keeps every film frame (that present has one
+    // picture fewer to hold, the next one lands on its slot again). Drop only once it cannot fit before the next
+    // picture's slot, so a short hiccup never turns into a skipped frame.
+    return g_frame.load(std::memory_order_relaxed) > movie_target_frame(d, pts) + 1;
+}
+
+bool movie_frame_due(const Decoder& d, int64_t pts) {
+    if (!movie_grid_pacing() || !d.pace_ref_set) return true;
+    const uint64_t cur = g_frame.load(std::memory_order_relaxed);
+    const uint64_t target = movie_target_frame(d, pts);
+    if (cur < target) return false;
+    if (cur > target) return true;  // stale, dropped by the consumer when another frame is queued
+    uint64_t frame_start = 0;
+    nx::nvn::present_state(&frame_start, nullptr);
+    return !frame_start || plat::monotonic_ns() >= frame_start + movie_frame_phase_ns();
+}
+#endif
+
+uint64_t movie_due_ns(const Decoder& d, int64_t pts) {
+    const int64_t diff = pts - d.pace_ref_pts;
+    if (diff <= 0) return d.pace_ref_ns;
+    const uint64_t rel = uint64_t((__int128)diff * 1000);
+    const uint64_t lead = movie_pace_lead_ns();
+    return d.pace_ref_ns + (rel > lead ? rel - lead : 0);
+}
+
 #if defined(__ANDROID__) || defined(NX_HAVE_FFMPEG)
 // The codec's pictures come out on their own time, a few to tens of milliseconds after their input. The calls above
 // only take them when the game makes one, and CriVpdSwitch waits for the output event before it feeds much more: a
@@ -849,8 +1083,64 @@ void DecoderGetOutputFormat(CPU& c) {
 // time, while the game's feeder would pull every picture at once).
 void movie_pump_thread(CPU& c) {
     log("movie: pump thread running");
+#if defined(__ANDROID__)
+    plat::place_fast_cores();  // its sleep/wake has to land on the film's frame grid, not a busy little core
+#endif
+    uint64_t wait_ns = 2'000'000;
     for (;;) {
-        plat::sleep_ns(2'000'000);
+        plat::sleep_ns(wait_ns);
+        wait_ns = 2'000'000;
+#if defined(__ANDROID__)
+        // MediaCodec create/configure/start can block for hundreds of milliseconds on MediaTek: do it here rather
+        // than on the game's main thread (which would freeze when a film begins), without holding g_lock.
+        for (;;) {
+            uint64_t id = 0, gen = 0;
+            CodecParams cp;
+            bool need = false;
+            {
+                std::lock_guard lk(g_lock);
+                for (auto& [did, d] : g_decoders) {
+                    if (d->started && d->codec_init_needed && !d->codec_initing) {
+                        id = did, gen = d->codec_generation, cp = codec_params(*d);
+                        d->codec_initing = true, need = true;
+                        break;
+                    }
+                }
+            }
+            if (!need) break;
+            AMediaCodec* created = nullptr;
+            bool ok = false;
+            for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+                created = make_codec(cp, attempt == 1);
+                if (!created) continue;
+                media_status_t st = AMediaCodec_start(created);
+                if (st == AMEDIA_OK) {
+                    ok = true;
+                } else {
+                    log("movie: %s decoder start failed (%d)", cp.mime.c_str(), int(st));
+                    AMediaCodec_delete(created);
+                    created = nullptr;
+                }
+            }
+            std::lock_guard lk(g_lock);
+            auto it = g_decoders.find(id);
+            if (it != g_decoders.end() && it->second->started && it->second->codec_generation == gen) {
+                Decoder& d = *it->second;
+                d.codec_initing = false;
+                if (ok && !d.codec) {
+                    d.codec = created;
+                    d.codec_init_needed = false, d.codec_failed = false;
+                    log("movie: %s decoder ready on pump thread", cp.mime.c_str());
+                } else {
+                    if (created) AMediaCodec_delete(created);
+                    if (!ok) d.codec_init_needed = false, d.codec_failed = true;
+                }
+            } else {
+                if (created) AMediaCodec_delete(created);
+                if (it != g_decoders.end()) it->second->codec_initing = false;
+            }
+        }
+#endif
         std::vector<uint64_t> events;
         bool dump = false;
         {
@@ -858,22 +1148,64 @@ void movie_pump_thread(CPU& c) {
             const uint64_t now = plat::monotonic_ns();
             for (auto& [id, d] : g_decoders) {
 #if defined(__ANDROID__)
+                if (d->started && !d->audio) wait_ns = 1'000'000;  // tighter poll while a film is playing
+#endif
+                if (d->started && !d->audio && d->pace_waiting && d->pace_ref_set && !d->ready.empty() &&
+#if defined(__ANDROID__)
+                    (movie_grid_pacing() ? movie_frame_due(*d, d->outputs[d->ready.front()].pts)
+                                         : now >= movie_due_ns(*d, d->outputs[d->ready.front()].pts))) {
+#else
+                    now >= movie_due_ns(*d, d->outputs[d->ready.front()].pts)) {
+#endif
+                    d->pace_waiting = false;
+                    events.push_back(d->events[kOutputAvailable]);
+                }
+                if (d->started && d->input_wanted && d->backlog() < d->max_backlog())
+                    d->input_wanted = false, events.push_back(d->events[kInputAvailable]);
+            }
+        }
+        // Wake the game's waiting threads before doing any decode/convert work below: the picture hand-over was
+        // losing a millisecond or two to the pump's own codec work, which showed up as film cadence jitter.
+        signal_all(c, events);
+        events.clear();
+        {
+            std::lock_guard lk(g_lock);
+            const uint64_t now = plat::monotonic_ns();
+            for (auto& [id, d] : g_decoders) {
+#if defined(__ANDROID__)
                 if (d->started && d->codec && pump(*d, 0)) events.push_back(d->events[kOutputAvailable]);
+                if (d->started && !d->codec && d->codec_failed && !d->to_codec.empty()) {
+                    while (!d->to_codec.empty()) {
+                        const Decoder::Input& in = d->to_codec.front();
+                        d->emit(in.pts, in.flags & kEndOfStream);
+                        d->to_codec.pop_front();
+                    }
+                    events.push_back(d->events[kOutputAvailable]);
+                }
 #elif defined(NX_HAVE_FFMPEG)
                 if (d->started && d->avctx && pump_ffmpeg(*d)) events.push_back(d->events[kOutputAvailable]);
 #endif
-                // Video pacing wake-up (both backends): when the picture the game is waiting for becomes due, signal
-                // the output event so its reader retries the acquire.
-                if (d->started && !d->audio && d->pace_waiting && d->pace_ref_set && !d->ready.empty()) {
-                    const int64_t diff = d->outputs[d->ready.front()].pts - d->pace_ref_pts;
-                    const uint64_t due = d->pace_ref_ns + (diff > 0 ? uint64_t((__int128)diff * 1000) : 0);
-                    if (now >= due) {
-                        d->pace_waiting = false;
-                        events.push_back(d->events[kOutputAvailable]);
+#if defined(NX_HAVE_FFMPEG)
+                // NX_MOVIE_LOG=1: per-2-s film statistics on PC (sent/decoded/shown pictures, copy and convert cost).
+                static const bool pc_log = std::getenv("NX_MOVIE_LOG") != nullptr;
+                if (pc_log && d->started && d->avctx) {
+                    if (!d->win_from_ns) d->win_from_ns = now;
+                    if (now - d->win_from_ns >= 2'000'000'000ull) {
+                        const auto& w = d->win;
+                        const double s = double(now - d->win_from_ns) / 1e9;
+                        int busy = 0;
+                        for (const auto& o : d->outputs) busy += o.busy;
+                        log("movie pc: per s: sent %.1f, decoded %.1f, acquired %.1f (+%.1f empty), got %.1f, released %.1f; "
+                            "longest gap between gots %.0f ms; convert %.2f ms, copy %.2f ms per picture; queue %zu, ready %zu, busy %d",
+                            w.sent / s, w.decoded / s, w.acquired / s, w.empty_acquires / s, w.got / s, w.released / s,
+                            double(w.max_got_gap_ns) / 1e6, w.decoded ? double(w.convert_ns) / 1e6 / double(w.decoded) : 0.0,
+                            w.got ? double(w.copy_ns) / 1e6 / double(w.got) : 0.0, d->pkt_queue.size(),
+                            d->ready.size(), busy);
+                        d->win = {};
+                        d->win_from_ns = now;
                     }
                 }
-                if (d->started && d->input_wanted && d->backlog() < Decoder::kMaxBacklog)
-                    d->input_wanted = false, events.push_back(d->events[kInputAvailable]);
+#endif
 #if defined(__ANDROID__)
                 if (!d->started) continue;
                 // NX_MOVIE_DUMP=<n>: the first n times a playing film gets no input for a second, where every guest
@@ -916,13 +1248,16 @@ void movie_pump_thread(CPU& c) {
     }
 }
 
-void start_pump_thread(CPU& c) {
+bool start_pump_thread(CPU& c) {
     static bool started = false;
-    if (started) return;
-    started = true;
+    if (started) return true;
     uint64_t create = find_symbol("_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi");
     uint64_t start = find_symbol("_ZN2nn2os11StartThreadEPNS0_10ThreadTypeE");
-    if (!create || !start) return log("movie: nn::os::CreateThread/StartThread not found, no pump thread");
+    if (!create || !start) {
+        log("movie: nn::os::CreateThread/StartThread not found, no pump thread");
+        return false;
+    }
+    started = true;
     uint64_t thread = kernel_alloc(0x1000), stack = kernel_alloc(0x20000);
     uint64_t saved[31];
     std::memcpy(saved, c.x, sizeof saved);
@@ -934,6 +1269,7 @@ void start_pump_thread(CPU& c) {
     if (rc == 0) call(c, start);
     std::memcpy(c.x, saved, sizeof saved);
     if (rc) log("movie: CreateThread failed (%llx)", (unsigned long long)rc);
+    return rc == 0;
 }
 #endif
 
@@ -947,19 +1283,39 @@ void DecoderStart(CPU& c) {
             d->started = true;
             input_event = d->events[kInputAvailable];
 #if defined(__ANDROID__)
-            if (d->codec && AMediaCodec_start(d->codec) != AMEDIA_OK) {
-                AMediaCodec_delete(d->codec);
-                d->sw_fallback = true;
-                d->codec = make_codec(*d, true);
-                if (d->codec && AMediaCodec_start(d->codec) != AMEDIA_OK) {
-                    log("movie: the decoder did not start: black frames");
+            d->codec_generation++;
+            if (d->codec) {
+                if (AMediaCodec_start(d->codec) != AMEDIA_OK) {
                     AMediaCodec_delete(d->codec);
                     d->codec = nullptr;
+                    d->sw_fallback = true;
+                    d->codec_init_needed = true;
+                    d->codec_failed = false;
                 }
+            } else if (!d->codec_failed) {
+                d->codec_init_needed = true;
+                d->codec_initing = false;
             }
 #endif
 #if defined(__ANDROID__) || defined(NX_HAVE_FFMPEG)
-            start_pump_thread(c);
+            if (!start_pump_thread(c)) {
+#if defined(__ANDROID__)
+                // No guest pump thread available (unexpected): create/start synchronously as before.
+                if (d->codec_init_needed) {
+                    CodecParams cp = codec_params(*d);
+                    for (int attempt = 0; attempt < 2 && !d->codec; attempt++) {
+                        AMediaCodec* cc = make_codec(cp, attempt == 1);
+                        if (!cc) continue;
+                        if (AMediaCodec_start(cc) == AMEDIA_OK) d->codec = cc;
+                        else AMediaCodec_delete(cc);
+                    }
+                    d->codec_init_needed = false;
+                    d->codec_failed = !d->codec;
+                }
+#else
+                log("movie: pump thread unavailable");
+#endif
+            }
 #endif
         }
     }
@@ -973,7 +1329,10 @@ void DecoderStop(CPU& c) {
             (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9, (unsigned long long)d->frames_in,
             (unsigned long long)d->frames_out, (unsigned long long)d->decoded);
 #if defined(__ANDROID__)
+        d->codec_generation++;
         if (d->codec && d->started) AMediaCodec_stop(d->codec);
+        d->codec_init_needed = false;
+        d->codec_initing = false;
 #endif
         d->started = false;
         d->reset_queues();
@@ -1002,7 +1361,7 @@ void DecoderAcquireInputBufferIndex(CPU& c) {
     std::lock_guard lk(g_lock);
     Decoder* d = decoder(c.x[0]);
     if (!d || !d->started || d->free_inputs.empty()) return void(c.x[0] = kTryAgain);
-    if (d->mime.size() && d->backlog() >= Decoder::kMaxBacklog) {  // P4AU's MP4 streams (P5R's CRI: as before)
+    if (d->mime.size() && d->backlog() >= d->max_backlog()) {  // P4AU's MP4 streams (P5R's CRI: as before)
         d->input_wanted = true;
         return void(c.x[0] = kTryAgain);
     }
@@ -1042,7 +1401,7 @@ void DecoderSendInputBufferForDecode(CPU& c) {
             log("movie: first input frame, %d bytes, pts %lld, flags %#x", int(c.x[3]), (long long)pts, flags);
         bool output = true;
 #if defined(__ANDROID__)
-        if (d->codec) {
+        if (d->codec || d->codec_init_needed || d->codec_initing) {
             // The bytes are the game's (its input buffer goes back at once): copied for the codec. A picture usually
             // comes out a frame or two later; at the end of the stream everything still inside is waited for.
             const uint8_t* src = d->inputs[index].data() + std::max<int64_t>(0, int64_t(c.x[2]));
@@ -1051,9 +1410,15 @@ void DecoderSendInputBufferForDecode(CPU& c) {
             d->to_codec.push_back({std::vector<uint8_t>(src, src + n), pts, flags & kEndOfStream});
             d->eos_sent |= (flags & kEndOfStream) != 0;
             const uint64_t t0 = plat::monotonic_ns();
-            output = pump(*d, 4000);
-            for (int k = 0; (flags & kEndOfStream) && !d->codec_eos && k < 100 && d->free_slot() >= 0; k++)
-                output |= pump(*d, 20000);
+            // Feed what the codec will take and collect anything already decoded, but never wait for a picture
+            // here: this is one of the game's threads and used to spend up to 4 ms per packet blocked holding the
+            // movie lock (measured ~3 ms per picture), starving the shared audio/video feeder. The 2 ms pump thread
+            // drains outputs and signals kOutputAvailable; EOS still waits for the final pictures. While the codec is
+            // still being created on the pump thread, packets just queue in to_codec.
+            output = d->codec ? pump(*d, 0) : false;
+            if (d->codec)
+                for (int k = 0; (flags & kEndOfStream) && !d->codec_eos && k < 100 && d->free_slot() >= 0; k++)
+                    output |= pump(*d, 20000);
             d->win.send_wait_ns += plat::monotonic_ns() - t0;
             d->win.sent++;
             d->last_sent_ns = plat::monotonic_ns(), d->starve_logged = false, d->last_sent_pts = pts;
@@ -1070,10 +1435,9 @@ void DecoderSendInputBufferForDecode(CPU& c) {
                 d->pkt_queue.emplace_back(std::vector<uint8_t>(src, src + n), pts);
             }
             d->eos_sent |= (flags & kEndOfStream) != 0;
-            // Decode synchronously
-            output = pump_ffmpeg(*d);
-            for (int k = 0; (flags & kEndOfStream) && !d->codec_eos && k < 100 && d->free_slot() >= 0; k++)
-                output |= pump_ffmpeg(*d);
+            // Do not decode here: this runs on one of the game's threads and used to keep the movie lock while
+            // FFmpeg decoded and converted. The pump thread (every 2 ms) decodes one picture per pass.
+            output = false;
             d->win.sent++;
             d->last_sent_ns = plat::monotonic_ns(), d->starve_logged = false, d->last_sent_pts = pts;
         } else
@@ -1097,41 +1461,95 @@ void DecoderAcquireOutputBufferIndex(CPU& c) {
 #if defined(__ANDROID__)
         pump(*d, 0);
 #endif
-#if defined(NX_HAVE_FFMPEG)
-        pump_ffmpeg(*d);
-#endif
+        // PC: the pump thread decodes and signals kOutputAvailable when a picture is ready.
     }
     if (d->ready.empty()) {
         d->win.empty_acquires++;
         return void(c.x[0] = kTryAgain);
     }
+#if defined(__ANDROID__)
+    if (!d->audio && movie_grid_pacing() && d->pace_ref_set) {
+        // A loading hitch can leave decoded pictures queued past their game-frame slot: drop them (keeping one) so
+        // the film resumes on the frame grid instead of being shown in a fast-forward burst.
+        static const bool cadence_log = std::getenv("NX_VIDEO_CADENCE_LOG") != nullptr;
+        while (d->ready.size() > 1 && movie_frame_stale(*d, d->outputs[d->ready.front()].pts)) {
+            const int k = d->ready.front();
+            if (cadence_log)
+                log("cadence drop slot %d pts %lld cur %llu target %llu", k, (long long)d->outputs[k].pts,
+                    (unsigned long long)g_frame.load(std::memory_order_relaxed),
+                    (unsigned long long)movie_target_frame(*d, d->outputs[k].pts));
+            d->ready.pop_front();
+            d->outputs[k] = {};
+            d->frames[k].clear();
+            ev_trace("dropped", k);
+        }
+    }
+#endif
     int index = d->ready.front();
     // Video: hold a picture until its PTS is due so the picture follows the audio, on both backends (the hardware
     // codec and FFmpeg both decode faster than real time). Audio is not paced here: the audio device consumes it.
     if (!d->audio) {
         const uint64_t now = plat::monotonic_ns();
         const int64_t pts = d->outputs[index].pts;
+        (void)now;
         if (!d->pace_ref_set) {
             d->pace_ref_set = true;
             d->pace_ref_ns = now;
             d->pace_ref_pts = pts;
+#if defined(__ANDROID__)
+            if (movie_grid_pacing()) d->pace_base_frame = g_frame.load(std::memory_order_relaxed);
+#endif
         } else {
-            const int64_t diff = pts - d->pace_ref_pts;
-            if (diff > 0) {
-                const uint64_t due = d->pace_ref_ns + uint64_t((__int128)diff * 1000);
-                if (now < due) {
-                    // The pump thread signals the output event when this picture is due; do not block the caller
-                    // (the same guest thread also services the audio decoder).
-                    d->pace_waiting = true;
-                    return void(c.x[0] = kTryAgain);
-                }
+            static const bool cadence_log = std::getenv("NX_VIDEO_CADENCE_LOG") != nullptr;
+#if defined(__ANDROID__)
+            if (cadence_log && movie_grid_pacing()) {
+                const uint64_t cur = g_frame.load(std::memory_order_relaxed);
+                const uint64_t target = movie_target_frame(*d, pts);
+                if (cur > target)
+                    log("cadence late cur %llu target %llu by %lld pts %lld", (unsigned long long)cur,
+                        (unsigned long long)target, (long long)(cur - target), (long long)pts);
+            }
+#endif
+            const bool not_due =
+#if defined(__ANDROID__)
+                movie_grid_pacing() ? !movie_frame_due(*d, pts) :
+#endif
+                now < movie_due_ns(*d, pts);
+            if (not_due) {
+                // The pump thread signals the output event when this picture is due; do not block the caller
+                // (the same guest thread also services the audio decoder).
+                d->pace_waiting = true;
+                return void(c.x[0] = kTryAgain);
+            }
+            if (d->last_video_frame != UINT64_MAX && d->last_video_frame == g_frame.load(std::memory_order_relaxed)) {
+                // Two decoded pictures must never be handed over on the same game frame: if a previous release ran
+                // late, catching up with a burst would skip/jump a picture instead of pacing it.
+                d->pace_waiting = true;
+                return void(c.x[0] = kTryAgain);
             }
         }
     }
     d->ready.pop_front();
     d->pace_waiting = false;
+    if (!d->audio) d->last_video_frame = g_frame.load(std::memory_order_relaxed);
     ev_trace("acquired", index, int(d->ready.size()));
     d->win.acquired++;
+    {
+        static const bool acq_log = std::getenv("NX_MOVIE_TRACE") != nullptr;
+        static int acq_logs = 0;
+        static uint64_t last_ns = 0;
+        static int64_t last_pts = 0;
+        if (acq_log && !d->audio && acq_logs < 75) {
+            const uint64_t t = plat::monotonic_ns();
+            const int64_t pts_now = d->outputs[index].pts;
+            if (acq_logs == 0)
+                log("movie acq: #1 pts %lld us (first) tid %lld", (long long)pts_now, (long long)plat::current_thread_id());
+            else
+                log("movie acq: #%d pts %lld us (+%lld us) dt %.1f ms tid %lld", acq_logs + 1, (long long)pts_now,
+                    (long long)(pts_now - last_pts), double(t - last_ns) / 1e6, (long long)plat::current_thread_id());
+            last_ns = t, last_pts = pts_now, acq_logs++;
+        }
+    }
     if (c.x[1]) st<int32_t>(c.x[1], index);
     if (c.x[2]) st<int64_t>(c.x[2], d->outputs[index].pts);
     if (c.x[3]) st<uint32_t>(c.x[3], d->outputs[index].flags);
@@ -1175,6 +1593,11 @@ void DecoderGetOutputBuffer(CPU& c) {
         return void(c.x[0] = 0);
     }
     const uint64_t t0 = plat::monotonic_ns();
+    static const bool cadence_log = std::getenv("NX_VIDEO_CADENCE_LOG") != nullptr;
+    if (cadence_log)
+        log("cadence got t %.1f frame %llu pts %lld base %llx", double(plat::monotonic_ns() % 1000000000000ull) / 1e6,
+            (unsigned long long)g_frame.load(std::memory_order_relaxed), (long long)d->outputs[index].pts,
+            (unsigned long long)base);
     // The game's textures over this memory are write-watched (a fault per 4 KB page otherwise: 760 per 1080p frame).
     if (base && cap) plat::write_watch_will_write(reinterpret_cast<uint64_t>(base), std::min<uint64_t>(cap, d->nv12_size()));
     if (!frame.empty() && base && cap) {  // a decoded picture
@@ -1229,7 +1652,7 @@ void DecoderReleaseOutputBufferIndex(CPU& c) {
                 d->emit(pts, flags);
                 output_event = d->events[kOutputAvailable];
             }
-            if (d->input_wanted && d->backlog() < Decoder::kMaxBacklog) {
+            if (d->input_wanted && d->backlog() < d->max_backlog()) {
                 d->input_wanted = false;
                 input_event = d->events[kInputAvailable];
             }
@@ -1241,7 +1664,7 @@ void DecoderReleaseOutputBufferIndex(CPU& c) {
                     break;
                 }
 #elif defined(NX_HAVE_FFMPEG)
-            if (pump_ffmpeg(*d)) output_event = d->events[kOutputAvailable];
+            // PC: the pump thread decodes into the freed slot and signals kOutputAvailable itself.
 #endif
         }
     }
@@ -1319,6 +1742,9 @@ void GetThreadPriority(CPU& c) { c.x[0] = uint32_t(g_priority); }
 constexpr uint32_t kStatusEndOfStream = 0x2000, kStatusError = 0x1000, kStatusBadArg = 0x1002;
 
 struct Extractor {
+    // Its own lock so a sample read (which may load a verified RomFS window from the NSP) never blocks the decoders'
+    // shared lock: the film's event and audio threads used to freeze for the whole disk read every chunk boundary.
+    std::mutex lock;
     std::unique_ptr<mp4::File> file;
     std::vector<bool> selected;
     std::vector<size_t> cursor;
@@ -1338,11 +1764,12 @@ struct Extractor {
     }
 };
 
-std::unordered_map<uint64_t, std::unique_ptr<Extractor>> g_extractors;
+std::unordered_map<uint64_t, std::shared_ptr<Extractor>> g_extractors;
 
-Extractor* extractor(uint64_t self) {
+std::shared_ptr<Extractor> extractor_shared(uint64_t self) {
+    std::lock_guard lk(g_lock);
     auto it = g_extractors.find(ld<uint64_t>(self + 8));
-    return it == g_extractors.end() ? nullptr : it->second.get();
+    return it == g_extractors.end() ? nullptr : it->second;
 }
 
 const std::array<const char*, 16> kExtractorVtable = {
@@ -1360,9 +1787,12 @@ void ExtractorCtor(CPU& c) {
     std::call_once(once, [] {
         for (size_t k = 0; k < kExtractorVtable.size(); k++) vtable[k] = hle_address(kExtractorVtable[k]);
     });
-    std::lock_guard lk(g_lock);
-    const uint64_t id = g_next_id++;
-    g_extractors[id] = std::make_unique<Extractor>();
+    uint64_t id = 0;
+    {
+        std::lock_guard lk(g_lock);
+        id = g_next_id++;
+        g_extractors[id] = std::make_shared<Extractor>();
+    }
     st<uint64_t>(c.x[0], reinterpret_cast<uint64_t>(vtable));
     st<uint64_t>(c.x[0] + 8, id);
     log("movie: Extractor(container %u) at present %llu", uint32_t(c.x[1]), (unsigned long long)g_frame.load());
@@ -1383,9 +1813,10 @@ void ExtractorDeletingDtor(CPU& c) {
 
 // Status SetDataSource(const char* path): a guest path ("rom:/data/movie/x.mp4").
 void ExtractorSetDataSource(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    if (!e || !c.x[1]) return void(c.x[0] = kStatusBadArg);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp || !c.x[1]) return void(c.x[0] = kStatusBadArg);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
     e->path = reinterpret_cast<const char*>(c.x[1]);
     std::string host = guest_to_host_path(e->path), error;
     auto f = std::make_unique<mp4::File>();
@@ -1414,17 +1845,21 @@ void ExtractorSetDataSourceOther(CPU& c) {
 
 // Status GetTrackCount(int* count)
 void ExtractorGetTrackCount(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    if (!e || !e->file) return void(c.x[0] = kStatusError);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusError);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
+    if (!e->file) return void(c.x[0] = kStatusError);
     if (c.x[1]) st<int32_t>(c.x[1], int32_t(e->file->tracks.size()));
     c.x[0] = 0;
 }
 
 // Status GetTrackConfiguration(int index, MediaData*): what Decoder::Configure takes.
 void ExtractorGetTrackConfiguration(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusBadArg);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
     const int k = int(c.x[1]);
     if (!e || !e->file || k < 0 || k >= int(e->file->tracks.size())) return void(c.x[0] = kStatusBadArg);
     const mp4::Track& t = e->file->tracks[k];
@@ -1446,8 +1881,10 @@ void ExtractorGetTrackConfiguration(CPU& c) {
 }
 
 void ExtractorSelect(CPU& c, bool on) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusBadArg);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
     const int k = int(c.x[1]);
     if (!e || !e->file || k < 0 || k >= int(e->file->tracks.size())) return void(c.x[0] = kStatusBadArg);
     e->selected[k] = on;
@@ -1458,9 +1895,11 @@ void ExtractorUnselectTrack(CPU& c) { ExtractorSelect(c, false); }
 
 // Status SeekTo(int64_t time_us): each selected track to its last sync sample at or before the time.
 void ExtractorSeekTo(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    if (!e || !e->file) return void(c.x[0] = kStatusError);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusError);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
+    if (!e->file) return void(c.x[0] = kStatusError);
     const int64_t us = int64_t(c.x[1]);
     for (size_t k = 0; k < e->file->tracks.size(); k++) {
         const auto& s = e->file->tracks[k].samples;
@@ -1475,9 +1914,11 @@ void ExtractorSeekTo(CPU& c) {
 
 // Status GetTrackIndexForAvailableData(size_t* index): the track of the next sample.
 void ExtractorGetTrackIndexForAvailableData(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    if (!e || !e->file) return void(c.x[0] = kStatusError);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusError);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
+    if (!e->file) return void(c.x[0] = kStatusError);
     const int k = e->current();
     if (k < 0) return void(c.x[0] = kStatusEndOfStream);
     if (c.x[1]) st<uint64_t>(c.x[1], uint64_t(k));
@@ -1486,9 +1927,11 @@ void ExtractorGetTrackIndexForAvailableData(CPU& c) {
 
 // Status Read(Buffer*): the next sample at the buffer's start (H.264 with start codes).
 void ExtractorRead(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    if (!e || !e->file || !c.x[1]) return void(c.x[0] = kStatusError);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusError);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
+    if (!e->file || !c.x[1]) return void(c.x[0] = kStatusError);
     const int k = e->current();
     if (k < 0) return void(c.x[0] = kStatusEndOfStream);
     const mp4::Track& t = e->file->tracks[k];
@@ -1508,9 +1951,11 @@ void ExtractorRead(CPU& c) {
 
 // Status Advance()
 void ExtractorAdvance(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    if (!e || !e->file) return void(c.x[0] = kStatusError);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusError);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
+    if (!e->file) return void(c.x[0] = kStatusError);
     const int k = e->current();
     if (k < 0) return void(c.x[0] = kStatusEndOfStream);
     e->cursor[k]++;
@@ -1519,9 +1964,11 @@ void ExtractorAdvance(CPU& c) {
 
 // Status GetSampleTime(int64_t* time_us)
 void ExtractorGetSampleTime(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    if (!e || !e->file) return void(c.x[0] = kStatusError);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusError);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
+    if (!e->file) return void(c.x[0] = kStatusError);
     const int k = e->current();
     if (k < 0) return void(c.x[0] = kStatusEndOfStream);
     if (c.x[1]) st<int64_t>(c.x[1], e->file->tracks[k].samples[e->cursor[k]].time_us);
@@ -1529,9 +1976,11 @@ void ExtractorGetSampleTime(CPU& c) {
 }
 
 void ExtractorGetSampleMetaData(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
-    const int k = e && e->file ? e->current() : -1;
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
+    if (!sp) return void(c.x[0] = kStatusError);
+    std::lock_guard lk(sp->lock);
+    Extractor* e = sp.get();
+    const int k = e->file ? e->current() : -1;
     if (k < 0) return void(c.x[0] = kStatusEndOfStream);
     md_set(c.x[1], "is-sync-frame", e->file->tracks[k].samples[e->cursor[k]].sync ? 1 : 0);
     c.x[0] = 0;
@@ -1539,11 +1988,13 @@ void ExtractorGetSampleMetaData(CPU& c) {
 
 // Status GetBufferedRange(int64_t* start, int64_t* end): the whole file is local.
 void ExtractorGetBufferedRange(CPU& c) {
-    std::lock_guard lk(g_lock);
-    Extractor* e = extractor(c.x[0]);
+    std::shared_ptr<Extractor> sp = extractor_shared(c.x[0]);
     int64_t end = 0;
-    if (e && e->file)
-        for (const auto& t : e->file->tracks) end = std::max(end, t.duration_us);
+    if (sp) {
+        std::lock_guard lk(sp->lock);
+        if (sp->file)
+            for (const auto& t : sp->file->tracks) end = std::max(end, t.duration_us);
+    }
     if (c.x[1]) st<int64_t>(c.x[1], 0);
     if (c.x[2]) st<int64_t>(c.x[2], end);
     c.x[0] = 0;

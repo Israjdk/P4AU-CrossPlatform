@@ -6,10 +6,12 @@
 // store operations), as are the pipelines (graphics_pipeline, the masked clear). Every attachment is stored and stays
 // in GENERAL, as with dynamic rendering; there are no subpass dependencies, the replay's own barriers order passes.
 // A colour slot with no image is VK_ATTACHMENT_UNUSED, so its pipeline format is UNDEFINED (unused_slot_format).
-// NX_RENDER_PASS_OBJECTS=1: on (off by default until measured).
+// NX_RENDER_PASS_OBJECTS=1: on everywhere; =0: off. Also on by default on Intel Windows, whose Vulkan driver
+// (igvk64.dll) crashes inside vkCmdBeginRendering, and on devices without dynamic rendering.
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -29,7 +31,15 @@ struct FramebufferKey {
     VkRenderPass pass = VK_NULL_HANDLE;  // the compatible one
     VkImageView views[9] = {};
     uint32_t count = 0, width = 0, height = 0;
-    bool operator<(const FramebufferKey& o) const { return std::memcmp(this, &o, sizeof *this) < 0; }
+    bool operator<(const FramebufferKey& o) const {
+        if (pass != o.pass) return pass < o.pass;
+        if (count != o.count) return count < o.count;
+        if (width != o.width) return width < o.width;
+        if (height != o.height) return height < o.height;
+        for (uint32_t k = 0; k < count; k++)
+            if (views[k] != o.views[k]) return std::less<VkImageView>{}(views[k], o.views[k]);
+        return false;
+    }
 };
 std::map<FramebufferKey, VkFramebuffer> g_framebuffers;
 uint64_t g_framebuffers_made = 0;
@@ -98,8 +108,24 @@ VkRenderPass pass_for(uint32_t count, const VkFormat* colors, VkFormat depth, co
 bool render_pass_objects() {
     static const bool on = [] {  // also on a device without dynamic rendering (before Vulkan 1.3; nvn_vk.cpp)
         const char* e = std::getenv("NX_RENDER_PASS_OBJECTS");
-        bool v = (e && e[0] == '1') || !vk_dynamic_rendering();
-        if (v) log("nvn/vk: render pass and framebuffer objects instead of dynamic rendering");
+        if (e && e[0] == '0') return false;
+        // Intel's Windows Vulkan driver (igvk64.dll, tested with 30.0.101.3111 on UHD Graphics) crashes inside
+        // vkCmdBeginRendering while starting the first rendered frame. Render pass and framebuffer objects are the
+        // standard Vulkan 1.0 path and work on that driver, so use them by default there. NX_RENDER_PASS_OBJECTS=0
+        // still forces dynamic rendering for debugging.
+        bool intel_windows = false;
+#if defined(_WIN32)
+        VkPhysicalDeviceProperties props{};
+        p_vkGetPhysicalDeviceProperties(vk_physical(), &props);
+        intel_windows = props.vendorID == 0x8086;
+#endif
+        bool v = (e && e[0] == '1') || !vk_dynamic_rendering() || intel_windows;
+        if (v) {
+            if (intel_windows && vk_dynamic_rendering() && !(e && e[0] == '1'))
+                log("nvn/vk: Intel on Windows: render pass and framebuffer objects (dynamic rendering crashes igvk64)");
+            else
+                log("nvn/vk: render pass and framebuffer objects instead of dynamic rendering");
+        }
         return v;
     }();
     return on;
@@ -118,7 +144,7 @@ void begin_render_pass(VkCommandBuffer cb, uint32_t count, const VkFormat* forma
     count = count > 8 ? 8 : count;
     VkFormat fmt[8];
     uint32_t loads[10] = {};  // load operation + 1 (0: the compatible variant's LOAD)
-    FramebufferKey fk;
+    FramebufferKey fk{};      // operator< memcmps the struct: no padding or unused views may be uninitialised
     VkClearValue clears[9]{};
     uint32_t n = 0;
     for (uint32_t c = 0; c < count; c++) {

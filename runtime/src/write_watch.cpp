@@ -8,7 +8,9 @@
 // For Wonder's glyph cache (a 16 MB pitch-linear texture the CPU writes without a flush), which was hashed in full
 // every 4th frame (~5 ms on a phone, a spike every 4 frames). Only for game code's stores: the kernel writing into a
 // read-only page fails the syscall instead (EFAULT), so it is kept to textures, and dropped with them. POSIX only;
-// elsewhere (and with NX_WRITE_WATCH=0) write_watch_add fails and callers hash as before.
+// Windows uses the same page-protection scheme (VirtualProtect + a vectored exception handler) so the glyph cache and
+// large pitch-linear textures are not hashed every frame there either. Elsewhere (and with NX_WRITE_WATCH=0)
+// write_watch_add fails and callers hash as before.
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -20,6 +22,8 @@
 #if !defined(_WIN32)
 #include <sys/mman.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 namespace nx::plat {
@@ -36,7 +40,7 @@ struct Watch {
     // `written`, so a take that sees the flag also sees the range; one that races a fault finds the range alone.
     std::atomic<uint64_t> lo{UINT64_MAX}, hi{0};
 };
-constexpr int kWatches = 16;
+constexpr int kWatches = 32;
 Watch g_watches[kWatches];
 // Add, remove and take one at a time. A take on the replay thread re-protected a range the game's thread had just
 // removed (its texture finalized): the pages stayed read-only with no watch, and the game's next store into them
@@ -151,6 +155,178 @@ bool write_watch_fault(void* at) {
         for (Retired& r : g_retired)
             if (a >= r.begin && a < r.end) hit = true;
     if (hit) mprotect(reinterpret_cast<void*>(a & ~(page_size() - 1)), page_size(), PROT_READ | PROT_WRITE);
+    return hit;
+}
+#elif defined(_WIN32)
+namespace {
+
+struct Watch {
+    std::atomic<uint64_t> addr{0};
+    std::atomic<uint64_t> begin{0}, end{0};
+    uint64_t size = 0;
+    std::atomic<bool> written{false};
+    // A handler that unprotects a page bumps `version` after setting `written`; `faults` counts handlers in flight.
+    // write_watch_take skips VirtualProtect while both are idle, and re-protects (and reports) if either moved while
+    // it was protecting, so a store that races a take is never lost.
+    std::atomic<uint32_t> faults{0};
+    std::atomic<uint64_t> version{0};
+    std::atomic<uint64_t> lo{UINT64_MAX}, hi{0};
+};
+constexpr int kWatches = 32;
+Watch g_watches[kWatches];
+std::mutex g_watch_lock;
+struct Retired {
+    std::atomic<uint64_t> begin{0}, end{0};
+};
+constexpr uint32_t kRetired = 64;
+Retired g_retired[kRetired];
+std::atomic<uint32_t> g_retired_next{0};
+
+uint64_t page_size() {
+    static const uint64_t p = [] {
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        return uint64_t(si.dwPageSize);
+    }();
+    return p;
+}
+
+bool enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_WRITE_WATCH");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+bool protect(uint64_t a, uint64_t size, DWORD prot) {
+    DWORD old = 0;
+    return VirtualProtect(reinterpret_cast<void*>(a), SIZE_T(size), prot, &old) != 0;
+}
+
+LONG CALLBACK write_watch_veh(EXCEPTION_POINTERS* e) {
+    const EXCEPTION_RECORD* r = e->ExceptionRecord;
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 && r->ExceptionInformation[0] == 1 &&
+        write_watch_fault(reinterpret_cast<void*>(r->ExceptionInformation[1])))
+        return EXCEPTION_CONTINUE_EXECUTION;
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void ensure_veh() {
+    static std::once_flag once;
+    std::call_once(once, [] { AddVectoredExceptionHandler(1, write_watch_veh); });
+}
+
+}  // namespace
+
+bool write_watch_add(uint64_t addr, uint64_t size) {
+    if (!enabled() || !addr || !size) return false;
+    ensure_veh();
+    std::lock_guard lk(g_watch_lock);
+    uint64_t ps = page_size(), b = addr & ~(ps - 1), e = (addr + size + ps - 1) & ~(ps - 1);
+    for (Watch& w : g_watches) {
+        uint64_t expected = 0;
+        if (!w.addr.compare_exchange_strong(expected, addr)) continue;
+        w.begin = b, w.end = e, w.size = size, w.written = true;
+        w.lo = UINT64_MAX, w.hi = 0, w.faults = 0, w.version = 0;
+        if (!protect(b, e - b, PAGE_READONLY)) {
+            w.addr = 0;
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+void write_watch_remove(uint64_t addr) {
+    std::lock_guard lk(g_watch_lock);
+    for (Watch& w : g_watches)
+        if (w.addr == addr) {
+            protect(w.begin.load(), w.end - w.begin, PAGE_READWRITE);
+            Retired& r = g_retired[g_retired_next++ % kRetired];
+            r.begin = 0, r.end = w.end.load(), r.begin = w.begin.load();
+            w.begin = w.end = 0;
+            w.addr = 0;
+        }
+}
+
+void write_watch_will_write(uint64_t addr, uint64_t size) {
+    if (!enabled() || !addr || !size) return;
+    std::lock_guard lk(g_watch_lock);
+    uint64_t ps = page_size(), b = addr & ~(ps - 1), e = (addr + size + ps - 1) & ~(ps - 1);
+    for (Watch& w : g_watches) {
+        if (!w.addr) continue;
+        uint64_t lo = std::max<uint64_t>(b, w.begin), hi = std::min<uint64_t>(e, w.end);
+        if (lo >= hi) continue;
+        for (uint64_t cur = w.lo; lo < cur && !w.lo.compare_exchange_weak(cur, lo);) {}
+        for (uint64_t cur = w.hi; hi > cur && !w.hi.compare_exchange_weak(cur, hi);) {}
+        protect(lo, hi - lo, PAGE_READWRITE);
+        w.written.store(true, std::memory_order_release);
+        w.version.fetch_add(1, std::memory_order_acq_rel);
+    }
+}
+
+bool write_watch_take(uint64_t addr, uint64_t* lo, uint64_t* hi) {
+    if (lo) *lo = 0, *hi = UINT64_MAX;
+    std::lock_guard lk(g_watch_lock);
+    for (Watch& w : g_watches)
+        if (w.addr == addr) {
+            // No write since the last take: the pages are still PAGE_READONLY, so skip VirtualProtect over the whole
+            // range (16 MB of glyph cache = 4096 PTEs and a TLB shootdown on every core, every frame).
+            if (!w.written.load(std::memory_order_acquire) && w.faults.load(std::memory_order_acquire) == 0) {
+                if (lo) *lo = *hi = 0;
+                return false;
+            }
+            const uint64_t v0 = w.version.load(std::memory_order_acquire);
+            protect(w.begin.load(), w.end - w.begin, PAGE_READONLY);
+            bool was = w.written.exchange(false);
+            uint64_t a = w.lo.exchange(UINT64_MAX), b = w.hi.exchange(0);
+            const bool racing = w.faults.load(std::memory_order_acquire) != 0 ||
+                                w.version.load(std::memory_order_acquire) != v0;
+            if (racing) {
+                // A fault handler unprotected a page around our protect (or is still in it): protect again and
+                // report the whole range; if it unprotects a page after this, its `written` stays set for the next
+                // take (the handler sets it after its protect).
+                protect(w.begin.load(), w.end - w.begin, PAGE_READONLY);
+                if (lo) *lo = 0, *hi = w.size;
+                w.written.store(true, std::memory_order_release);
+                return true;
+            }
+            if (a < b) {
+                a = a > addr ? a - addr : 0;
+                b = std::min<uint64_t>(b - addr, w.size);
+                if (lo) *lo = a, *hi = std::max(a, b);
+            } else if (lo && !was) {
+                *lo = *hi = 0;
+            }
+            return was || a < b;
+        }
+    return true;
+}
+
+bool write_watch_fault(void* at) {
+    uint64_t a = reinterpret_cast<uint64_t>(at);
+    bool hit = false;
+    uint64_t page = a & ~(page_size() - 1);
+    for (Watch& w : g_watches)
+        if (w.addr && a >= w.begin && a < w.end) {
+            w.faults.fetch_add(1, std::memory_order_acq_rel);
+            for (uint64_t cur = w.lo; page < cur && !w.lo.compare_exchange_weak(cur, page);) {}
+            for (uint64_t cur = w.hi; page + page_size() > cur && !w.hi.compare_exchange_weak(cur, page + page_size());) {}
+            protect(page, page_size(), PAGE_READWRITE);
+            w.written.store(true, std::memory_order_release);
+            w.version.fetch_add(1, std::memory_order_acq_rel);
+            w.faults.fetch_sub(1, std::memory_order_release);
+            hit = true;
+        }
+    if (!hit) {
+        for (Retired& r : g_retired)
+            if (a >= r.begin && a < r.end) {
+                hit = true;
+                break;
+            }
+        if (hit) protect(page, page_size(), PAGE_READWRITE);
+    }
     return hit;
 }
 #else

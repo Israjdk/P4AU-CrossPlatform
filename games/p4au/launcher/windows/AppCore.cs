@@ -160,6 +160,12 @@ public sealed class LauncherConfig
     [JsonPropertyName("last_rom")] public string LastRom { get; set; } = "";
     [JsonPropertyName("last_update")] public string LastUpdate { get; set; } = "";
     [JsonPropertyName("last_keys")] public string LastKeys { get; set; } = "";
+    // Graphics settings (same idea as the Android launcher's performance mode). Defaults keep the original PC
+    // quality: scene scale 1.0, high quality, FPS counter on, windowed.
+    [JsonPropertyName("scene_scale")] public string SceneScale { get; set; } = "1.0";
+    [JsonPropertyName("graphics")] public string Graphics { get; set; } = "high";
+    [JsonPropertyName("show_fps")] public bool ShowFps { get; set; } = true;
+    [JsonPropertyName("fullscreen")] public bool Fullscreen { get; set; }
 }
 
 public static class ConfigStore
@@ -204,6 +210,9 @@ public static class ConfigStore
         cfg.LastUpdate ??= "";
         cfg.LastKeys ??= "";
         cfg.LocalPid ??= "";
+        cfg.SceneScale = cfg.SceneScale == "0.75" || cfg.SceneScale == "0.5" ? cfg.SceneScale : "1.0";
+        cfg.Graphics = (cfg.Graphics ?? "high").Trim().ToLowerInvariant();
+        if (cfg.Graphics != "medium" && cfg.Graphics != "low") cfg.Graphics = "high";
 
         string oldPid = cfg.LocalPid;
         EnsureLocalPid(cfg);
@@ -661,8 +670,15 @@ public static class GameLauncher
         psi.Environment["NX_MEM_LIMIT_GB"] = "10";
         psi.Environment["NX_GPU"] = "discrete";
         psi.Environment["NX_FPS_CAP"] = "60";
-        psi.Environment["NX_SHOW_FPS"] = "1";
         psi.Environment["NX_HANDHELD"] = "1";
+        // Graphics settings from the Graficos page (defaults: 100%, high quality, FPS on, windowed).
+        string scene = cfg.SceneScale == "0.75" || cfg.SceneScale == "0.5" ? cfg.SceneScale : "1.0";
+        psi.Environment["NX_SCENE_SCALE"] = scene;
+        psi.Environment["NX_PERF_MODE"] = scene == "1.0" ? "0" : "1";
+        psi.Environment["NX_LOD_BIAS"] = cfg.Graphics == "low" ? "1" : cfg.Graphics == "medium" ? "0.5" : "0";
+        psi.Environment["NX_SHOW_FPS"] = cfg.ShowFps ? "1" : "0";
+        if (cfg.Fullscreen) psi.Environment["NX_FULLSCREEN"] = "1";
+        else psi.Environment.Remove("NX_FULLSCREEN");
         psi.Environment["NX_LOG"] = Path.Combine(paths.DataRoot, "nx.log");
         // Read the base game + update 1.0.2 directly from the player's NSP/XCI (in place).
         if (!string.IsNullOrWhiteSpace(cfg.LastRom) && File.Exists(cfg.LastRom) &&
