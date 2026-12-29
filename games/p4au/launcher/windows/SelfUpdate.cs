@@ -8,7 +8,7 @@ namespace P4AuLauncher;
 
 public static class SelfUpdate
 {
-    public const string CurrentVersion = "1.2.8";
+    public const string CurrentVersion = "1.3.0";
     private const string LatestApi = "https://api.github.com/repos/Israjdk/P4AU-CrossPlatform/releases/latest";
     private static readonly SemaphoreSlim CheckLock = new(1, 1);
 

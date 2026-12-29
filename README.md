@@ -26,15 +26,38 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.4.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.0.apk` |
 
-Los paquetes de esta versión están en **[Releases v1.2.4](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.4)**:
+Los paquetes de esta versión están en **[Releases v1.3.0](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.0)**:
 APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
 compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
-firmware ni datos del juego.** **Windows queda pausado** en v1.2.4 principalmente por la investigación del bajo
-rendimiento; su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los
-launchers detectan automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde
-la propia aplicación.
+firmware ni datos del juego.** **Windows queda pausado** principalmente por la investigación del bajo rendimiento;
+su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los launchers detectan
+automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde la propia
+aplicación.
+
+## Novedades de v1.3.0
+
+- **Chat libre dentro del juego (Linux/PC y Android):** el prompt de `nn::swkbd` se dibuja en un overlay propio del
+  juego, sin ventanas externas. Respeta mayúsculas/minúsculas, permite borrar/corregir, aceptar con **A** del mando
+  y cancelar con **B/Atrás**, y en Android usa el teclado del sistema sin cerrarse ni tragarse teclas (se desactivó
+  el mapeo de teclado PC en Android). El límite de caracteres lo sigue poniendo el juego (~30).
+- **Guardado en la nube manual + restauración:** en el launcher de PC (pestaña **Jugar**) y en Android se puede
+  consultar el estado de la copia en la nube, **subir la partida** y **restaurar** la última copia del servidor para
+  el usuario local seleccionado, además de la sincronización automática al abrir/cerrar el juego.
+- **Amigos:** grafo persistente en SQLite, endpoint `/api/friends`, tarjeta **Amigos** en **Jugar** del launcher PC y
+  sección **Amigos** arriba del launcher Android: añadir por usuario/PID, solicitudes recibidas/enviadas,
+  aceptar/rechazar/cancelar/quitar y estado online. El ranking de amigos de Ranking2 usa la lista real.
+- **Rediseño del launcher Android:** más espacio entre tarjetas y secciones, tipografía y botones más cómodos,
+  ancho máximo centrado en pantallas grandes y separación de **Pantalla** y **Controles táctiles**.
+- **Android vídeo:** los buffers de vídeo se inicializan a NV12 negro al arrancar el reproductor, eliminando el
+  parpadeo verde oscuro durante la carga del códec hardware.
+- **OST personalizado:** el BGM original se silencia desde el primer paquete cuando el hueco tiene track
+  personalizado, sin reproducir otra canción durante la carga; el HUD de ping ya no silencia música no personalizada.
+- **Online RED estable:** el cierre al entrar a partida quedó corregido; el HUD `PING NNMS ROLLBACK NF` funciona en
+  modo solo lectura durante los combates RED. El motor de rollback real sigue siendo opt-in (`NX_RED_ROLLBACK=1`)
+  mientras se estabiliza el replay con hilos.
+- **Servidor:** nuevas tablas/API de amigos y guardado en la nube; sin cambios de puertos. Windows sigue pausado.
 
 ## Novedades de v1.2.4
 
@@ -195,7 +218,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.2.4.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.3.0.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
