@@ -34,7 +34,7 @@ uint64_t now_ns() {
 
 constexpr uint8_t kMagic[8] = {'P', '4', 'O', 'S', 'T', '1', 0, 0};
 constexpr uint8_t kProtoVersion = 2;  // 2 adds the BGM slot byte to ANNOUNCE (1 is still parsed)
-constexpr int kProtocolSlots = 9;     // nx::ost::kSlots count
+// The slot byte holds 0..254 (0xFF = no slot), so the mapped slot table must stay below 255 entries.
 constexpr size_t kHeader = 24;
 constexpr uint16_t kChunk = 1000;  // 1024-byte UDP packets stay below a 1500-byte Ethernet MTU
 constexpr uint32_t kMaxTrack = 32u * 1024u * 1024u;
@@ -284,7 +284,7 @@ std::vector<uint8_t> make_announce(const TrackInfo& t) {
     wr16(pl.data() + 6, uint16_t(name.size()));
     std::memcpy(pl.data() + 8, t.sha256, 32);
     std::memcpy(pl.data() + 40, name.data(), name.size());
-    pl[40 + name.size()] = t.slot >= 0 && t.slot < kProtocolSlots ? uint8_t(t.slot) : uint8_t(0xFF);
+    pl[40 + name.size()] = t.slot >= 0 && size_t(t.slot) < slot_count() ? uint8_t(t.slot) : uint8_t(0xFF);
     return make_packet(kAnnounce, t.sha256, 0, pl.data(), pl.size());
 }
 
@@ -387,7 +387,7 @@ void worker_loop() {
                     int slot = -1;
                     if (ver >= 2) {
                         const uint8_t sb = pl[40 + name_len];
-                        slot = sb < kProtocolSlots ? int(sb) : -1;
+                        slot = size_t(sb) < slot_count() ? int(sb) : -1;
                     }
                     const bool new_track = !peer.has_peer_track || std::memcmp(peer.peer_sha, sha, 32) != 0;
                     const bool slot_changed = peer.peer_slot != slot;

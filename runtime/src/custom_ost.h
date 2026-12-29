@@ -17,6 +17,8 @@ namespace nx::ost {
 
 bool enabled();
 void init();
+// Number of mapped BGM slots available for custom tracks (kSlots in custom_ost.cpp).
+size_t slot_count();
 // Hooks P4AU's Sound & Language screen (vtable methods, so it works in both recompiler and NCE builds) to add an
 // "OST Volume" slider row in its native style. Call once after the main module is loaded (game::after_init).
 void install_game_hooks(uint64_t main_base);

@@ -242,7 +242,7 @@ y siempre `NX_NEX_PID`; si hay sesión de cuenta añade `NX_NEX_TOKEN`. Después
 Los launchers incluyen un apartado **Música personalizada (OST)**. Coloca tus archivos `.mp3`, `.wav` o `.hca` en
 `private/p4au/custom_ost` (en Android, «Añadir pista…») y activa la opción: el runtime los muestra como pistas
 seleccionables («Don't», etc.) en **Opciones → Sonido e idioma → Música del menú principal** y en el selector de
-música de combate, reasignando mientras está activo hasta 9 huecos de BGM del selector (al desactivarlo vuelven
+música de combate, reasignando mientras está activo hasta 86 huecos de BGM del selector (al desactivarlo vuelven
 todos los títulos y temas originales; los archivos del juego no se tocan). Los `.hca` (CRI, p. ej. los de Persona 3
 Reload) se decodifican directamente con
 `clHCA` conservando su chunk de loop; la clave de P3R va incluida y se puede sobrescribir con `NX_OST_HCA_KEY` o
