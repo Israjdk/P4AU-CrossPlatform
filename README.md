@@ -26,15 +26,24 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.0.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.1.apk` |
 
-Los paquetes de esta versión están en **[Releases v1.3.0](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.0)**:
+Los paquetes de esta versión están en **[Releases v1.3.1](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.1)**:
 APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
 compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
 firmware ni datos del juego.** **Windows queda pausado** principalmente por la investigación del bajo rendimiento;
 su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los launchers detectan
 automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde la propia
 aplicación.
+
+## Novedades de v1.3.1
+
+- **Android:** las teclas de volumen del sistema (`VOLUME_UP` / `VOLUME_DOWN`) ya ajustan el volumen multimedia
+  (`STREAM_MUSIC`) dentro del juego, también con el overlay del chat abierto.
+- **Linux:** misma base de v1.3.0, con el launcher actualizado a 1.3.1.
+- **Aviso importante (¡es broma!):** se agregaron bugs nuevos para trabajarlos más adelante, y además se nos pasó
+  el bug del volumen en la primera pasada.
+- Windows sigue pausado por la investigación del mal rendimiento.
 
 ## Novedades de v1.3.0
 
@@ -58,121 +67,6 @@ aplicación.
   modo solo lectura durante los combates RED. El motor de rollback real sigue siendo opt-in (`NX_RED_ROLLBACK=1`)
   mientras se estabiliza el replay con hilos.
 - **Servidor:** nuevas tablas/API de amigos y guardado en la nube; sin cambios de puertos. Windows sigue pausado.
-
-## Novedades de v1.2.4
-
-- **Rollback integrado en el online RED (`nn::nex`) en Linux/PC y Android:** ya no es una sesión aparte ni usa el
-  relay UDP 27016. En cada combate RED del propio juego el runtime lee los datagramas de inputs del juego (paquetes
-  UDP P2P tipo `0x23`, últimos 20 frames), predice el input del rival con hold-last, inyecta los inputs reales en el
-  ring de historial del juego y, si llegan tarde y contradicen lo predicho, rebobina hasta 12 frames con el motor
-  determinista (`mprotect` + SIGSEGV, snapshots de CPU/pila/contexto, re-simulación rápida). El servidor NEX sigue
-  gestionando login, salas, matchmaking, NAT y resultados.
-- **Android con rollback real:** el motor rewind se porta a Android arm64 con contexto ARM64 propio, pila
-  alternativa y exclusión de TLS/TCB; el crash handler llama al manejador de fallos del rollback. El NCE usa el reloj
-  virtual determinista también para las lecturas de contador del juego.
-- **HUD `PING NNMS ROLLBACK NF` en combate RED:** texto azul pequeño abajo-centro, solo durante combates online (no en
-  menús ni offline), ping RTT del canal P2P del OST y frames de rollback 0..12; se oculta con `NX_PING_OVERLAY=0`.
-  **F1** sigue siendo solo diagnóstico y muestra la latencia de la sesión RED.
-- **Launcher limpio:** se retira la tarjeta y el flujo de rollback netplay separado (relay/sala/mando local); las
-  variables `NX_NET_*` antiguas se limpian al lanzar el juego. El relay del servidor dedicado queda como opción
-  heredada y ya no hace falta para RED.
-- **Verificación y pruebas:** builds Linux compilados y probados con dos instancias en loopback alcanzando combate RED
-  (inputs reales, cursor y contadores del ring avanzando, rollback forzado con latencia simulada); APK Android NCE
-  compilada; `ctest` y tests Python actualizados a la versión 1.2.4.
-- **Estado de plataformas:** Linux/PC y Android reciben el rollback integrado para pruebas de estabilidad y
-  feedback. **Windows queda pausado en esta versión principalmente por la investigación del mal rendimiento** (sin
-  paquete Windows en la release v1.2.4). El combate RED de PC/Android puede quedar silencioso mientras el motor
-  rebobina.
-
-## Novedades de v1.2.3
-
-- **Rollback netplay (beta, Linux/PC) — primeros testeos:** modo opt-in para combates 1v1 con rollback real sobre el
-  motor determinista de P4AU. Se activa desde la tarjeta **Rollback netplay (beta)** de la pestaña Online del
-  launcher Linux (o el menú de terminal / variables `NX_NET_*`) y usa un **relay UDP** incluido en el servidor
-  dedicado (`UDP 27016`, configurable; también hay binario `netplay_relay`). Host y cliente comparten semilla y
-  sincronizan los menús; en combate se guardan snapshots de CPU/pila/contexto y logs de pre-imágenes por página
-  (`mprotect` + SIGSEGV) para rebobinar y re-simular con predicción hold-last, inputs redundantes de 8 frames,
-  ventana de **12 frames** (el tope de 12 de PC) y hashes de estado con retardo 16. El audio de combate se aparca
-  mientras se rebobina (en combate queda silencioso; en menús suena normal).
-- **HUD de ping + rollback en combate:** durante los combates online de rollback se muestra abajo en el centro un
-  texto azul pequeño `PING NNMS ROLLBACK NF`, como el overlay de PC: ping = RTT medido por PING/PONG y rollback =
-  frames pendientes de input remoto (0 con conexión perfecta hasta el máximo 12). Solo aparece dentro de la partida
-  online (no en menús ni offline) y se puede ocultar con `NX_PING_OVERLAY=0`. La copia de diagnóstico (F1) muestra
-  la latencia de la sesión.
-- **OST personalizado — volumen y jingles:** el volumen del OST se ajusta dentro del juego en
-  **Opciones → Sonido e idioma → Volumen del OST** (se guarda en `custom_ost/volume.txt`; `NX_OST_VOLUME` queda como
-  valor inicial). La música de instakill/finisher ya no queda tapada por el OST. El side-channel P2P añade
-  PING/PONG para mostrar la latencia real del rival en F1.
-- **Controles PC unificados (Linux y Windows):** mapas compartidos `keymap.txt` (teclado), `gamepad.txt` (mando) y
-  `controls.txt` (`gamepad_slot=1|2`; por defecto teclado J1 y mando J2, configurable para jugar con mando como J1).
-  La pantalla **Ajustes de botones** del juego se mantiene nativa; **F1** pasa a ser solo diagnóstico (contador de
-  FPS, ping P2P en vivo, pantalla completa y copiar diagnóstico), sin pestañas de edición de controles ni usuario.
-- **Correcciones de bugs y estabilidad:** mapeo y enrutado de teclado/mando en Linux/Windows, sincronización de
-  audio y hilos durante el rollback, overlay/present pass de Vulkan (HUD táctil, FPS y ping), decodificación de BGM
-  y jingles del OST, y ajustes de determinismo (reloj virtual, HID y loaders) que también estabilizan las pruebas
-  automáticas.
-- **Verificación:** self-test de rollback de 12 frames `MATCH`; pares locales con relay, latencia y jitter con
-  `desync 0` y rollbacks reales de hasta 7 frames; 4/4 `ctest` y 38 tests Python de online/relay/launchers.
-  Android/Windows conservan el stub lockstep sin rollback real; la APK Android (v1.2.3, `versionCode=19`) incluye las
-  mejoras de OST/controles/overlay y los arreglos de runtime, pero el rollback está solo en Linux/PC.
-- **Para probar el rollback en el servidor:** actualiza `tools/p4au_dedicated_server.py` (relay en UDP 27016), abre
-  ese puerto en el firewall y usa la misma sala/relay en ambos PC con v1.2.3. Tras actualizar el ZIP Linux, pulsa
-  **Compilar** en el launcher para aplicar los cambios de C++.
-
-## Novedades de v1.2.2
-
-- **OST personalizado en online (P2P) corregido:** la pista que suena en combate se decide por el BGM que el juego
-  decodifica realmente en `hwopus` (coincidencia del primer paquete Opus con el `.pac` abierto), no por el último
-  archivo abierto. Las precargas, el tema VS, las variantes Knockout y los menús ya no activan ni cancelan la pista
-  personalizada; si no hay pista personalizada para ese BGM suena el original.
-- **P1 comparte su pista y P2 la escucha igual:** al abrir el juego el BGM elegido para el combate, P1 anuncia la
-  pista (protocolo P2P v2 con el hueco BGM) y P2 la descarga y la reproduce en ese mismo hueco, sin pisar menús ni el
-  tema VS y sin mezclar pistas distintas. La descarga es más rápida (anuncio inmediato, pista preleída/hasheada en
-  segundo plano y ritmo por defecto de 800 chunks/s).
-- **Nombre visible en P2 al instante:** al recibir el anuncio (aunque la descarga siga en curso), P2 actualiza en
-  caliente la tabla de localización del juego con el título de la pista de P1, que aparece en la selección de
-  personaje/sincronización y en los selectores de música. Ambos jugadores deben usar v1.2.2 para compartir por P2P v2.
-- Se mantiene todo lo de v1.2.1 (OST local, modo de optimización, correcciones gráficas y APK limpia). Las pistas
-  locales de `private/p4au/custom_ost` no se borran al actualizar.
-
-## Novedades de v1.2.1
-
-- **Música personalizada (OST):** añade tus propios `.mp3`, `.wav` o `.hca` en `private/p4au/custom_ost` (o desde el
-  launcher Android) y actívalos como pistas seleccionables en **Opciones → Sonido e idioma → Música del menú
-  principal** y en el selector de música de combate, sin modificar los BGM originales. Los `.hca` (incluidos los de
-  Persona 3 Reload) se decodifican con `clHCA` conservando su loop interno; en online la pista se comparte con el
-  rival por P2P y se cachea localmente. Hasta 9 pistas, con volumen y orden configurables.
-- **Corrección de la APK Android (1.2.1):** compilación limpia sin `android:debuggable` ni helpers de prueba; la
-  actividad del juego deja de estar exportada y la app abre siempre en el **Launcher** (el juego solo se inicia al
-  pulsar **Jugar**). Sustituye a la APK 1.2.
-- **HUD adaptativo al mando:** los iconos y prompts del juego siguen automáticamente al mando conectado en Windows,
-  Linux y Android: Xbox, PlayStation, Nintendo Switch y teclado (en PC). Si no hay mando conectado se muestra el HUD
-  de Nintendo Switch por defecto. Al cambiar de mando en caliente se actualiza el atlas de iconos sin reiniciar.
-- **HUD táctil Android renovado:** cuatro estilos (CRT Midnight, Tinta Sumi-e, Glitch TV y Clásico), editor completo
-  de piezas con tirador de tamaño y botones −/+, añadir/eliminar botones, macros (A+B), configuración por dirección de
-  la cruceta dentro de su caja, barra de opacidad global y joystick fijo con dash por doble toque en los lados.
-- **Nuevo apartado Gráficos en los launchers de PC (Windows y Linux):** escala de render 3D 100/75/50 %, calidad de
-  texturas alta/media/baja (LOD), contador de FPS, pantalla completa y perfiles rápidos (Calidad original,
-  Equilibrado, Rendimiento y **Optimización**). Los valores por defecto mantienen la calidad original; se pueden bajar
-  si el equipo necesita más rendimiento.
-- **Modo de optimización (`NX_OPTIMIZED=1`):** perfil para PCs lentos o con GPU integrada que activa 50 % de escala
-  3D, LOD bajo, sin bloom ni sombras, frame skip automático (`NX_FRAMESKIP=1`) y sin overlay de FPS. Se puede activar
-  desde la pestaña **Gráficos** de los launchers o añadiendo `NX_OPTIMIZED=1` a `private/p4au/config.txt` (para
-  personalizar los ajustes individualmente, desactívalo y usa las variables `NX_*`).
-- **Correcciones gráficas para GPUs integradas:** las texturas comprimidas 3D (ASTC/BC) que el driver no soporta
-  (p. ej. Intel UHD 620) se decodifican en la CPU a RGBA8 en vez de quedar en blanco, y las texturas 2D que un shader
-  muestrea como 3D se copian a una imagen 3D de profundidad 1 en lugar de usar un dummy negro.
-- **Vídeos:** reproducción de las películas corregida y estabilizada en Android y PC (decodificación asíncrona,
-  conversión YUV420P→NV12 directa, control de backlog, sincronización con la pantalla y arranque sin bloqueos del
-  códec).
-- **Rendimiento:** optimizaciones del runtime NVN/Vulkan (hilo de replay/present, buffers uniformes dinámicos, menos
-  descriptor sets, deduplicación de buffers más rápida, escritura observada en Windows, render passes más ligeros,
-  hash CRC32 en x86-64 y ajustes de clears/copias), además del modo rendimiento Android ya existente.
-- **Estabilidad y compilación en Windows:** corregido el script `build_pc.ps1` para PowerShell, evitado el crash del
-  driver Intel con dynamic rendering (render passes/framebuffers), relanzado automático ante colisiones ASLR, timers
-  de alta resolución y prioridad del proceso.
-- **Nota de rendimiento:** el juego compila y se probó en Windows, pero el rendimiento puede variar según el equipo y
-  se probó poco; si hace falta, baja la escala 3D o la calidad en la pestaña **Gráficos** del launcher.
 
 ## Instalación rápida
 
@@ -218,7 +112,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.3.0.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.3.1.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
