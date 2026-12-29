@@ -648,7 +648,7 @@ async function refreshFriends(){
     box.innerHTML = friendSection('Solicitudes recibidas', r.incoming, 'incoming')
       + friendSection('Solicitudes enviadas', r.outgoing, 'outgoing')
       + friendSection('Amigos', r.friends, 'friends');
-    $$('#friendsBox [data-fa]').forEach(b => b.onclick = () => friendAction(b.dataset.fa, b.dataset.pid));
+    $$('#friendsBox [data-fa]').forEach(b => b.onclick = () => friendAction(b.dataset.fa, {pid: b.dataset.pid}));
   } catch(e) { box.innerHTML = '<span class="small muted">No se pudo cargar la lista de amigos.</span>'; }
   friendsLoading = false;
 }
