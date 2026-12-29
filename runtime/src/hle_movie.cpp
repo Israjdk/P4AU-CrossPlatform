@@ -148,6 +148,18 @@ void BufferSetDataAndCapacity(CPU& c) {  // (void* data, size_t capacity)
     st<uint64_t>(c.x[0] + kBufCapacity, c.x[2]);
     st<int32_t>(c.x[0] + kBufOffset, 0);
     st<int32_t>(c.x[0] + kBufSize, 0);
+    // A frame buffer handed to the movie player starts zeroed in guest memory: YUV 0/0/0 samples as dark green
+    // on screen until the codec delivers its first picture (on Android the hardware codec takes ~0.5 s to start).
+    // Initialise 720p-sized buffers to black NV12 (Y 16, UV 128) right away.
+    constexpr uint64_t kY = 1280ull * 720;
+    constexpr uint64_t kNV12 = kY * 3 / 2;
+    const uint64_t base = c.x[1], cap = c.x[2];
+    if (base && cap >= kNV12) {
+        plat::write_watch_will_write(base, size_t(kNV12));
+        uint8_t* p = reinterpret_cast<uint8_t*>(base);
+        std::memset(p, 16, size_t(kY));
+        std::memset(p + kY, 128, size_t(kNV12 - kY));
+    }
 }
 void BufferSetRange(CPU& c) {  // (int offset, int size)
     st<int32_t>(c.x[0] + kBufOffset, int32_t(c.x[1]));

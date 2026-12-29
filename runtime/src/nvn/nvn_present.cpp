@@ -17,6 +17,7 @@
 #include "netplay/netplay.h"
 #include "netplay/red.h"
 #include "nvn_vk.h"
+#include "inline_text.h"
 #include "platform.h"
 #include "touch_layout.h"
 
@@ -469,6 +470,55 @@ void add_ping_line(plat::OverlayShape* shapes, size_t& count, size_t max, const 
         shapes[count++] = {cx + center * cell / aspect, cy, r, 1.0f, c.label, 4, 0, 0};
     }
 }
+
+uint32_t text_glyph(char ch) {
+    unsigned char c = static_cast<unsigned char>(ch);
+    if (c >= 'a' && c <= 'z') return 55 + uint32_t(c - 'a');
+    if (c == ' ') return 54;
+    switch (c) {
+        case 'A': return 1; case 'B': return 2; case 'X': return 3; case 'Y': return 4;
+        case 'L': return 5; case 'R': return 6; case 'Z': return 7; case '+': return 8; case '-': return 9;
+        case 'O': return 25; case 'M': return 26; case 'C': return 27; case 'U': return 28; case 'S': return 29;
+        case 'T': return 30; case 'P': return 31; case 'I': return 32; case 'N': return 33; case 'G': return 34;
+        case 'K': return 35; case 'F': return 36; case 'D': return 37; case 'E': return 38; case 'H': return 39;
+        case 'J': return 40; case 'Q': return 41; case 'V': return 42; case 'W': return 43; case '.': return 44;
+        case ',': return 45; case '!': return 46; case '?': return 47; case ':': return 48; case '/': return 49;
+        case '(': return 50; case ')': return 51; case '\'': return 52; case '_': return 53;
+        default:
+            if (c >= '0' && c <= '9') return 15 + uint32_t(c - '0');
+            return 47;
+    }
+}
+
+void add_text_line(plat::OverlayShape* shapes, size_t& count, size_t max, const std::string& text, float cx,
+                   float cy, float r, float aspect) {
+    if (text.empty()) return;
+    std::vector<uint32_t> glyphs;
+    glyphs.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) {
+            glyphs.push_back(text_glyph(char(c)));
+            i++;
+        } else {
+            const size_t k = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
+            glyphs.push_back(47);  // one '?' per non-ASCII codepoint
+            i += std::min(k, text.size() - i);
+        }
+    }
+    const size_t n = glyphs.size();
+    const float total = float(n * 6 - 1);
+    const float cell = r * 0.11f;
+    for (size_t off = 0; off < n && count < max; off += 4) {
+        const size_t k = std::min<size_t>(4, n - off);
+        uint32_t label = 0;
+        for (size_t i = 0; i < k; i++) label |= (glyphs[off + i] & 255u) << (8 * i);
+        const float start = float(off * 6);
+        const float center = -total * 0.5f + start + float(6 * k - 1) * 0.5f;
+        shapes[count++] = {cx + center * cell / aspect, cy, r, 1.0f, label, 4, 0, 0};
+    }
+}
+
 }  // namespace
 
 bool ping_hud_wanted() { return ping_overlay_session(); }
@@ -485,9 +535,9 @@ bool present_pass_wanted() {
 #endif
     }();
 #if defined(__ANDROID__)
-    return env_on || fps_overlay_wanted() || ping_hud_wanted();  // FPS/ping overlays: drawn by the pass
+    return env_on || fps_overlay_wanted() || ping_hud_wanted() || nx::inline_text::active();
 #else
-    return env_on || fsr_on() || fps_overlay_wanted() || ping_hud_wanted();  // FSR / overlays: this pass
+    return env_on || fsr_on() || fps_overlay_wanted() || ping_hud_wanted() || nx::inline_text::active();
 #endif
 }
 
@@ -613,6 +663,27 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         const float br = 0.0195f * std::clamp(p.box[3], 0.25f, 1.0f);
         add_ping_line(shapes, count, kOverlayMax, hud, bx, by, br, aspect);
     }
+    nx::inline_text::View prompt;
+    if (count < kOverlayMax && nx::inline_text::view(prompt)) {
+        const float bx = p.box[0] + p.box[2] * 0.5f;
+#if defined(__ANDROID__)
+        const float by = p.box[1] + p.box[3] * 0.28f;  // above the soft keyboard (it covers the lower half)
+#else
+        const float by = p.box[1] + p.box[3] * 0.5f;
+#endif
+        const float bh = std::clamp(p.box[3], 0.25f, 1.0f);
+        plat::OverlayShape panel{};
+        panel.x = bx, panel.y = by, panel.r = 1.0f, panel.alpha = 1.0f, panel.style = 5;
+        panel.w = 0.64f, panel.h = 0.25f;
+        shapes[count++] = panel;
+        const std::string heading = !prompt.hint.empty() ? prompt.hint : (prompt.title.empty() ? "Chat" : prompt.title);
+        add_text_line(shapes, count, kOverlayMax, heading, bx, by - 0.078f * bh, 0.032f * bh, aspect);
+        std::string line = prompt.password ? std::string(prompt.text.size(), '*') : prompt.text;
+        line += ((prompt.now_ms / 500) % 2) == 0 ? "_" : " ";
+        add_text_line(shapes, count, kOverlayMax, line, bx, by + 0.008f * bh, 0.055f * bh, aspect);
+        add_text_line(shapes, count, kOverlayMax, "ENTER OK   ESC CANCEL", bx, by + 0.088f * bh, 0.024f * bh,
+                      aspect);
+    }
     // One quad per shape in framebuffer space (rotation undone), with local coordinates for the shape fragment shader.
     std::vector<OverlayVert> overlay_verts;
     if (count && g.overlay) {
@@ -630,8 +701,10 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
             if (s.r <= 0.0f) continue;
             const float lim = s.style == 0 ? s.r + 0.005f
                             : s.style == 4 ? s.r * 2.2f
+                            : s.style == 5 ? 1.0f
                             : plat::touch_overlay_extent(s.r, s.kind) + 0.004f;
-            const float hx = lim / aspect, hy = lim;
+            const float hx = s.style == 5 ? s.w * 0.5f : lim / aspect;
+            const float hy = s.style == 5 ? s.h * 0.5f : lim;
             const float alpha = std::clamp(s.alpha, 0.0f, 1.0f);
             const uint32_t flags = uint32_t(s.style & 15u) | uint32_t(s.kind & 15u) << 4 |
                                    uint32_t(s.pressed ? 1 : 0) << 8;

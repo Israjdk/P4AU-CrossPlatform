@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -33,6 +34,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define VK_NO_PROTOTYPES
@@ -48,6 +50,7 @@
 #include "kernel.h"
 #include "netplay/rewind.h"
 #include "platform.h"
+#include "inline_text.h"
 #include "platform_android.h"
 #if NX_NCE
 #include "nce/nce.h"
@@ -795,6 +798,184 @@ bool text_input(const std::string& title, const std::string& hint, const std::st
         request_immersive();
     }
     return ok;
+}
+
+namespace {
+jclass load_text_input_class(JNIEnv* env, jobject activity) {
+    if (!env || !activity) return nullptr;
+    jclass act_cls = env->GetObjectClass(activity);
+    if (!act_cls) { if (env->ExceptionCheck()) env->ExceptionClear(); return nullptr; }
+    jmethodID get_cl = env->GetMethodID(act_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jobject loader = get_cl ? env->CallObjectMethod(activity, get_cl) : nullptr;
+    jclass cls = nullptr;
+    if (loader && !env->ExceptionCheck()) {
+        jclass loader_cls = env->GetObjectClass(loader);
+        jmethodID load_cls = loader_cls
+                ? env->GetMethodID(loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : nullptr;
+        if (load_cls) {
+            jstring name = env->NewStringUTF("io.github.p4aurecomp.TextInput");
+            cls = static_cast<jclass>(env->CallObjectMethod(loader, load_cls, name));
+            env->DeleteLocalRef(name);
+        }
+        if (loader_cls) env->DeleteLocalRef(loader_cls);
+        env->DeleteLocalRef(loader);
+    }
+    env->DeleteLocalRef(act_cls);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
+    return cls;
+}
+
+std::atomic<bool> g_overlay_on{false};
+std::atomic<long> g_overlay_next{1};
+std::atomic<int> g_overlay_del_pending{0};
+std::mutex g_overlay_set_m;
+std::string g_overlay_set_text;
+bool g_overlay_set_pending = false;
+std::thread g_overlay_thread;
+}  // namespace
+
+void text_overlay_android_delete() { g_overlay_del_pending.fetch_add(1, std::memory_order_relaxed); }
+
+void text_overlay_android_set_text(const std::string& text) {
+    std::lock_guard lk(g_overlay_set_m);
+    g_overlay_set_text = text;
+    g_overlay_set_pending = true;
+}
+
+bool text_overlay_platform_begin(const std::string& title, const std::string& hint, const std::string& initial,
+                                 int max_len, bool password) {
+    if (!g_activity || !g_activity->vm || !g_activity->clazz) return false;
+    if (g_overlay_on.exchange(true)) return false;
+    JavaVM* vm = g_activity->vm;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    jint st = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) {
+            g_overlay_on = false;
+            return false;
+        }
+        attached = true;
+    } else if (st != JNI_OK || !env) {
+        g_overlay_on = false;
+        return false;
+    }
+    jclass cls = load_text_input_class(env, g_activity->clazz);
+    jmethodID show = cls ? env->GetStaticMethodID(cls, "showOverlay",
+            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IZ)V") : nullptr;
+    if (!cls || !show || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        if (attached) vm->DetachCurrentThread();
+        g_overlay_on = false;
+        return false;
+    }
+    const long id = g_overlay_next.fetch_add(1);
+    jstring jt = env->NewStringUTF(title.c_str());
+    jstring jh = env->NewStringUTF(hint.c_str());
+    jstring ji = env->NewStringUTF(initial.c_str());
+    env->CallStaticVoidMethod(cls, show, g_activity->clazz, static_cast<jlong>(id), jt, jh, ji,
+                              static_cast<jint>(max_len), static_cast<jboolean>(password));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(jt);
+    env->DeleteLocalRef(jh);
+    env->DeleteLocalRef(ji);
+    env->DeleteLocalRef(cls);
+    if (attached) vm->DetachCurrentThread();
+    if (g_overlay_thread.joinable()) g_overlay_thread.join();
+    g_overlay_thread = std::thread([vm, id, initial] {
+        JNIEnv* e = nullptr;
+        bool att = false;
+        jint st2 = vm->GetEnv(reinterpret_cast<void**>(&e), JNI_VERSION_1_6);
+        if (st2 == JNI_EDETACHED) {
+            if (vm->AttachCurrentThread(&e, nullptr) != JNI_OK || !e) {
+                g_overlay_on = false;
+                return;
+            }
+            att = true;
+        } else if (st2 != JNI_OK || !e) {
+            g_overlay_on = false;
+            return;
+        }
+        ANativeActivity* act = g_activity;
+        jclass c = (act && act->clazz) ? load_text_input_class(e, act->clazz) : nullptr;
+        if (!c) {
+            g_overlay_on = false;
+            if (att) vm->DetachCurrentThread();
+            return;
+        }
+        jmethodID text_m = e->GetStaticMethodID(c, "overlayText", "(J)Ljava/lang/String;");
+        jmethodID sub_m = e->GetStaticMethodID(c, "overlaySubmit", "(J)Z");
+        jmethodID can_m = e->GetStaticMethodID(c, "overlayCancel", "(J)Z");
+        jmethodID del_m = e->GetStaticMethodID(c, "overlayBackspace", "(J)V");
+        jmethodID set_m = e->GetStaticMethodID(c, "overlaySetText", "(JLjava/lang/String;)V");
+        jmethodID hide_m = e->GetStaticMethodID(c, "hideOverlay", "(J)V");
+        if (e->ExceptionCheck()) e->ExceptionClear();
+        std::string last = initial;
+        while (g_overlay_on.load() && text_m && sub_m && can_m) {
+            int pending_del = g_overlay_del_pending.exchange(0, std::memory_order_relaxed);
+            while (pending_del-- > 0 && del_m) {
+                e->CallStaticVoidMethod(c, del_m, static_cast<jlong>(id));
+                if (e->ExceptionCheck()) e->ExceptionClear();
+            }
+            std::string pending_text;
+            bool has_pending_text = false;
+            {
+                std::lock_guard lk(g_overlay_set_m);
+                if (g_overlay_set_pending) {
+                    pending_text = g_overlay_set_text;
+                    g_overlay_set_pending = false;
+                    has_pending_text = true;
+                }
+            }
+            if (has_pending_text && set_m) {
+                jstring js = e->NewStringUTF(pending_text.c_str());
+                e->CallStaticVoidMethod(c, set_m, static_cast<jlong>(id), js);
+                if (e->ExceptionCheck()) e->ExceptionClear();
+                if (js) e->DeleteLocalRef(js);
+                last = pending_text;
+            }
+            jobject obj = e->CallStaticObjectMethod(c, text_m, static_cast<jlong>(id));
+            if (e->ExceptionCheck()) {
+                e->ExceptionClear();
+            } else if (obj) {
+                const char* ch = e->GetStringUTFChars(static_cast<jstring>(obj), nullptr);
+                if (ch) {
+                    std::string s(ch);
+                    e->ReleaseStringUTFChars(static_cast<jstring>(obj), ch);
+                    if (s != last) {
+                        last = s;
+                        nx::inline_text::set_text(s);
+                    }
+                }
+                e->DeleteLocalRef(obj);
+            }
+            if (e->CallStaticBooleanMethod(c, sub_m, static_cast<jlong>(id))) {
+                if (e->ExceptionCheck()) e->ExceptionClear();
+                nx::inline_text::submit();
+                break;
+            }
+            if (e->ExceptionCheck()) e->ExceptionClear();
+            if (e->CallStaticBooleanMethod(c, can_m, static_cast<jlong>(id))) {
+                if (e->ExceptionCheck()) e->ExceptionClear();
+                nx::inline_text::cancel();
+                break;
+            }
+            if (e->ExceptionCheck()) e->ExceptionClear();
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        if (hide_m) e->CallStaticVoidMethod(c, hide_m, static_cast<jlong>(id));
+        if (e->ExceptionCheck()) e->ExceptionClear();
+        e->DeleteLocalRef(c);
+        g_overlay_on = false;
+        if (att) vm->DetachCurrentThread();
+    });
+    return true;
+}
+
+void text_overlay_platform_end() {
+    g_overlay_on = false;
+    if (g_overlay_thread.joinable()) g_overlay_thread.join();
 }
 }  // namespace nx::plat
 

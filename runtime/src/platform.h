@@ -109,6 +109,7 @@ struct OverlayShape {
     uint8_t style = 0;
     uint8_t kind = 0;
     uint8_t pressed = 0;
+    float w = 0, h = 0;  // style 5 panel (fractions of picture width / height)
 };
 size_t touch_overlay(OverlayShape* out, size_t max);
 // Performance hints (perf_hint.cpp; Android ADPF, nothing elsewhere): the calling thread takes part in making frames;
@@ -147,6 +148,14 @@ void input_script(PadState& p, int player = 0);
 // Returns true on confirm with `out` as UTF-8, false on cancel. An empty title/hint is allowed.
 bool text_input(const std::string& title, const std::string& hint, const std::string& initial, int max_len,
                 bool password, std::string& out);
+// Begin/end host text capture for the in-game text prompt overlay (Linux SDL keyboard; Android IME without a dialog).
+bool text_overlay_platform_begin(const std::string& title, const std::string& hint, const std::string& initial,
+                                 int max_len, bool password);
+void text_overlay_platform_end();
+#if defined(__ANDROID__)
+void text_overlay_android_delete();  // remove the last character from the Android prompt's EditText
+void text_overlay_android_set_text(const std::string& text);  // sync the prompt's EditText to this text
+#endif
 
 // Audio: s16 stereo 48 kHz. `done` is called (on any thread) when a submitted buffer has been played.
 using AudioDone = void (*)(void* ctx);

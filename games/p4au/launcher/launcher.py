@@ -1086,6 +1086,81 @@ def cloud_save_sync_after(cfg):
         log_line(f"cloud save: no se pudo subir el progreso (HTTP {st})")
 
 
+def _cloud_context(cfg):
+    acct = cfg.get("account") or {}
+    token = str(acct.get("token") or "")
+    pid = str(acct.get("pid") or "")
+    if not token or not pid:
+        return None, "Inicia sesión en la cuenta del servidor para usar la partida en la nube."
+    folder = cloud_save_folder(cfg)
+    if not folder:
+        return None, "Crea un usuario local primero."
+    return (cfg.get("server") or DEFAULT_SERVER, token, pid, folder), ""
+
+
+def dashboard_cloud_status(cfg):
+    ctx, err = _cloud_context(cfg)
+    if not ctx:
+        return {"ok": True, "exists": False, "message": err}
+    server, token, pid, folder = ctx
+    status, meta = http_json(server, "GET", "/api/account/save", token=token, timeout=8)
+    if status != 200 or not meta.get("ok"):
+        return {"ok": False, "error": f"No se pudo consultar la nube (HTTP {status})."}
+    if not meta.get("exists"):
+        return {"ok": True, "exists": False, "message": "Sin partida en la nube todavía."}
+    size = int(meta.get("size") or 0)
+    updated = float(meta.get("updated_at") or 0)
+    when = time.strftime("%d/%m/%Y %H:%M", time.localtime(updated)) if updated else ""
+    msg = f"Nube: {size / 1024.0:.1f} KB" + (f" · {when}" if when else "")
+    return {"ok": True, "exists": True, "message": msg, "size": size, "updated_at": updated}
+
+
+def dashboard_cloud_upload(cfg):
+    ctx, err = _cloud_context(cfg)
+    if not ctx:
+        return {"ok": False, "error": err}
+    server, token, pid, folder = ctx
+    save_dir = DATA_ROOT / "user" / folder
+    if not save_content_hash(save_dir):
+        return {"ok": False, "error": "No hay partida local guardada para este usuario."}
+    zip_data = build_save_zip(save_dir)
+    st, obj = cloud_upload_save(server, token, zip_data)
+    if st == 200 and obj.get("ok"):
+        cloud_state_save(cloud_state_path(pid, folder), {
+            "local_sha": save_content_hash(save_dir),
+            "server_sha": str(obj.get("sha256") or ""),
+        })
+        log_line(f"cloud save: subido guardado local manualmente ({len(zip_data)} B)")
+        return {"ok": True, "message": "Partida subida a la nube."}
+    return {"ok": False, "error": f"No se pudo subir la partida (HTTP {st})."}
+
+
+def dashboard_cloud_restore(cfg):
+    ctx, err = _cloud_context(cfg)
+    if not ctx:
+        return {"ok": False, "error": err}
+    server, token, pid, folder = ctx
+    status, meta = http_json(server, "GET", "/api/account/save", token=token, timeout=8)
+    if status != 200 or not meta.get("ok"):
+        return {"ok": False, "error": f"No se pudo consultar la nube (HTTP {status})."}
+    if not meta.get("exists"):
+        return {"ok": False, "error": "No hay ninguna partida guardada en la nube."}
+    st, data, hdr = cloud_request(server, "GET", "/api/account/save/download", token)
+    if st != 200 or not data:
+        return {"ok": False, "error": f"No se pudo descargar la partida (HTTP {st})."}
+    save_dir = DATA_ROOT / "user" / folder
+    try:
+        extract_save_zip(data, save_dir)
+    except Exception as e:
+        return {"ok": False, "error": f"Guardado inválido: {e}"}
+    cloud_state_save(cloud_state_path(pid, folder), {
+        "local_sha": save_content_hash(save_dir),
+        "server_sha": str(meta.get("sha256") or hdr.get("X-Save-Sha256", "")),
+    })
+    log_line(f"cloud save: restaurado guardado desde la nube ({len(data)} B)")
+    return {"ok": True, "message": "Partida restaurada desde la nube."}
+
+
 def play_game(ui, cfg):
     """Launch P4AU with the normal online RED (rollback netcode is automatic inside its fights)."""
     last_rom = str(cfg.get("last_rom") or "")
@@ -1516,6 +1591,12 @@ def dashboard_regenerate_pid(cfg):
 
 
 def dashboard_account(cfg, op, data):
+    if op == "cloud_status":
+        return dashboard_cloud_status(cfg)
+    if op == "cloud_upload":
+        return dashboard_cloud_upload(cfg)
+    if op == "cloud_restore":
+        return dashboard_cloud_restore(cfg)
     if op not in ("login", "register", "logout", "remember"):
         return {"ok": False, "error": "Operación no válida."}
     server = cfg.get("server", DEFAULT_SERVER)

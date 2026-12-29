@@ -43,6 +43,7 @@
 #include "controller_icons.h"
 #include "kernel.h"
 #include "platform.h"
+#include "inline_text.h"
 #include "platform_android.h"
 #include "touch_layout.h"
 
@@ -142,7 +143,9 @@ void poll_pad_layout() {
                 jint src = env->CallIntMethod(dev, g_get_sources_mid);
                 if (env->ExceptionCheck()) {
                     env->ExceptionClear();
-                } else if ((src & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK)) == 0) {
+                } else if ((src & AINPUT_SOURCE_GAMEPAD) != AINPUT_SOURCE_GAMEPAD &&
+                           (src & AINPUT_SOURCE_JOYSTICK) != AINPUT_SOURCE_JOYSTICK &&
+                           (src & AINPUT_SOURCE_DPAD) != AINPUT_SOURCE_DPAD) {
                     is_pad = false;
                 }
             }
@@ -389,9 +392,41 @@ int32_t on_input(android_app* app, AInputEvent* e) {
     int32_t src = AInputEvent_getSource(e);
     int32_t dev = AInputEvent_getDeviceId(e);
     if (type == AINPUT_EVENT_TYPE_KEY) {
-        const bool is_pad_src =
-            (src & (AINPUT_SOURCE_GAMEPAD | AINPUT_SOURCE_JOYSTICK | AINPUT_SOURCE_DPAD)) != 0;
+        // Compare the full source type: every input source has the low CLASS_BUTTON bit (0x1), so testing
+        // `src & (GAMEPAD|JOYSTICK|DPAD)` wrongly classified ordinary keyboards (0x101) as gamepads too.
+        const bool is_pad_src = (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD ||
+                                (src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK ||
+                                (src & AINPUT_SOURCE_DPAD) == AINPUT_SOURCE_DPAD;
         if (is_pad_src && dev != g_pad_dev[0] && dev != g_pad_dev[1]) poll_pad_layout();
+        if (!is_pad_src) {
+            // Android: no PC-keyboard-to-gamepad emulation. Swallow keyboard/IME key events so they never reach the
+            // game or the system default handling (which closed the soft keyboard on Shift). Back cancels the chat
+            // prompt when one is open, and is forwarded as Minus to the game otherwise.
+            const int32_t kc = AKeyEvent_getKeyCode(e);
+            if (kc == AKEYCODE_BACK && nx::inline_text::active()) {
+                if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN) nx::inline_text::cancel();
+                return 1;
+            }
+            // Backspace/Delete from the Android keyboard: delete the last character from the prompt's hidden
+            // EditText (some IMEs send a key event instead of an InputConnection deletion; the event must not be
+            // passed to the game).
+            if (nx::inline_text::active() && (kc == AKEYCODE_DEL || kc == AKEYCODE_FORWARD_DEL)) {
+                if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN) {
+                    nx::inline_text::backspace();
+                    text_overlay_android_set_text(nx::inline_text::current_text());
+                }
+                return 1;
+            }
+            if (kc != AKEYCODE_BACK) return 1;
+        }
+        if (nx::inline_text::active() && is_pad_src) {
+            // While the chat prompt is open only the controller's A/B face buttons are meaningful (read_pad
+            // turns their edges into accept/cancel); ignore every other pad/key code.
+            const int32_t kc = AKeyEvent_getKeyCode(e);
+            if (!(kc == AKEYCODE_BUTTON_A || kc == AKEYCODE_BUTTON_B || kc == AKEYCODE_BUTTON_2 ||
+                  kc == AKEYCODE_BUTTON_3))
+                return 1;
+        }
         uint64_t b = key_to_button(AKeyEvent_getKeyCode(e));
         if (!b) return 0;
         int32_t action = AKeyEvent_getAction(e);
@@ -644,6 +679,24 @@ void read_pad(PadState& p) {
             p.ly = 0;
         }
     }
+    static bool overlay_was = false;
+    static uint64_t overlay_prev = 0;
+    if (nx::inline_text::active()) {
+        // Only the physical controller's own buttons confirm (A) / cancel (B) the chat prompt. Touch controls and
+        // any keyboard/IME key events must never confirm or cancel it (some Android keys used to close the prompt).
+        const uint64_t raw = g_pads[0].buttons;
+        if (!overlay_was) {
+            overlay_was = true;
+            overlay_prev = raw;
+        }
+        const uint64_t edge = raw & ~overlay_prev;
+        overlay_prev = raw;
+        if (edge & kA) nx::inline_text::submit();
+        if (edge & kB) nx::inline_text::cancel();
+        p = PadState{};  // the game does not see input while the chat prompt is open
+        return;
+    }
+    overlay_was = false;
     input_script(p);  // NX_INPUT_SCRIPT (config.txt): scripted runs on the phone, as on the Mac
 }
 

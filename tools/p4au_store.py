@@ -179,6 +179,14 @@ class Store:
                     updated_at REAL NOT NULL,
                     PRIMARY KEY(pid, category)
                 );
+                CREATE TABLE IF NOT EXISTS friends (
+                    pid INTEGER NOT NULL,
+                    friend_pid INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY(pid, friend_pid)
+                );
                 CREATE TABLE IF NOT EXISTS admin_audit (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts REAL NOT NULL,
@@ -353,9 +361,97 @@ class Store:
         with self.lock:
             self.db.execute("DELETE FROM account_sessions WHERE pid=?", (int(pid),))
             self.db.execute("DELETE FROM bans WHERE pid=?", (int(pid),))
+            self.db.execute("DELETE FROM friends WHERE pid=? OR friend_pid=?", (int(pid), int(pid)))
             cur = self.db.execute("DELETE FROM accounts WHERE pid=?", (int(pid),))
             self.db.commit()
             return cur.rowcount > 0
+
+    # ---- friends ------------------------------------------------------------------------------------------------
+    def add_friend_request(self, pid: int, friend_pid: int):
+        pid, friend_pid = int(pid), int(friend_pid)
+        if pid == friend_pid:
+            raise StoreError("no puedes añadirte a ti mismo")
+        with self.lock:
+            now = self._now()
+            reverse = self.db.execute(
+                "SELECT status FROM friends WHERE pid=? AND friend_pid=?", (friend_pid, pid)
+            ).fetchone()
+            if reverse is not None and reverse["status"] == "accepted":
+                return "accepted"
+            if reverse is not None and reverse["status"] == "pending":
+                self.db.execute("UPDATE friends SET status='accepted', updated_at=? WHERE pid=? AND friend_pid=?",
+                                (now, friend_pid, pid))
+                self.db.execute(
+                    "INSERT INTO friends(pid, friend_pid, status, created_at, updated_at) VALUES(?, ?, 'accepted', ?, ?) "
+                    "ON CONFLICT(pid, friend_pid) DO UPDATE SET status='accepted', updated_at=excluded.updated_at",
+                    (pid, friend_pid, now, now),
+                )
+                self.db.commit()
+                return "accepted"
+            existing = self.db.execute(
+                "SELECT status FROM friends WHERE pid=? AND friend_pid=?", (pid, friend_pid)
+            ).fetchone()
+            if existing is not None and existing["status"] == "accepted":
+                return "accepted"
+            self.db.execute(
+                "INSERT INTO friends(pid, friend_pid, status, created_at, updated_at) VALUES(?, ?, 'pending', ?, ?) "
+                "ON CONFLICT(pid, friend_pid) DO UPDATE SET status='pending', updated_at=excluded.updated_at",
+                (pid, friend_pid, now, now),
+            )
+            self.db.commit()
+            return "pending"
+
+    def accept_friend_request(self, pid: int, requester: int):
+        pid, requester = int(pid), int(requester)
+        with self.lock:
+            row = self.db.execute(
+                "SELECT status FROM friends WHERE pid=? AND friend_pid=?", (requester, pid)
+            ).fetchone()
+            if row is None or row["status"] != "pending":
+                raise StoreError("no hay solicitud pendiente")
+            now = self._now()
+            self.db.execute("UPDATE friends SET status='accepted', updated_at=? WHERE pid=? AND friend_pid=?",
+                            (now, requester, pid))
+            self.db.execute(
+                "INSERT INTO friends(pid, friend_pid, status, created_at, updated_at) VALUES(?, ?, 'accepted', ?, ?) "
+                "ON CONFLICT(pid, friend_pid) DO UPDATE SET status='accepted', updated_at=excluded.updated_at",
+                (pid, requester, now, now),
+            )
+            self.db.commit()
+
+    def remove_friend(self, pid: int, other: int):
+        with self.lock:
+            self.db.execute("DELETE FROM friends WHERE (pid=? AND friend_pid=?) OR (pid=? AND friend_pid=?)",
+                            (int(pid), int(other), int(other), int(pid)))
+            self.db.commit()
+
+    def list_friends(self, pid: int):
+        rows = self._all(
+            "SELECT f.friend_pid AS pid, a.username AS username, a.nickname AS nickname, f.created_at AS created_at "
+            "FROM friends f LEFT JOIN accounts a ON a.pid=f.friend_pid "
+            "WHERE f.pid=? AND f.status='accepted' ORDER BY COALESCE(a.nickname, CAST(f.friend_pid AS TEXT)) COLLATE NOCASE",
+            (int(pid),),
+        )
+        return [dict(r) for r in rows]
+
+    def list_friend_requests(self, pid: int):
+        incoming = self._all(
+            "SELECT f.pid AS pid, a.username AS username, a.nickname AS nickname, f.created_at AS created_at "
+            "FROM friends f LEFT JOIN accounts a ON a.pid=f.pid "
+            "WHERE f.friend_pid=? AND f.status='pending' ORDER BY f.created_at DESC",
+            (int(pid),),
+        )
+        outgoing = self._all(
+            "SELECT f.friend_pid AS pid, a.username AS username, a.nickname AS nickname, f.created_at AS created_at "
+            "FROM friends f LEFT JOIN accounts a ON a.pid=f.friend_pid "
+            "WHERE f.pid=? AND f.status='pending' ORDER BY f.created_at DESC",
+            (int(pid),),
+        )
+        return [dict(r) for r in incoming], [dict(r) for r in outgoing]
+
+    def friend_pids(self, pid: int):
+        rows = self._all("SELECT friend_pid FROM friends WHERE pid=? AND status='accepted'", (int(pid),))
+        return [int(r["friend_pid"]) for r in rows]
 
     # ---- cloud saves (account save folder as a zip archive) --------------------------------------------------------
     def get_account_save_meta(self, pid: int):

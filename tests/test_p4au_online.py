@@ -75,6 +75,24 @@ class StoreTests(unittest.TestCase):
         self.store.remove_ban(acct["pid"])
         self.assertFalse(self.store.is_banned(acct["pid"]))
 
+    def test_account_friends(self):
+        a = self.store.create_account("frienda", "secret1")
+        b = self.store.create_account("friendb", "secret2")
+        pa, pb = a["pid"], b["pid"]
+        self.assertEqual(self.store.add_friend_request(pa, pb), "pending")
+        inc, out = self.store.list_friend_requests(pb)
+        self.assertEqual([x["pid"] for x in inc], [pa])
+        self.assertEqual(self.store.list_friends(pa), [])
+        self.store.accept_friend_request(pb, pa)
+        self.assertEqual([x["pid"] for x in self.store.list_friends(pa)], [pb])
+        self.assertEqual([x["pid"] for x in self.store.list_friends(pb)], [pa])
+        self.assertEqual(self.store.friend_pids(pa), [pb])
+        self.assertIn(pb, self.store.friend_pids(pa))
+        self.store.remove_friend(pa, pb)
+        self.assertEqual(self.store.friend_pids(pa), [])
+        with self.assertRaises(p4au_store.StoreError):
+            self.store.add_friend_request(pa, pa)
+
     def test_account_cloud_save(self):
         acct = self.store.create_account("saver", "secret1")
         pid = acct["pid"]

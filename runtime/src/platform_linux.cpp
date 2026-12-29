@@ -50,6 +50,7 @@
 #include "controller_icons.h"
 #include "debug_menu.h"
 #include "keymap.h"
+#include "inline_text.h"
 
 namespace nx {
 void boot();
@@ -452,6 +453,11 @@ static void sample_input() {
     merge_pad(out[kb_slot], kb);
     merge_pad(out[gp1_slot], gp[0]);
     merge_pad(out[gp2_slot], gp[1]);
+    if (nx::inline_text::active()) {
+        out[0] = PadState{};
+        out[1] = PadState{};
+        if (kb_state) std::memcpy(kbd_prev_p1, kb_state, SDL_SCANCODE_COUNT);
+    }
     {
         std::lock_guard lk(g_raw_lock);
         g_raw_pad[0] = out[0];
@@ -674,6 +680,19 @@ bool text_input(const std::string& title, const std::string& hint, const std::st
     return true;
 }
 
+bool text_overlay_platform_begin(const std::string&, const std::string&, const std::string&, int, bool) {
+    run_on_main([] {
+        if (g_window) SDL_StartTextInput(g_window);
+    });
+    return true;
+}
+
+void text_overlay_platform_end() {
+    run_on_main([] {
+        if (g_window) SDL_StopTextInput(g_window);
+    });
+}
+
 }  // namespace nx::plat
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------
@@ -799,6 +818,19 @@ int main() {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (nx::dbg::menu_event(e)) continue;  // the F1 menu's own window
+            if (nx::inline_text::active()) {
+                if (e.type == SDL_EVENT_TEXT_INPUT) {
+                    nx::inline_text::feed(e.text.text);
+                    continue;
+                }
+                if (e.type == SDL_EVENT_KEY_DOWN) {
+                    if (e.key.scancode == SDL_SCANCODE_BACKSPACE) nx::inline_text::backspace();
+                    else if (e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER)
+                        nx::inline_text::submit();
+                    else if (e.key.scancode == SDL_SCANCODE_ESCAPE) nx::inline_text::cancel();
+                    continue;
+                }
+            }
             switch (e.type) {
             case SDL_EVENT_QUIT:
                 nx::log("platform: quit requested (window closed)");

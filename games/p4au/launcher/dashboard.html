@@ -181,6 +181,17 @@ button{cursor:pointer}
             <span class="pill" id="gamePill">Comprobando juego…</span>
           </div>
         </div>
+        <div class="card" style="margin-top:16px">
+          <h2>Amigos</h2>
+          <p class="lead">Añade amigos por usuario o PID de la cuenta del servidor, acepta solicitudes y consulta quién está conectado. El ranking de amigos del juego usa esta lista.</p>
+          <div class="useradd">
+            <input id="friendTarget" autocomplete="off" placeholder="usuario o PID">
+            <button class="btn accent small" id="btnFriendAdd">Añadir amigo</button>
+            <button class="btn small" id="btnFriendsRefresh">Actualizar</button>
+          </div>
+          <div id="friendsBox" style="margin-top:12px"></div>
+          <div class="probe" id="friendsMsg"></div>
+        </div>
         <div class="grid" style="margin-top:16px">
           <div class="card">
             <h2>Servidor privado</h2>
@@ -247,6 +258,19 @@ button{cursor:pointer}
           </div>
           <div class="probe" id="onlineProbe"></div>
           <div class="callout">En LAN: usa la IP del PC para el servidor y los NNCS (por ejemplo <span class="mono">192.168.18.22:8080</span> y <span class="mono">192.168.18.22:10025</span>). Recuerda permitir TCP 8080 y UDP 10025/10125/33334/33335 en el firewall del servidor.</div>
+        </div>
+        <div class="card">
+          <h2>Partida en la nube</h2>
+          <p class="lead">Sube el guardado del usuario local seleccionado a tu cuenta del servidor o restaura la última copia de la nube. Se sustituye la partida local de ese usuario.</p>
+          <div class="kv" style="margin-top:14px">
+            <div class="item"><span class="k">Estado</span><span class="v" id="cloudStatus">—</span></div>
+          </div>
+          <div class="row" style="margin-top:14px">
+            <button class="btn accent" id="btnCloudUpload">Subir partida</button>
+            <button class="btn" id="btnCloudRestore">Restaurar desde la nube</button>
+          </div>
+          <div class="probe" id="cloudMsg"></div>
+          <div class="callout">Al iniciar y cerrar el juego el guardado se sincroniza automáticamente con la cuenta del servidor. Si juegas en otro dispositivo, usa «Restaurar» para traer su progreso antes de jugar.</div>
         </div>
         <div class="card">
           <h2>Rollback en el online RED</h2>
@@ -523,6 +547,8 @@ function render(s){
   $$('#userCards [data-user]').forEach(b => b.onclick = () => selectUser(Number(b.dataset.user)));
   $$('#userCards [data-del]').forEach(b => b.onclick = (e) => { e.stopPropagation(); deleteUser(Number(b.dataset.del)); });
   $('#btnAddUser').disabled = (s.users || []).length >= (s.max_users || 8);
+  refreshCloudStatus();
+  refreshFriends();
 }
 async function refresh(){
   try {
@@ -566,6 +592,83 @@ async function openPanel(){
   const r = await api('/api/panel', {method:'POST', body:'{}'});
   toast(r.ok ? 'Panel web abierto en el navegador' : ('No se pudo abrir el panel: ' + (r.error || '')), r.ok ? 'good' : 'bad');
 }
+
+let cloudStatusLoading = false;
+async function refreshCloudStatus(){
+  const el = $('#cloudStatus');
+  if (!el || cloudStatusLoading) return;
+  cloudStatusLoading = true;
+  try {
+    const r = await api('/api/account', {method:'POST', body:JSON.stringify({op:'cloud_status'})});
+    el.textContent = r.ok ? (r.message || '—') : (r.error || 'Error');
+  } catch(e) {
+    el.textContent = 'No se pudo consultar la nube';
+  }
+  cloudStatusLoading = false;
+}
+async function cloudAction(op){
+  if (op === 'cloud_restore' && !confirm('¿Restaurar la partida desde la nube?\nSe reemplazará el guardado local del usuario seleccionado.')) return;
+  if (op === 'cloud_upload' && !confirm('¿Subir la partida local a la nube?\nSe reemplazará la copia de la nube.')) return;
+  const box = $('#cloudMsg');
+  showProbe(box, {lines:['Conectando con la nube…']});
+  box.className = 'probe show';
+  const r = await api('/api/account', {method:'POST', body:JSON.stringify({op:op})});
+  const msg = r.message || r.error || (r.ok ? 'Listo' : 'Error');
+  showProbe(box, {lines:[msg]});
+  box.className = 'probe show';
+  toast(msg, r.ok ? 'good' : 'bad');
+  refreshCloudStatus();
+}
+$('#btnCloudUpload').onclick = () => cloudAction('cloud_upload');
+$('#btnCloudRestore').onclick = () => cloudAction('cloud_restore');
+
+let friendsLoading = false;
+function friendRow(item, kind){
+  const name = esc(item.name || item.username || item.pid);
+  const online = item.online ? ' · <span style="color:var(--ok,#5fd38d)">online</span>' : '';
+  const pid = esc(item.pid);
+  let btn = '';
+  if (kind === 'incoming') btn = `<button class="btn small accent" data-fa="accept" data-pid="${pid}">Aceptar</button> <button class="btn small" data-fa="deny" data-pid="${pid}">Rechazar</button>`;
+  else if (kind === 'outgoing') btn = `<button class="btn small" data-fa="cancel" data-pid="${pid}">Cancelar</button>`;
+  else btn = `<button class="btn small" data-fa="remove" data-pid="${pid}">Quitar</button>`;
+  return `<div class="row" style="align-items:center;gap:8px;padding:6px 0"><span style="flex:1">${name}${online} <span class="mono muted small">${esc(item.username || '')}</span></span>${btn}</div>`;
+}
+function friendSection(title, items, kind){
+  if (!items || !items.length) return `<div class="small muted" style="margin:4px 0">${title}: —</div>`;
+  return `<div class="small" style="margin-top:10px;color:var(--accent)">${title}</div>` + items.map(i => friendRow(i, kind)).join('');
+}
+async function refreshFriends(){
+  if (friendsLoading) return;
+  const box = $('#friendsBox');
+  if (!box) return;
+  friendsLoading = true;
+  try {
+    const r = await api('/api/friends');
+    if (!r.ok) { box.innerHTML = '<span class="small muted">' + esc(r.error || 'Inicia sesión en la cuenta del servidor.') + '</span>'; friendsLoading = false; return; }
+    box.innerHTML = friendSection('Solicitudes recibidas', r.incoming, 'incoming')
+      + friendSection('Solicitudes enviadas', r.outgoing, 'outgoing')
+      + friendSection('Amigos', r.friends, 'friends');
+    $$('#friendsBox [data-fa]').forEach(b => b.onclick = () => friendAction(b.dataset.fa, b.dataset.pid));
+  } catch(e) { box.innerHTML = '<span class="small muted">No se pudo cargar la lista de amigos.</span>'; }
+  friendsLoading = false;
+}
+async function friendAction(action, payload){
+  const box = $('#friendsMsg');
+  const r = await api('/api/friends', {method:'POST', body:JSON.stringify(Object.assign({action:action}, payload))});
+  const msg = r.message || r.error || (r.ok ? 'Listo' : 'Error');
+  showProbe(box, {lines:[msg]}); box.className = 'probe show';
+  toast(msg, r.ok ? 'good' : 'bad');
+  friendsLoading = false;
+  refreshFriends();
+}
+$('#btnFriendAdd').onclick = () => {
+  const v = $('#friendTarget').value.trim();
+  if (!v) return;
+  friendAction('add', /^\d+$/.test(v) ? {pid:v} : {username:v});
+  $('#friendTarget').value = '';
+};
+$('#btnFriendsRefresh').onclick = () => { friendsLoading = false; refreshFriends(); };
+$('#friendTarget').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnFriendAdd').click(); });
 
 async function saveServer(){
   const payload = {server:$('#inServer').value.trim(), nncs1:$('#inNncs1').value.trim(), nncs2:$('#inNncs2').value.trim()};

@@ -1235,8 +1235,9 @@ def _ranking2(self, req):
             self_pid = int(param.pid or self.pid or
                            (SESSIONS[TARGET_PID][1] if TARGET_PID in SESSIONS else TARGET_PID))
             all_rows = store.ranking_get_scores(param.category, param.unique_id, limit=100000)
-            if mode == 3:  # FRIENDS: the server does not persist a friend graph yet, so show only the caller.
-                all_rows = [r for r in all_rows if int(r["pid"]) == self_pid]
+            if mode == 3:  # FRIENDS: caller and accepted friends from the persistent friend graph.
+                allowed = set(store.friend_pids(self_pid)) | {self_pid}
+                all_rows = [r for r in all_rows if int(r["pid"]) in allowed]
             for idx, row in enumerate(all_rows):
                 row["rank"] = idx + 1
             total = len(all_rows)
@@ -3129,6 +3130,81 @@ def handle_http(conn, rfile, head, rest, headers, addr, peer):
                 "ok": True, "pid": str(acct["pid"]), "username": acct["username"],
                 "nickname": acct["nickname"],
             })
+        if clean_path == "/api/friends":
+            store = ensure_store()
+            acct = store.verify_session(_auth_bearer(headers))
+            if not acct:
+                return _http_error(conn, 401, "token inválido")
+            pid = int(acct["pid"])
+
+            def friends_response(extra=None):
+                friends = store.list_friends(pid)
+                incoming, outgoing = store.list_friend_requests(pid)
+                with LOCK:
+                    online_pids = set(CONNECTIONS.keys())
+                for item in friends + incoming + outgoing:
+                    fp = int(item["pid"])
+                    item["pid"] = str(fp)
+                    item["online"] = fp in online_pids
+                    item["name"] = item.get("nickname") or item.get("username") or str(fp)
+                    item["username"] = item.get("username") or ""
+                    item["created_at"] = float(item.get("created_at") or 0)
+                out = {"ok": True, "pid": str(pid), "friends": friends,
+                       "incoming": incoming, "outgoing": outgoing}
+                if extra:
+                    out.update(extra)
+                return out
+
+            if method == "GET":
+                return _http_json(conn, 200, friends_response())
+            if method != "POST":
+                return _http_error(conn, 405, "method not allowed")
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("objeto JSON esperado")
+            except Exception as e:
+                return _http_error(conn, 400, f"JSON inválido: {e}")
+            action = str(payload.get("action", "")).strip().lower()
+            target = None
+            if payload.get("pid"):
+                try:
+                    target = store.get_account(int(payload["pid"]))
+                except (TypeError, ValueError):
+                    target = None
+            elif payload.get("username"):
+                try:
+                    target = store.get_account_by_username(str(payload["username"]).strip())
+                except Exception:
+                    target = None
+            if action in ("add", "remove", "accept", "deny", "cancel") and not target:
+                return _http_error(conn, 404, "usuario no encontrado")
+            try:
+                if action == "add":
+                    if int(target["pid"]) == pid:
+                        return _http_error(conn, 400, "no puedes añadirte a ti mismo")
+                    status = store.add_friend_request(pid, int(target["pid"]))
+                    emit(f"{now()} FRND  request pid={pid} -> {target['pid']} status={status}")
+                    return _http_json(conn, 200, friends_response({
+                        "message": "Solicitud enviada." if status == "pending" else "Ahora sois amigos."}))
+                if action == "accept":
+                    store.accept_friend_request(pid, int(target["pid"]))
+                    emit(f"{now()} FRND  accept pid={pid} <- {target['pid']}")
+                    return _http_json(conn, 200, friends_response({"message": "Solicitud aceptada."}))
+                if action in ("deny", "cancel"):
+                    if action == "deny":
+                        store.remove_friend(int(target["pid"]), pid)
+                    else:
+                        store.remove_friend(pid, int(target["pid"]))
+                    emit(f"{now()} FRND  {action} pid={pid} target={target['pid']}")
+                    return _http_json(conn, 200, friends_response({"message": "Solicitud eliminada."}))
+                if action == "remove":
+                    store.remove_friend(pid, int(target["pid"]))
+                    emit(f"{now()} FRND  remove pid={pid} target={target['pid']}")
+                    return _http_json(conn, 200, friends_response({"message": "Amigo eliminado."}))
+            except StoreError as e:
+                return _http_error(conn, 400, str(e))
+            return _http_error(conn, 400, "acción de amigos no válida")
         if clean_path in ("/api/account/save", "/api/account/save/download"):
             store = ensure_store()
             acct = store.verify_session(_auth_bearer(headers))

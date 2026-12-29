@@ -23,6 +23,7 @@
 
 #include "nvn_vk.h"
 #include "nvn_pipeline.h"
+#include "inline_text.h"
 #include "platform.h"
 
 #include <nx/game.h>
@@ -748,7 +749,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     }
     // The in-game ping badge lives in the present pass (overlay pipeline). On desktop the pass is opt-in, so when an
     // online peer first appears (RED) or a rollback session starts, remake the swapchain once with the pass enabled.
-    if (ping_hud_wanted() && !present_pass_active() && !present_pass_failed()) {
+    if ((ping_hud_wanted() || nx::inline_text::active()) && !present_pass_active() && !present_pass_failed()) {
         static bool logged = false;
         if (!logged) {
             logged = true;

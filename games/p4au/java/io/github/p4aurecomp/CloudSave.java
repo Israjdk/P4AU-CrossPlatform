@@ -239,4 +239,63 @@ final class CloudSave {
             // best effort
         }
     }
+
+    static String uploadNow(File dataDir, String server, String token, String pid, String saveFolder, SharedPreferences prefs) {
+        if (token == null || token.isEmpty() || pid == null || pid.isEmpty())
+            return "Inicia sesión en la cuenta del servidor para usar la nube.";
+        if (baseUrl(server).isEmpty()) return "Configura el servidor NEX primero.";
+        try {
+            File saveDir = new File(new File(dataDir, "user"), saveFolder);
+            String localHash = hashDir(saveDir);
+            if (localHash.isEmpty()) return "No hay partida local guardada para este usuario.";
+            String key = "cloud_" + pid + "_" + saveFolder;
+            upload(saveDir, server, token, localHash, prefs, key);
+            return "";
+        } catch (Exception e) {
+            return "No se pudo subir: " + e.getMessage();
+        }
+    }
+
+    static String restoreNow(File dataDir, String server, String token, String pid, String saveFolder, SharedPreferences prefs) {
+        if (token == null || token.isEmpty() || pid == null || pid.isEmpty())
+            return "Inicia sesión en la cuenta del servidor para usar la nube.";
+        if (baseUrl(server).isEmpty()) return "Configura el servidor NEX primero.";
+        try {
+            String metaText = requestText(baseUrl(server) + "/api/account/save", "GET", token, null, null);
+            JSONObject meta = new JSONObject(metaText);
+            if (!meta.optBoolean("ok", false)) return "El servidor rechazó la consulta.";
+            if (!meta.optBoolean("exists", false)) return "No hay ninguna partida guardada en la nube.";
+            byte[] data = requestBytes(baseUrl(server) + "/api/account/save/download", token);
+            File saveDir = new File(new File(dataDir, "user"), saveFolder);
+            extractZip(data, saveDir);
+            String key = "cloud_" + pid + "_" + saveFolder;
+            prefs.edit().putString(key + "_local", hashDir(saveDir))
+                    .putString(key + "_server", meta.optString("sha256", "")).commit();
+            return "";
+        } catch (Exception e) {
+            return "No se pudo restaurar: " + e.getMessage();
+        }
+    }
+
+    static String metaSummary(String server, String token) {
+        if (token == null || token.isEmpty()) return "Inicia sesión en la cuenta del servidor para usar la nube.";
+        if (baseUrl(server).isEmpty()) return "Configura el servidor NEX primero.";
+        try {
+            String metaText = requestText(baseUrl(server) + "/api/account/save", "GET", token, null, null);
+            JSONObject meta = new JSONObject(metaText);
+            if (!meta.optBoolean("ok", false)) return "No se pudo consultar la nube.";
+            if (!meta.optBoolean("exists", false)) return "Sin partida en la nube todavía.";
+            long size = meta.optLong("size", 0);
+            double updated = meta.optDouble("updated_at", 0);
+            String when = "";
+            if (updated > 0) {
+                java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm",
+                        java.util.Locale.getDefault());
+                when = " · " + fmt.format(new java.util.Date((long)(updated * 1000)));
+            }
+            return "Nube: " + String.format(java.util.Locale.ROOT, "%.1f KB", size / 1024.0) + when;
+        } catch (Exception e) {
+            return "No se pudo consultar la nube: " + e.getMessage();
+        }
+    }
 }

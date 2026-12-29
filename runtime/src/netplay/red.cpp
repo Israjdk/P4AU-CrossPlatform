@@ -328,9 +328,19 @@ void pre_present(CPU& c) {
         const bool peer_recent = last != 0 && now - last < 5'000'000'000ull;
         const bool in_fight = battle_state_valid();
         const bool on = peer_recent && in_fight;
-        g_active.store(on, std::memory_order_relaxed);
+        const bool was_on = g_active.exchange(on, std::memory_order_relaxed);
         g_in_battle.store(on, std::memory_order_relaxed);
         if (!on) {
+            if (was_on) {
+                std::lock_guard lk(g_m);
+                g_real_remote.clear();
+                g_used_remote.clear();
+                g_present_of.clear();
+                g_prefill.clear();
+                g_pending_real.clear();
+                g_max_real_frame = 0;
+                g_have_real = false;
+            }
             g_pending.store(0, std::memory_order_relaxed);
             g_fake_latency_frames = 0;
             return;

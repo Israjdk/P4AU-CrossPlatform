@@ -103,6 +103,12 @@ public class Launcher extends Activity {
     TextView status;
     Button play;
     TextView gameSummary, updateSummary, keysSummary, onlineSummary, localUsersSummary, accountSummary, perfNote, driverName;
+    TextView cloudSummary, friendsSummary;
+    Button cloudUploadBtn, cloudRestoreBtn;
+    boolean cloudBusy = false, cloudMetaLoading = false;
+    String lastCloudToken = null, lastFriendsToken = null;
+    boolean friendsMetaLoading = false;
+    AlertDialog friendsDialog;
     static final long USER_UID_HI = 0x4e58485553455231L;
     static final int MAX_LOCAL_USERS = 8;
 
@@ -1197,7 +1203,7 @@ public class Launcher extends Activity {
     GradientDrawable cardBg() {
         GradientDrawable d = new GradientDrawable();
         d.setColor(CARD);
-        d.setCornerRadius(dp(18));
+        d.setCornerRadius(dp(22));
         d.setStroke(dp(1), CARD_STROKE);
         return d;
     }
@@ -1214,32 +1220,32 @@ public class Launcher extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(14);
+        b.setTextSize(14.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextColor(primary ? Color.BLACK : TEXT);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(0);
+        b.setMinHeight(dp(44));
         b.setMinimumHeight(0);
-        b.setPadding(dp(16), dp(8), dp(16), dp(8));
-        GradientDrawable bg = rounded(primary ? ACCENT : CHIP, dp(14));
+        b.setPadding(dp(18), dp(10), dp(18), dp(10));
+        GradientDrawable bg = rounded(primary ? ACCENT : CHIP, dp(16));
         b.setBackground(bg);
         b.setTag(bg);
         return b;
     }
 
     void styleChip(Button b, boolean selected) {
-        b.setBackground(rounded(selected ? ACCENT : CHIP, dp(14)));
+        b.setBackground(rounded(selected ? ACCENT : CHIP, dp(16)));
         b.setTextColor(selected ? Color.BLACK : TEXT);
     }
 
     TextView sectionTitle(String text) {
-        TextView v = labelView(text.toUpperCase(Locale.ROOT), 12, ACCENT);
+        TextView v = labelView(text.toUpperCase(Locale.ROOT), 13, ACCENT);
         v.setTypeface(Typeface.DEFAULT_BOLD);
-        v.setLetterSpacing(0.08f);
+        v.setLetterSpacing(0.12f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(4), dp(10), dp(4), dp(6));
+        lp.setMargins(dp(6), dp(26), dp(6), dp(10));
         v.setLayoutParams(lp);
         return v;
     }
@@ -1248,10 +1254,10 @@ public class Launcher extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(cardBg());
-        c.setPadding(dp(14), dp(10), dp(14), dp(10));
+        c.setPadding(dp(20), dp(14), dp(20), dp(14));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+        lp.bottomMargin = dp(16);
         c.setLayoutParams(lp);
         return c;
     }
@@ -1259,11 +1265,12 @@ public class Launcher extends Activity {
     LinearLayout textColumn(String title, String desc) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        TextView t = labelView(title, 16, TEXT);
+        TextView t = labelView(title, 17, TEXT);
         col.addView(t);
         if (desc != null && !desc.isEmpty()) {
-            TextView d = labelView(desc, 12, MUTED);
-            d.setPadding(0, dp(2), dp(8), 0);
+            TextView d = labelView(desc, 13, MUTED);
+            d.setLineSpacing(dp(2), 1.0f);
+            d.setPadding(0, dp(4), dp(12), 0);
             col.addView(d);
         }
         return col;
@@ -1273,29 +1280,37 @@ public class Launcher extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(8), 0, dp(8));
+        row.setPadding(0, dp(12), 0, dp(12));
         LinearLayout col = textColumn(title, desc);
         row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (right != null) row.addView(right);
+        if (right != null) {
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.setMargins(dp(12), 0, 0, 0);
+            row.addView(right, rlp);
+        }
         parent.addView(row);
     }
 
     void addSummaryRow(LinearLayout parent, String title, TextView summary, String buttonText, View.OnClickListener click) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(labelView(title, 14, MUTED));
-        summary.setTextSize(16);
+        col.addView(labelView(title, 13, MUTED));
+        summary.setTextSize(17);
         summary.setTextColor(TEXT);
-        summary.setPadding(0, dp(2), dp(8), 0);
+        summary.setPadding(0, dp(4), dp(12), 0);
         col.addView(summary);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(6), 0, dp(6));
+        row.setPadding(0, dp(12), 0, dp(12));
         row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         Button b = button(buttonText, false);
         b.setOnClickListener(click);
-        row.addView(b);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(dp(12), 0, 0, 0);
+        row.addView(b, blp);
         parent.addView(row);
     }
 
@@ -1343,7 +1358,7 @@ public class Launcher extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(8), 0, dp(8));
+            row.setPadding(0, dp(12), 0, dp(12));
             row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             row.addView(sw);
             parent.addView(row);
@@ -1353,13 +1368,13 @@ public class Launcher extends Activity {
     void addChoice(LinearLayout parent, final String key, String title, String desc, final String[] values, String[] labels) {
         LinearLayout block = new LinearLayout(this);
         block.setOrientation(LinearLayout.VERTICAL);
-        block.setPadding(0, dp(6), 0, dp(6));
+        block.setPadding(0, dp(12), 0, dp(12));
         block.addView(textColumn(title, desc));
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(6), 0, 0);
+        row.setPadding(0, dp(10), 0, 0);
         final ChoiceRow choice = new ChoiceRow(key, values);
         for (int i = 0; i < values.length; i++) {
             final int idx = i;
@@ -1367,7 +1382,7 @@ public class Launcher extends Activity {
             styleChip(b, false);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 0, dp(6), 0);
+            lp.setMargins(0, 0, dp(8), 0);
             b.setLayoutParams(lp);
             b.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -1661,6 +1676,349 @@ public class Launcher extends Activity {
         if (hasFocus) hideSystemBars();
     }
 
+    String cloudServer() { return prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim(); }
+    String cloudToken() { return prefs().getString("nex_account_token", "").trim(); }
+    String cloudPid() { return prefs().getString("nex_account_pid", "").trim(); }
+
+    String cloudFolder() {
+        try {
+            List<LocalUser> users = readLocalUsers();
+            if (users.isEmpty()) return "save";
+            return users.get(selectedLocalUserIndex(users)).saveFolder();
+        } catch (Exception e) {
+            return "save";
+        }
+    }
+
+    void setCloudBusy(boolean busy) {
+        cloudBusy = busy;
+        if (cloudUploadBtn != null) cloudUploadBtn.setEnabled(!busy);
+        if (cloudRestoreBtn != null) cloudRestoreBtn.setEnabled(!busy);
+        if (busy && cloudSummary != null) cloudSummary.setText(t("Conectando con la nube…", "Talking to the cloud…"));
+    }
+
+    void refreshCloudSummary() {
+        if (cloudSummary == null) return;
+        final String token = cloudToken();
+        if (token.isEmpty()) {
+            lastCloudToken = "";
+            cloudSummary.setText(t("Inicia sesión en la cuenta del servidor para usar la nube.",
+                    "Sign in to the server account to use cloud saves."));
+            return;
+        }
+        lastCloudToken = token;
+        if (cloudMetaLoading) return;
+        cloudMetaLoading = true;
+        final String server = cloudServer();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String text = CloudSave.metaSummary(server, token);
+                cloudMetaLoading = false;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (cloudSummary != null) cloudSummary.setText(text);
+                    }
+                });
+            }
+        }, "p4au-cloud-meta").start();
+    }
+
+    void cloudUpload() {
+        if (cloudBusy) return;
+        if (cloudToken().isEmpty() || cloudPid().isEmpty()) {
+            tell(t("Partida en la nube", "Cloud save"),
+                    t("Inicia sesión en la cuenta del servidor para subir tu partida.",
+                            "Sign in to the server account to upload your save."));
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(t("Subir partida a la nube", "Upload save to cloud"))
+                .setMessage(t("Se subirá el guardado local del usuario seleccionado y se reemplazará el de la nube.",
+                        "The selected user's local save will be uploaded and replace the cloud copy."))
+                .setPositiveButton(t("Subir", "Upload"), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        setCloudBusy(true);
+                        final File dir = dataDir();
+                        final String server = cloudServer(), token = cloudToken(), pid = cloudPid();
+                        final String folder = cloudFolder();
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                final String err = CloudSave.uploadNow(dir, server, token, pid, folder, prefs());
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() {
+                                        setCloudBusy(false);
+                                        Toast.makeText(Launcher.this, err.isEmpty()
+                                                ? t("Partida subida a la nube", "Save uploaded to cloud") : err,
+                                                Toast.LENGTH_LONG).show();
+                                        refreshCloudSummary();
+                                    }
+                                });
+                            }
+                        }, "p4au-cloud-upload").start();
+                    }
+                })
+                .setNegativeButton(t("Cancelar", "Cancel"), null)
+                .show();
+    }
+
+    void cloudRestore() {
+        if (cloudBusy) return;
+        if (cloudToken().isEmpty() || cloudPid().isEmpty()) {
+            tell(t("Partida en la nube", "Cloud save"),
+                    t("Inicia sesión en la cuenta del servidor para restaurar tu partida.",
+                            "Sign in to the server account to restore your save."));
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(t("Restaurar partida desde la nube", "Restore save from cloud"))
+                .setMessage(t("Se reemplazará el guardado local del usuario seleccionado por el de la nube.",
+                        "The selected user's local save will be replaced by the cloud copy."))
+                .setPositiveButton(t("Restaurar", "Restore"), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        setCloudBusy(true);
+                        final File dir = dataDir();
+                        final String server = cloudServer(), token = cloudToken(), pid = cloudPid();
+                        final String folder = cloudFolder();
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                final String err = CloudSave.restoreNow(dir, server, token, pid, folder, prefs());
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() {
+                                        setCloudBusy(false);
+                                        Toast.makeText(Launcher.this, err.isEmpty()
+                                                ? t("Partida restaurada desde la nube", "Save restored from cloud") : err,
+                                                Toast.LENGTH_LONG).show();
+                                        refreshCloudSummary();
+                                    }
+                                });
+                            }
+                        }, "p4au-cloud-restore").start();
+                    }
+                })
+                .setNegativeButton(t("Cancelar", "Cancel"), null)
+                .show();
+    }
+
+    JSONObject friendsHttp(String method, JSONObject body) {
+        String token = cloudToken();
+        String server = cloudServer();
+        if (token.isEmpty() || server.isEmpty()) return null;
+        String base = server.startsWith("http://") || server.startsWith("https://") ? server : "http://" + server;
+        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(base + "/api/friends");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Content-Type", "application/json");
+            if (body != null) {
+                byte[] out = body.toString().getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(out.length);
+                try (OutputStream os = conn.getOutputStream()) { os.write(out); }
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (in == null) return null;
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) >= 0) bos.write(buf, 0, n);
+            return new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    void refreshFriendsSummary() {
+        if (friendsSummary == null) return;
+        final String token = cloudToken();
+        if (token.isEmpty()) {
+            lastFriendsToken = "";
+            friendsSummary.setText(t("Inicia sesión en la cuenta del servidor para usar amigos.",
+                    "Sign in to the server account to use friends."));
+            return;
+        }
+        lastFriendsToken = token;
+        if (friendsMetaLoading) return;
+        friendsMetaLoading = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject obj = friendsHttp("GET", null);
+                friendsMetaLoading = false;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (friendsSummary == null || obj == null) return;
+                        int nf = obj.optJSONArray("friends") == null ? 0 : obj.optJSONArray("friends").length();
+                        int nr = obj.optJSONArray("incoming") == null ? 0 : obj.optJSONArray("incoming").length();
+                        friendsSummary.setText(t(nf + " amigo(s) · " + nr + " solicitud(es) pendiente(s)",
+                                nf + " friend(s) · " + nr + " pending request(s)"));
+                    }
+                });
+            }
+        }, "p4au-friends-meta").start();
+    }
+
+    void runFriendAction(String action, JSONObject payload) {
+        if (cloudToken().isEmpty() || cloudPid().isEmpty()) {
+            tell(t("Amigos", "Friends"), t("Inicia sesión en la cuenta del servidor.",
+                    "Sign in to the server account."));
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject req = payload == null ? new JSONObject() : payload;
+                try { req.put("action", action); } catch (Exception ignored) {}
+                final JSONObject res = friendsHttp("POST", req);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        String msg = res != null && res.optBoolean("ok", false)
+                                ? res.optString("message", t("Listo", "Done"))
+                                : (res == null ? t("No se pudo conectar", "Could not connect")
+                                        : res.optString("error", t("Error", "Error")));
+                        Toast.makeText(Launcher.this, msg, Toast.LENGTH_SHORT).show();
+                        refreshFriendsSummary();
+                        if (friendsDialog != null && friendsDialog.isShowing()) {
+                            friendsDialog.dismiss();
+                            openFriends();
+                        }
+                    }
+                });
+            }
+        }, "p4au-friends").start();
+    }
+
+    void openFriends() {
+        if (cloudToken().isEmpty() || cloudPid().isEmpty()) {
+            tell(t("Amigos", "Friends"), t("Inicia sesión en la cuenta del servidor para usar amigos.",
+                    "Sign in to the server account to use friends."));
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject obj = friendsHttp("GET", null);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { showFriendsDialog(obj); }
+                });
+            }
+        }, "p4au-friends-open").start();
+    }
+
+    void showFriendsDialog(JSONObject obj) {
+        if (obj == null || !obj.optBoolean("ok", false)) {
+            tell(t("Amigos", "Friends"), t("No se pudo cargar la lista de amigos.",
+                    "Could not load the friend list."));
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        final EditText target = formInput(t("usuario o PID", "username or PID"), "");
+        LinearLayout addRow = new LinearLayout(this);
+        addRow.setOrientation(LinearLayout.HORIZONTAL);
+        addRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        elp.setMargins(0, 0, dp(8), 0);
+        addRow.addView(target, elp);
+        Button addBtn = button(t("Añadir", "Add"), true);
+        addBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String val = target.getText().toString().trim();
+                if (val.isEmpty()) return;
+                JSONObject p = new JSONObject();
+                try {
+                    if (val.matches("\\d+")) p.put("pid", val);
+                    else p.put("username", val);
+                } catch (Exception ignored) {}
+                runFriendAction("add", p);
+            }
+        });
+        addRow.addView(addBtn);
+        box.addView(labelView(t("Añadir amigo por usuario o PID", "Add friend by username or PID"), 13, MUTED));
+        box.addView(addRow);
+
+        java.util.function.BiConsumer<String, org.json.JSONArray> section =
+                (title, arr) -> {
+                    box.addView(labelView(title, 13, ACCENT));
+                    if (arr == null || arr.length() == 0) {
+                        box.addView(labelView("—", 14, MUTED));
+                        return;
+                    }
+                    for (int i = 0; i < arr.length(); i++) {
+                        final JSONObject o = arr.optJSONObject(i);
+                        if (o == null) continue;
+                        final String pid = o.optString("pid", "");
+                        String name = o.optString("name", pid);
+                        if (o.optBoolean("online", false)) name += " · online";
+                        LinearLayout row = new LinearLayout(this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setPadding(0, dp(5), 0, dp(5));
+                        TextView tv = labelView(name, 15, TEXT);
+                        row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                        if ("Solicitudes recibidas".equals(title) || "Incoming requests".equals(title)) {
+                            Button ok = button("✓", true);
+                            ok.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    JSONObject p = new JSONObject();
+                                    try { p.put("pid", pid); } catch (Exception ignored) {}
+                                    runFriendAction("accept", p);
+                                }
+                            });
+                            Button no = button("✕", false);
+                            no.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    JSONObject p = new JSONObject();
+                                    try { p.put("pid", pid); } catch (Exception ignored) {}
+                                    runFriendAction("deny", p);
+                                }
+                            });
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(46), ViewGroup.LayoutParams.WRAP_CONTENT);
+                            lp.setMargins(dp(4), 0, 0, 0);
+                            row.addView(ok, lp);
+                            row.addView(no, lp);
+                        } else if ("Solicitudes enviadas".equals(title) || "Sent requests".equals(title)) {
+                            Button cancel = button(t("Cancelar", "Cancel"), false);
+                            cancel.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    JSONObject p = new JSONObject();
+                                    try { p.put("pid", pid); } catch (Exception ignored) {}
+                                    runFriendAction("cancel", p);
+                                }
+                            });
+                            row.addView(cancel);
+                        } else {
+                            Button del = button(t("Quitar", "Remove"), false);
+                            del.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    JSONObject p = new JSONObject();
+                                    try { p.put("pid", pid); } catch (Exception ignored) {}
+                                    runFriendAction("remove", p);
+                                }
+                            });
+                            row.addView(del);
+                        }
+                        box.addView(row);
+                    }
+                };
+        section.accept(t("Solicitudes recibidas", "Incoming requests"), obj.optJSONArray("incoming"));
+        section.accept(t("Solicitudes enviadas", "Sent requests"), obj.optJSONArray("outgoing"));
+        section.accept(t("Amigos", "Friends"), obj.optJSONArray("friends"));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(t("Amigos", "Friends"))
+                .setView(formScroll(box))
+                .setPositiveButton(t("Cerrar", "Close"), null)
+                .create();
+        friendsDialog = dialog;
+        showFormDialog(dialog);
+    }
+
     void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -1670,23 +2028,25 @@ public class Launcher extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), dp(12), dp(16), dp(10));
+        header.setPadding(dp(20), dp(14), dp(20), dp(12));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = labelView("PERSONA 4 ARENA ULTIMAX", 22, ACCENT);
+        TextView title = labelView("PERSONA 4 ARENA ULTIMAX", 23, ACCENT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titles.addView(title);
         TextView subtitle = labelView(t("Launcher Android · Recomp", "Android launcher · Recomp"), 12, MUTED);
         titles.addView(subtitle);
         status = labelView("", 13, TEXT);
-        status.setPadding(0, dp(4), dp(10), 0);
+        status.setPadding(0, dp(6), dp(14), 0);
         status.setMaxLines(1);
         status.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         titles.addView(status);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         play = button(t("Jugar", "Play"), true);
         play.setTextSize(17);
-        header.addView(play, new LinearLayout.LayoutParams(dp(190), dp(54)));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(200), dp(56));
+        playLp.setMargins(dp(16), 0, 0, 0);
+        header.addView(play, playLp);
         play.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1704,8 +2064,20 @@ public class Launcher extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(14), dp(4), dp(14), dp(20));
+        float widthDp = getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density;
+        int sidePad = dp((int) Math.max(18f, (widthDp - 760f) / 2f));
+        content.setPadding(sidePad, dp(10), sidePad, dp(36));
         scroll.addView(content);
+
+        // ---- Amigos ----
+        content.addView(sectionTitle(t("Amigos", "Friends")));
+        LinearLayout friendsCard = card();
+        friendsSummary = new TextView(this);
+        addSummaryRow(friendsCard, t("Amigos", "Friends"), friendsSummary,
+                t("Gestionar", "Manage"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { openFriends(); }
+                });
+        content.addView(friendsCard);
 
         // ---- Juego ----
         content.addView(sectionTitle(t("Juego", "Game")));
@@ -1771,13 +2143,27 @@ public class Launcher extends Activity {
                 new String[] {t("Altas", "High"), t("Medias", "Medium"), t("Bajas", "Low")});
         content.addView(perfCard);
 
-        // ---- Pantalla y controles ----
-        content.addView(sectionTitle(t("Pantalla y controles", "Display and controls")));
-        LinearLayout ctlCard = card();
-        addSwitch(ctlCard, t("Pantalla completa", "Fullscreen"),
+        // ---- Pantalla ----
+        content.addView(sectionTitle(t("Pantalla", "Display")));
+        LinearLayout displayCard = card();
+        addSwitch(displayCard, t("Pantalla completa", "Fullscreen"),
                 t("Estirar la imagen o dejar bordes negros.", "Stretch the picture or keep black bars."),
                 "NX_STRETCH", "1", "0", "0", true);
-        addSwitch(ctlCard, t("Controles táctiles", "On-screen controls"),
+        addSwitch(displayCard, t("Contador de FPS", "FPS counter"),
+                t("Muestra los fps arriba a la izquierda.", "Shows fps in the top-left corner."),
+                "NX_SHOW_FPS", "1", "0", "0", true);
+        addChoice(displayCard, "NX_GAMEPAD_LAYOUT", t("Iconos y botones del mando", "Gamepad icons and buttons"),
+                t("Automático detecta el mando: Xbox, PlayStation, teclado físico o Nintendo Switch por defecto.",
+                        "Automatic follows the connected controller: Xbox, PlayStation, physical keyboard or Nintendo Switch by default."),
+                new String[] {"auto", "0", "1", "2", "3"},
+                new String[] {t("Automático", "Automatic"), t("Nintendo", "Nintendo"), t("Xbox / PC", "Xbox / PC"),
+                        t("PlayStation", "PlayStation"), t("Teclado", "Keyboard")});
+        content.addView(displayCard);
+
+        // ---- Controles táctiles ----
+        content.addView(sectionTitle(t("Controles táctiles", "Touch controls")));
+        LinearLayout touchCard = card();
+        addSwitch(touchCard, t("Controles táctiles", "On-screen controls"),
                 t("Botones en pantalla para jugar sin mando.", "Buttons on screen to play without a gamepad."),
                 "NX_TOUCH_SHOW", "1", "0", "1", true);
 
@@ -1845,7 +2231,7 @@ public class Launcher extends Activity {
                         "The stick stays where you placed it; tap its left or right side twice for a dash."),
                 "NX_TOUCH_STICK_FIXED", "1", "0", "1", true);
 
-        ctlCard.addView(touchBox);
+        touchCard.addView(touchBox);
 
         Button moveBtn = button(t("Editar controles", "Edit controls"), false);
         moveBtn.setOnClickListener(new View.OnClickListener() {
@@ -1856,20 +2242,10 @@ public class Launcher extends Activity {
                 startActivity(new Intent(Launcher.this, ControlsEditor.class));
             }
         });
-        addRow(ctlCard, t("Botones y macros táctiles", "Touch buttons and macros"),
+        addRow(touchCard, t("Botones y macros táctiles", "Touch buttons and macros"),
                 t("Mueve y redimensiona cada pieza, borra o añade botones y crea macros (A+B en uno).",
                         "Move and resize each piece, delete or add buttons and make macros (A+B in one)."), moveBtn);
-
-        addSwitch(ctlCard, t("Contador de FPS", "FPS counter"),
-                t("Muestra los fps arriba a la izquierda.", "Shows fps in the top-left corner."),
-                "NX_SHOW_FPS", "1", "0", "0", true);
-        addChoice(ctlCard, "NX_GAMEPAD_LAYOUT", t("Iconos y botones del mando", "Gamepad icons and buttons"),
-                t("Automático detecta el mando: Xbox, PlayStation, teclado físico o Nintendo Switch por defecto.",
-                        "Automatic follows the connected controller: Xbox, PlayStation, physical keyboard or Nintendo Switch by default."),
-                new String[] {"auto", "0", "1", "2", "3"},
-                new String[] {t("Automático", "Automatic"), t("Nintendo", "Nintendo"), t("Xbox / PC", "Xbox / PC"),
-                        t("PlayStation", "PlayStation"), t("Teclado", "Keyboard")});
-        content.addView(ctlCard);
+        content.addView(touchCard);
 
         // ---- Música / OST personalizado ----
         content.addView(sectionTitle(t("Música / OST personalizado", "Music / Custom OST")));
@@ -1925,6 +2301,32 @@ public class Launcher extends Activity {
                 t("Cuenta", "Account"), new View.OnClickListener() {
                     @Override public void onClick(View v) { configureAccount(); }
                 });
+        LinearLayout cloudBlock = new LinearLayout(this);
+        cloudBlock.setOrientation(LinearLayout.VERTICAL);
+        cloudBlock.setPadding(0, dp(12), 0, dp(12));
+        cloudBlock.addView(textColumn(t("Partida en la nube", "Cloud save"),
+                t("Sube o restaura el guardado del usuario seleccionado en tu cuenta del servidor.",
+                        "Back up or restore the selected user's save in your server account.")));
+        cloudSummary = labelView(t("Inicia sesión en la cuenta del servidor para usar la nube.",
+                "Sign in to the server account to use cloud saves."), 13, MUTED);
+        cloudSummary.setPadding(0, dp(4), 0, dp(8));
+        cloudBlock.addView(cloudSummary);
+        LinearLayout cloudButtons = new LinearLayout(this);
+        cloudButtons.setOrientation(LinearLayout.HORIZONTAL);
+        cloudUploadBtn = button(t("Subir partida", "Upload save"), false);
+        cloudRestoreBtn = button(t("Restaurar", "Restore"), false);
+        LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        clp1.setMargins(0, 0, dp(8), 0);
+        cloudButtons.addView(cloudUploadBtn, clp1);
+        cloudButtons.addView(cloudRestoreBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        cloudUploadBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cloudUpload(); }
+        });
+        cloudRestoreBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cloudRestore(); }
+        });
+        cloudBlock.addView(cloudButtons);
+        onlineCard.addView(cloudBlock);
         localUsersSummary = new TextView(this);
         addSummaryRow(onlineCard, t("Usuarios locales", "Local users"), localUsersSummary,
                 t("Usuarios", "Users"), new View.OnClickListener() {
@@ -2176,6 +2578,14 @@ public class Launcher extends Activity {
                 } else {
                     accountSummary.setText((accNick.isEmpty() ? accUser : accNick) + " · PID " + accPid);
                 }
+            }
+            if (cloudSummary != null && !cloudBusy) {
+                String tok = cloudToken();
+                if (lastCloudToken == null || !lastCloudToken.equals(tok)) refreshCloudSummary();
+            }
+            if (friendsSummary != null) {
+                String tok = cloudToken();
+                if (lastFriendsToken == null || !lastFriendsToken.equals(tok)) refreshFriendsSummary();
             }
             showDriver();
         } finally {

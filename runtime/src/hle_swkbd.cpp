@@ -3,16 +3,20 @@
 // guide at +0x1a8, stringLenMax at +0x3ac, password at +0x3b4, isUseUtf8 at +0x3bd, initial text offset/length
 // at +0x3c0/+0x3c4, work buffer pointer at +0x4d0. Output String {char* buf; size_t cap} at x0.
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include <nx/cpu.h>
 #include <nx/runtime.h>
 
+#include "inline_text.h"
 #include "platform.h"
 
 namespace nx {
@@ -129,7 +133,19 @@ void swkbd_show(CPU& c) {
     } else if (const char* cancel = std::getenv("NX_SWKBD_CANCEL"); cancel && *cancel == '1') {
         ok = false;
     } else {
+#if defined(__linux__)
+        const char* dlg = std::getenv("NX_SWKBD_DIALOG");
+        const bool use_dialog = plat::headless() || (dlg && dlg[0] == '1');
+        ok = use_dialog ? plat::text_input(title, hint, initial, max_len, password, text)
+                        : nx::inline_text::run(title, hint, initial, max_len, password, text);
+#elif defined(__ANDROID__)
+        const char* dlg = std::getenv("NX_SWKBD_DIALOG");
+        const bool use_dialog = dlg && dlg[0] == '1';
+        ok = use_dialog ? plat::text_input(title, hint, initial, max_len, password, text)
+                        : nx::inline_text::run(title, hint, initial, max_len, password, text);
+#else
         ok = plat::text_input(title, hint, initial, max_len, password, text);
+#endif
     }
     log("swkbd: title=\"%s\" guide=\"%s\" initial=\"%s\" max=%d min=%d utf8=%d -> %s \"%s\"",
         title.c_str(), hint.c_str(), initial.c_str(), max_len, min_len, use_utf8 ? 1 : 0,
@@ -144,6 +160,7 @@ void swkbd_show(CPU& c) {
         std::memcpy(&buf, reinterpret_cast<const void*>(out), 8);
         std::memcpy(&cap, reinterpret_cast<const void*>(out + 8), 8);
         if (cap > 0x100000) cap = 0x100000;  // defensive: ignore garbage padding in the String capacity field
+
         if (buf && cap) {
             std::vector<uint8_t> outbuf(size_t(cap), 0);
             if (use_utf8) {
@@ -163,4 +180,133 @@ void swkbd_show(CPU& c) {
 NX_HLE("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", swkbd_show);
 
 }  // namespace
+
+namespace inline_text {
+namespace {
+std::mutex g_m;
+std::condition_variable g_cv;
+bool g_active = false, g_done = false, g_ok = false, g_password = false;
+std::string g_title, g_hint, g_text;
+int g_max = 0;
+uint64_t g_start_ns = 0;
+}  // namespace
+
+bool active() {
+    std::lock_guard lk(g_m);
+    return g_active;
+}
+
+bool view(View& out) {
+    std::lock_guard lk(g_m);
+    if (!g_active) return false;
+    out.active = true;
+    out.title = g_title;
+    out.hint = g_hint;
+    out.text = g_text;
+    out.max_len = g_max;
+    out.password = g_password;
+    out.now_ms = (uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count()));
+    return true;
+}
+
+bool run(const std::string& title, const std::string& hint, const std::string& initial, int max_len,
+         bool password, std::string& out) {
+    {
+        std::lock_guard lk(g_m);
+        g_title = title;
+        g_hint = hint;
+        g_text = truncate_chars(initial, max_len);
+        g_max = max_len;
+        g_password = password;
+        g_done = false;
+        g_ok = false;
+        g_active = true;
+        g_start_ns = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count());
+    }
+#if defined(__linux__) || defined(__ANDROID__)
+    if (!plat::text_overlay_platform_begin(title, hint, initial, max_len, password)) {
+        std::lock_guard lk(g_m);
+        g_active = false;
+        return false;
+    }
+#endif
+    std::unique_lock lk(g_m);
+    g_cv.wait(lk, [] { return g_done; });
+    const bool ok = g_ok;
+    const std::string text = g_text;
+    g_active = false;
+    lk.unlock();
+#if defined(__linux__) || defined(__ANDROID__)
+    plat::text_overlay_platform_end();
+#endif
+    if (ok) out = text;
+    return ok;
+}
+
+void set_text(const std::string& utf8) {
+    std::lock_guard lk(g_m);
+    if (!g_active || g_done) return;
+    g_text = truncate_chars(utf8, g_max);
+}
+
+std::string current_text() {
+    std::lock_guard lk(g_m);
+    return g_active ? g_text : std::string();
+}
+
+void feed(const char* utf8) {
+    if (!utf8 || !*utf8) return;
+    std::lock_guard lk(g_m);
+    if (!g_active || g_done) return;
+    const size_t len = std::strlen(utf8);
+    std::string add;
+    for (size_t i = 0; i < len;) {
+        const unsigned char c = static_cast<unsigned char>(utf8[i]);
+        const size_t n = (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
+        if (n == 1 && c < 0x20) {
+            i++;
+            continue;
+        }
+        if (i + n > len) break;
+        add.append(utf8 + i, n);
+        i += n;
+    }
+    g_text = truncate_chars(g_text + add, g_max);
+}
+
+void backspace() {
+    std::lock_guard lk(g_m);
+    if (!g_active || g_done || g_text.empty()) return;
+    size_t i = g_text.size();
+    while (i > 0 && (static_cast<unsigned char>(g_text[i - 1]) & 0xC0) == 0x80) i--;
+    if (i > 0) i--;
+    g_text.resize(i);
+}
+
+void submit() {
+    {
+        std::lock_guard lk(g_m);
+        if (!g_active || g_done) return;
+        g_ok = true;
+        g_done = true;
+    }
+    g_cv.notify_all();
+}
+
+void cancel() {
+    {
+        std::lock_guard lk(g_m);
+        if (!g_active || g_done) return;
+        g_ok = false;
+        g_done = true;
+    }
+    g_cv.notify_all();
+}
+
+}  // namespace inline_text
+
 }  // namespace nx
