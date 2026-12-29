@@ -86,6 +86,9 @@ class DashboardServer:
                             state = callbacks["state"]()
                         state["ok"] = True
                         return self._json(200, state)
+                    if path == "/api/friends":
+                        result = callbacks["friends"]("GET", {})
+                        return self._json(200, result)
                     if path == "/api/log":
                         with lock:
                             text = callbacks.get("log_tail", lambda: "")()
@@ -126,6 +129,9 @@ class DashboardServer:
                         if path == "/api/probe":
                             result = callbacks["probe"]()
                             result["ok"] = bool(result.get("ok"))
+                            return self._json(200, result)
+                        if path == "/api/friends":
+                            result = callbacks["friends"]("POST", data)
                             return self._json(200, result)
                         if path == "/api/account":
                             result = callbacks["account"](str(data.get("op", "")), data)

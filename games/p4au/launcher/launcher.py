@@ -1098,6 +1098,28 @@ def _cloud_context(cfg):
     return (cfg.get("server") or DEFAULT_SERVER, token, pid, folder), ""
 
 
+def dashboard_friends(cfg, method, data):
+    acct = cfg.get("account") or {}
+    token = str(acct.get("token") or "")
+    if not token:
+        return {"ok": False, "error": "Inicia sesión en la cuenta del servidor para usar amigos."}
+    server = cfg.get("server") or DEFAULT_SERVER
+    body = None
+    if method == "POST":
+        body = json.dumps(data or {}).encode("utf-8")
+    st, raw, _ = cloud_request(server, method, "/api/friends", token, body, timeout=10)
+    try:
+        obj = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except Exception:
+        obj = {}
+    if st != 200:
+        return {"ok": False, "error": str(obj.get("error") or f"HTTP {st}")}
+    if not isinstance(obj, dict):
+        return {"ok": False, "error": "respuesta inválida del servidor"}
+    obj["ok"] = bool(obj.get("ok", True))
+    return obj
+
+
 def dashboard_cloud_status(cfg):
     ctx, err = _cloud_context(cfg)
     if not ctx:
@@ -1687,6 +1709,7 @@ def run_web_menu(ui, cfg):
         "regenerate_pid": lambda: dashboard_regenerate_pid(cfg),
         "probe": lambda: probe_connection_data(cfg),
         "account": lambda op, data: dashboard_account(cfg, op, data),
+        "friends": lambda method, data: dashboard_friends(cfg, method, data),
         "log_tail": dashboard_log_tail,
         "open_panel": open_panel,
         "open_ost": open_ost_folder,
