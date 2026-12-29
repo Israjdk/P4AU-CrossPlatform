@@ -431,6 +431,12 @@ const std::vector<uint64_t>& hca_key_candidates() {
         }
         // Persona 3 Reload (PC) HCA key, used by P3R mods such as the FES music update, and the common CRI default.
         add(0x0000000000B5DE48ull);
+        // P3R original AWB streams use the same base key multiplied by the 16-bit AWB subkey (LE at AFS2 +0x0e):
+        // bgm.awb (0xfdb4), bgm_01.awb (0xc2e0), bgm_02.awb (0x2368). Extracted standalone .hca files keep no
+        // subkey, so list these derived keys (e.g. tracks copied straight from the game's bgm.awb).
+        add(0x00B43C8F15106BA8ull);
+        add(0x008A71C07C68CF48ull);
+        add(0x001927E2DCF7B908ull);
         add(0xCC55463930DBE1ABull);
         return out;
     }();
