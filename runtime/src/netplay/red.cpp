@@ -316,6 +316,13 @@ void on_datagram(int gfd, bool tx, const uint8_t* b, size_t len) {
 
 void pre_present(CPU& c) {
     (void)c;
+    // v1.2.6: opt-in while the replay engine is stabilised; by default RED runs untouched (no deterministic clock
+    // switch, no page-protection tracking, no parked audio) so online matches and sound stay reliable.
+    static const bool rollback_enabled = [] {
+        const char* e = std::getenv("NX_RED_ROLLBACK");
+        return e && e[0] == '1';
+    }();
+    if (!rollback_enabled) return;
     static const bool verbose_env = std::getenv("NX_RED_VERBOSE") != nullptr;
     g_verbose = verbose_env;
     static const int latency_env = [] {

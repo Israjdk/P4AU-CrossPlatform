@@ -90,7 +90,7 @@ public class Launcher extends Activity {
     static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
     static final String DEFAULT_NEX_SERVER = "189.49.111.202:8080";
     static final String DEFAULT_NEX_NNCS = "189.49.111.202:10025";
-    static final String APP_VERSION = "1.2.5";
+    static final String APP_VERSION = "1.2.6";
     static final String GITHUB_LATEST_API =
             "https://api.github.com/repos/Israjdk/P4AU-CrossPlatform/releases/latest";
     boolean updateChecked = false, updateDownloading = false;
