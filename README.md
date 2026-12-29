@@ -41,7 +41,7 @@ aplicación.
 - **Android:** las teclas de volumen del sistema (`VOLUME_UP` / `VOLUME_DOWN`) ya ajustan el volumen multimedia
   (`STREAM_MUSIC`) dentro del juego, también con el overlay del chat abierto.
 - **Linux:** misma base de v1.3.0, con el launcher actualizado a 1.3.1.
-- **Aviso importante (¡es broma!):** se agregaron bugs nuevos para trabajarlos más adelante, y además se nos pasó
+- **Aviso importante:** se agregaron bugs nuevos para trabajarlos más adelante, y además se nos pasó
   el bug del volumen en la primera pasada.
 - Windows sigue pausado por la investigación del mal rendimiento.
 
