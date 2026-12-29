@@ -29,6 +29,9 @@ bool tracing();  // NX_DET_TRACE=1
 // A netplay session runs (netplay.cpp): deterministic mode on with the session's seed, whatever NX_DETERMINISTIC and
 // NX_DET_SEED say. Call before the guest starts (the seed moves the boot clock and seeds GenerateRandomBytes).
 void start_session(uint64_t seed);
+// Same, but for a session that starts once the guest is already running (RED battle): the virtual clock continues
+// from the current host tick instead of jumping to the 10 s boot base, so network/middleware timers do not break.
+void start_runtime_session(uint64_t seed);
 
 // Census: calls of `source` per thread and guest caller chain (lr and three frame-pointer levels); each new chain is
 // logged with its frame, and the counts every 600 frames.

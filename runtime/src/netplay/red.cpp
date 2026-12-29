@@ -350,7 +350,7 @@ void pre_present(CPU& c) {
             g_last_log_frame = 0;
             g_pending.store(0);
             g_rollbacks.store(0);
-            det::start_session(0);  // deterministic clock/RNG/loaders for re-simulation
+            det::start_runtime_session(0);  // deterministic RNG + clock continuing from the host tick (no timer jump)
             rollback::set_resume_hook(red_resume_hook);
             rollback::set_boundary_hook(red_boundary_hook);
             rollback::set_enabled(true);

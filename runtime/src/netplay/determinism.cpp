@@ -31,6 +31,8 @@ bool env_on(const char* name) {
 
 std::atomic<bool> g_session{false};
 uint64_t g_session_seed = 0;
+bool g_runtime_clock = false;  // started mid-run: virtual clock anchored to the host tick at activation
+uint64_t g_clock_base = 0;
 
 }  // namespace
 
@@ -47,6 +49,15 @@ void start_session(uint64_t seed) {
     g_session_seed = seed;
     g_session = true;
     log("det: deterministic mode on for the netplay session (seed %llu)", (unsigned long long)seed);
+}
+
+void start_runtime_session(uint64_t seed) {
+    if (g_session.load(std::memory_order_relaxed)) return;  // keep the existing anchored clock/RNG stream
+    g_session_seed = seed;
+    g_session = true;
+    g_runtime_clock = true;
+    g_clock_base = 0;
+    log("det: deterministic mode on for RED rollback (continuity clock, seed %llu)", (unsigned long long)seed);
 }
 
 bool tracing() {
@@ -137,7 +148,14 @@ uint64_t system_tick(uint64_t host_tick) {
     if (!enabled() || !g_main || self_thread() != g_main.load(std::memory_order_relaxed)) return host_tick;
     constexpr uint64_t kPerFrame = 19'200'000 / 60;
     static const uint64_t base = 19'200'000ull * 10 + (session_seed() % 1000) * 19'200;
-    g_virtual = std::max(g_virtual + 1, base + g_frame.load() * kPerFrame);
+    if (g_runtime_clock) {
+        if (g_virtual == 0 || g_clock_base == 0)
+            g_clock_base = host_tick > g_frame.load() * kPerFrame ? host_tick - g_frame.load() * kPerFrame : 1;
+        uint64_t floor = g_clock_base + g_frame.load() * kPerFrame;
+        g_virtual = std::max((g_virtual ? g_virtual + 1 : host_tick), floor);
+    } else {
+        g_virtual = std::max(g_virtual + 1, base + g_frame.load() * kPerFrame);
+    }
     
     // Diagnostic: check virtual clock vs real time (every 600 frames)
     static const bool debug_timing = std::getenv("NX_DEBUG_TIMING") != nullptr;
