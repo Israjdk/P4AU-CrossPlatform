@@ -392,6 +392,42 @@ int32_t on_input(android_app* app, AInputEvent* e) {
     int32_t src = AInputEvent_getSource(e);
     int32_t dev = AInputEvent_getDeviceId(e);
     if (type == AINPUT_EVENT_TYPE_KEY) {
+        const int32_t volume_key = AKeyEvent_getKeyCode(e);
+        if (volume_key == AKEYCODE_VOLUME_UP || volume_key == AKEYCODE_VOLUME_DOWN) {
+            if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN && app && app->activity && app->activity->vm) {
+                JavaVM* vm = app->activity->vm;
+                JNIEnv* env = nullptr;
+                bool attached = false;
+                jint st = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+                if (st == JNI_EDETACHED) {
+                    if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) attached = true;
+                } else if (st != JNI_OK) {
+                    env = nullptr;
+                }
+                if (env) {
+                    jstring service = env->NewStringUTF("audio");
+                    jclass act_cls = env->GetObjectClass(app->activity->clazz);
+                    jmethodID get_service = act_cls ? env->GetMethodID(act_cls,
+                            "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : nullptr;
+                    jobject am = get_service ? env->CallObjectMethod(app->activity->clazz, get_service, service) : nullptr;
+                    if (am && !env->ExceptionCheck()) {
+                        jclass am_cls = env->GetObjectClass(am);
+                        jmethodID adjust = env->GetMethodID(am_cls, "adjustStreamVolume", "(III)V");
+                        if (adjust)
+                            env->CallVoidMethod(am, adjust, 3 /*STREAM_MUSIC*/,
+                                                volume_key == AKEYCODE_VOLUME_UP ? 1 : -1, 1 /*SHOW_UI*/);
+                        if (env->ExceptionCheck()) env->ExceptionClear();
+                        if (am_cls) env->DeleteLocalRef(am_cls);
+                        env->DeleteLocalRef(am);
+                    }
+                    if (act_cls) env->DeleteLocalRef(act_cls);
+                    if (service) env->DeleteLocalRef(service);
+                    if (env->ExceptionCheck()) env->ExceptionClear();
+                    if (attached) vm->DetachCurrentThread();
+                }
+            }
+            return 1;
+        }
         // Compare the full source type: every input source has the low CLASS_BUTTON bit (0x1), so testing
         // `src & (GAMEPAD|JOYSTICK|DPAD)` wrongly classified ordinary keyboards (0x101) as gamepads too.
         const bool is_pad_src = (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD ||
