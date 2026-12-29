@@ -50,6 +50,7 @@ void on_present(CPU& c) {
     if (g_stub_hook) g_stub_hook(c, g_frame.load());
 }
 bool request_rollback(uint64_t, uint64_t) { return false; }
+void shutdown() {}
 bool in_replay() { return false; }
 uint64_t replay_until() { return 0; }
 bool tracking_active() { return false; }
@@ -167,6 +168,20 @@ struct Range {
 Range g_ranges[kMaxRanges];
 std::atomic<uint32_t> g_range_count{0};
 uint32_t g_total_pages = 0;
+uint64_t g_excl[1024];  // lo/hi pairs excluded from rollback (other threads' stacks/TLS, RED protocol state)
+int g_excl_n = 0;
+
+inline void add_excl_pair(uint64_t lo, uint64_t hi) {
+    if (g_excl_n + 2 > 1024 || hi <= lo) return;
+    g_excl[g_excl_n++] = lo & ~uint64_t(0xfff);
+    g_excl[g_excl_n++] = (hi + 0xfff) & ~uint64_t(0xfff);
+}
+
+inline bool page_excluded(uint64_t page) {
+    for (int i = 0; i < g_excl_n; i += 2)
+        if (page >= g_excl[i] && page < g_excl[i + 1]) return true;
+    return false;
+}
 std::vector<uint64_t> g_dirty_bitmap;  // 1 bit per tracked page, current frame (atomics via __atomic builtins)
 
 CPU* g_current_cpu = nullptr;
@@ -444,6 +459,7 @@ inline bool mark_dirty(uint32_t bit_index) {
 }
 
 void record_page_fault(uint64_t page) {
+    if (page_excluded(page)) return;
     uint32_t idx = 0;
     if (!page_index(page, idx)) return;
     if (!mark_dirty(idx)) return;  // already logged this frame
@@ -527,7 +543,8 @@ static void dbg(const char* s) {
         const Log& lg = g_logs[lid];
         if (lg.step_frame < F) continue;
         uint32_t n = std::min<uint32_t>(lg.count.load(std::memory_order_relaxed), kLogCapacity);
-        for (uint32_t i = 0; i < n; i++) need.push_back(lg.entries[i].addr);
+        for (uint32_t i = 0; i < n; i++)
+            if (!page_excluded(lg.entries[i].addr)) need.push_back(lg.entries[i].addr);
     }
     std::sort(need.begin(), need.end());
     need.erase(std::unique(need.begin(), need.end()), need.end());
@@ -727,6 +744,8 @@ void stop_tracking(uint64_t frame) {
     for (uint32_t i = 0; i < n; i++) prot_range(g_ranges[i].start, g_ranges[i].end, PROT_READ | PROT_WRITE);
     g_restoring = 0;
     std::fill(g_dirty_bitmap.begin(), g_dirty_bitmap.end(), 0ull);
+    g_excl_n = 0;
+    audio_resume_after_rollback();
     log("rb: tracking stopped at frame %llu (battle ended)", (unsigned long long)frame);
 #else
     (void)frame;
@@ -739,6 +758,15 @@ bool start_tracking(CPU& c) {
     g_battle_idle_frames = 0;
     ensure_logs();
     if (!refresh_ranges()) return false;
+    g_excl_n = 2 * guest_other_thread_memory(g_excl, 400);
+    // Keep the game's own RED/PRUDP connection state live across rollback while still rewinding the input ring and
+    // its read cursor/counters (netmgr+0x6a44..0x18400); the protocol block below 0x6a44 must not be rewound or the
+    // game disconnects from its peer (0x29932).
+    if (const LoadedModule* m = module_at(find_symbol("nnMain"))) {
+        const uint64_t mgr = m->base + 0x12a7710;
+        add_excl_pair(mgr, mgr + 0x6a44);
+    }
+    audio_pause_for_rollback();
     if (!g_slots)
         g_slots = static_cast<uint8_t*>(mmap(nullptr, size_t(kSlotCount) * kPage, PROT_READ | PROT_WRITE,
                                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
@@ -824,19 +852,23 @@ void quiesce_begin() {
             g_q_cv.wait(lk, [] { return g_q_active == 0; });
         }
     }
-    audio_pause_for_rollback();
     guest_quiesce_begin();
 }
 
 void quiesce_end() {
     guest_quiesce_end();
-    audio_resume_after_rollback();
     std::lock_guard lk(g_q_m);
     if (g_q_held) {
         g_q_held = false;
         g_q_paused = false;
         g_q_cv.notify_all();
     }
+}
+
+void shutdown() {
+    if (g_tracking) stop_tracking(g_frame.load());
+    g_replay_active = false;
+    audio_resume_after_rollback();
 }
 
 bool request_rollback(uint64_t frame, uint64_t until) {

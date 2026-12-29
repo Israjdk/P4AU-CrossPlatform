@@ -36,6 +36,7 @@ bool in_replay();
 uint64_t replay_until();
 bool tracking_active();       // true once a fight is being tracked (snapshots/logs live)
 uint64_t oldest_frame();      // oldest snapshot frame currently available for rollback
+void shutdown();               // stop tracking now (unprotect pages, resume audio); safe when not tracking
 
 // Signal-context entry for page-protection write faults (platform crash handler); true when handled.
 bool fault_handler(void* addr);

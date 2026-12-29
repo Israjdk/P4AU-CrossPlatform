@@ -406,6 +406,7 @@ void pre_present(CPU& c) {
             rollback::set_boundary_hook(nullptr);
             rollback::set_resume_hook(nullptr);
             rollback::set_enabled(false);
+            rollback::shutdown();
             log("red: rollback disarmed (battle ended)");
         }
     } else {
@@ -417,6 +418,7 @@ void pre_present(CPU& c) {
             rollback::set_boundary_hook(nullptr);
             rollback::set_resume_hook(nullptr);
             rollback::set_enabled(false);
+            rollback::shutdown();
             log("red: rollback disarmed (peer silent)");
         }
     }

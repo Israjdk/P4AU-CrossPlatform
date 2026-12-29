@@ -374,8 +374,17 @@ void interleave_uv(uint8_t* dst, const uint8_t* u, const uint8_t* v, int32_t pai
 // Qualcomm/MediaTek variants with aligned strides, which is what ByteBuffer decoders hand out).
 void to_nv12(const Decoder& d, const uint8_t* src, size_t size, std::vector<uint8_t>& out) {
     const int32_t w = d.width, h = d.height;
+    if (w <= 0 || h <= 0) {
+        out.clear();
+        return;
+    }
+    // Start from black NV12 (Y 16, UV 128): if the codec hands an incomplete layout during startup, the frame stays
+    // black instead of showing zeroed YUV (dark green) until the first real picture.
+    out.resize(size_t(w) * h * 3 / 2);
+    std::memset(out.data(), 16, size_t(w) * size_t(h));
+    std::memset(out.data() + size_t(w) * size_t(h), 128, size_t(w) * size_t(h) / 2);
     if (d.has_planes) {  // the layout the codec described: any planar or semi-planar YUV 4:2:0, U/V in either order
-        out.resize(size_t(w) * h * 3 / 2);
+
         const uint64_t yo = d.plane_off[0] + uint64_t(d.crop_top) * d.plane_row[0] + uint64_t(d.crop_left) * d.plane_col[0];
         for (int32_t r = 0; r < h; r++) {
             const uint64_t at = yo + uint64_t(r) * d.plane_row[0];

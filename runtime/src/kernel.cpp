@@ -433,6 +433,8 @@ void guest_quiesce_begin() {
         for (auto& w : g_all) {
             auto p = w.lock();
             if (!p || p->is_main || p->exited || p->host_tid == 0 || p->host_tid == self_tid) continue;
+            const char* hn = p->hle.load(std::memory_order_relaxed);
+            if (hn && std::strstr(hn, "WaitSystemEvent")) continue;  // audio/sdk event waiters (parked safely in HLE)
             if (n < 256) tids[n++] = p->host_tid;
         }
     }
@@ -458,6 +460,25 @@ void guest_quiesce_end() {
     while (g_stop_parked.load(std::memory_order_acquire) > 0 &&
            std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(20))
         nanosleep(&ts, nullptr);
+}
+
+int guest_other_thread_memory(uint64_t* out, int max_pairs) {
+    int n = 0;
+    auto add = [&](uint64_t lo, uint64_t hi) {
+        if (n + 2 > max_pairs * 2 || hi <= lo) return;
+        out[n++] = lo & ~uint64_t(0xfff);
+        out[n++] = (hi + 0xfff) & ~uint64_t(0xfff);
+    };
+    std::lock_guard al(g_all_lock);
+    for (auto& w : g_all) {
+        auto p = w.lock();
+        if (!p || p->is_main || p->exited) continue;
+        uint64_t sp = p->ctx.x[31];
+        if (sp) add(sp > 0x4000 ? sp - 0x4000 : 0, sp + 0x40000);
+        if (p->tls) add(p->tls, p->tls + 0x1000);
+        if (p->ctx.tpidr) add(p->ctx.tpidr, p->ctx.tpidr + 0x4000);
+    }
+    return n / 2;
 }
 
 static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_t sp, int prio, int core) {

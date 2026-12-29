@@ -91,5 +91,8 @@ void hle_guest_gate_enter(KThread* t);
 void hle_guest_gate_leave(KThread* t);
 void guest_quiesce_begin();
 void guest_quiesce_end();
+// [lo, hi) guest-memory ranges belonging to non-main guest threads (stacks/TLS) that the rewind engine must not
+// roll back: those threads keep their live CPU context and would otherwise see their stacks reverted underneath.
+int guest_other_thread_memory(uint64_t* out_pairs, int max_pairs);
 
 }  // namespace nx

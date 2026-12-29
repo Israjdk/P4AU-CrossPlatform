@@ -1491,6 +1491,14 @@ void note_opus_packet(uint64_t id, const uint8_t* data, size_t size) {
     g_decoder_bgm[id] = info;
 }
 
+bool custom_track_available(int slot) {
+    if (slot < 0) return false;
+    Player& p = player();
+    std::lock_guard lk(p.m);
+    if (p.peer_present && p.peer_slot == slot && p.peer_bytes) return true;
+    return enabled() && size_t(slot) < p.playlist.size() && !p.failed.count(p.playlist[size_t(slot)]);
+}
+
 bool on_opus_decoded(uint64_t id, int channels, int samples) {
     (void)channels;
     (void)samples;
@@ -1500,6 +1508,7 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
     bool is_selected = false;
     int64_t selected = -1;
     int64_t changed_to = -1;
+    int my_slot = -1;
     std::set<uint64_t> jingle_decs;
     {
         std::lock_guard lk(g_bgm_m);
@@ -1508,6 +1517,9 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
                 jingle_decs.insert(did);
                 if (did == id) g_jingle_last_ns.store(now, std::memory_order_relaxed);
             }
+        auto mit = g_decoder_bgm.find(id);
+        if (mit != g_decoder_bgm.end() && mit->second.matched && !mit->second.jingle && mit->second.slot >= 0)
+            my_slot = mit->second.slot;
     }
     {
         std::lock_guard lk(g_dec_m);
@@ -1550,13 +1562,20 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
         is_selected = selected >= 0 && selected == int64_t(id);
     }
     if (changed_to >= 0) on_music_decoder_changed(changed_to);
-    if (!playback_wanted() || !is_selected) return false;
+    if (!playback_wanted()) return false;
+    // Mute the original stream as soon as this decoder's BGM signature maps to a slot that actually has a custom
+    // track, even before the decoder becomes the selected music stream (no original snippet while it decodes).
+    if (my_slot >= 0 && custom_track_available(my_slot)) return true;
+    if (!is_selected) return false;
     if (g_player_ready.load(std::memory_order_relaxed)) return true;
-    // A custom slot is selected but its track is still decoding: mute the original BGM right away so it does not
-    // play a snippet before the user's track starts.
-    std::lock_guard lk(g_bgm_m);
-    auto dit = g_decoder_bgm.find(uint64_t(id));
-    return dit != g_decoder_bgm.end() && dit->second.matched && dit->second.slot >= 0;
+    int selected_slot = -1;
+    {
+        std::lock_guard lk(g_bgm_m);
+        auto dit = g_decoder_bgm.find(uint64_t(selected));
+        if (dit != g_decoder_bgm.end() && dit->second.matched && !dit->second.jingle && dit->second.slot >= 0)
+            selected_slot = dit->second.slot;
+    }
+    return selected_slot >= 0 && custom_track_available(selected_slot);
 }
 
 void note_bgm_file(const char* path) {
