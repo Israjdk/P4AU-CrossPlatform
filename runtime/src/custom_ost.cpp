@@ -1550,7 +1550,13 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
         is_selected = selected >= 0 && selected == int64_t(id);
     }
     if (changed_to >= 0) on_music_decoder_changed(changed_to);
-    return playback_wanted() && is_selected && g_player_ready.load(std::memory_order_relaxed);
+    if (!playback_wanted() || !is_selected) return false;
+    if (g_player_ready.load(std::memory_order_relaxed)) return true;
+    // A custom slot is selected but its track is still decoding: mute the original BGM right away so it does not
+    // play a snippet before the user's track starts.
+    std::lock_guard lk(g_bgm_m);
+    auto dit = g_decoder_bgm.find(uint64_t(id));
+    return dit != g_decoder_bgm.end() && dit->second.matched && dit->second.slot >= 0;
 }
 
 void note_bgm_file(const char* path) {

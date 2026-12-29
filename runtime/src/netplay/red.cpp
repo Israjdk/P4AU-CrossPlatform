@@ -316,13 +316,42 @@ void on_datagram(int gfd, bool tx, const uint8_t* b, size_t len) {
 
 void pre_present(CPU& c) {
     (void)c;
-    // v1.2.6: opt-in while the replay engine is stabilised; by default RED runs untouched (no deterministic clock
-    // switch, no page-protection tracking, no parked audio) so online matches and sound stay reliable.
+    // The replay engine is opt-in (NX_RED_ROLLBACK=1) while it is stabilised: by default RED runs untouched, while
+    // the HUD still reports live RED combat state (ping + pending input frames) without touching game memory.
     static const bool rollback_enabled = [] {
         const char* e = std::getenv("NX_RED_ROLLBACK");
         return e && e[0] == '1';
     }();
-    if (!rollback_enabled) return;
+    if (!rollback_enabled) {
+        const uint64_t now = now_ns();
+        const uint64_t last = g_last_pkt_ns.load(std::memory_order_relaxed);
+        const bool peer_recent = last != 0 && now - last < 5'000'000'000ull;
+        const bool in_fight = battle_state_valid();
+        const bool on = peer_recent && in_fight;
+        g_active.store(on, std::memory_order_relaxed);
+        g_in_battle.store(on, std::memory_order_relaxed);
+        if (!on) {
+            g_pending.store(0, std::memory_order_relaxed);
+            g_fake_latency_frames = 0;
+            return;
+        }
+        std::lock_guard lk(g_m);
+        promote_pending_locked(now);
+        const uint64_t mgr = main_base() + kOffNetMgr;
+        if (readable(mgr + kOffSlot, 1) && readable(mgr + kOffReadCursor, 2)) {
+            uint32_t rc = ld<uint16_t>(mgr + kOffReadCursor);
+            int pending = 0;
+            if (g_have_real && rc > 0 && rc - 1 > g_max_real_frame)
+                pending = int(std::min<uint32_t>(rc - 1 - g_max_real_frame, 12));
+            g_pending.store(pending, std::memory_order_relaxed);
+            if (rc > 300) {
+                const uint32_t cut = rc - 300;
+                for (auto it = g_real_remote.begin(); it != g_real_remote.end() && it->first < cut;)
+                    it = g_real_remote.erase(it);
+            }
+        }
+        return;
+    }
     static const bool verbose_env = std::getenv("NX_RED_VERBOSE") != nullptr;
     g_verbose = verbose_env;
     static const int latency_env = [] {

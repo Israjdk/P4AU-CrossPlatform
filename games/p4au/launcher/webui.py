@@ -36,7 +36,7 @@ class DashboardServer:
         lock = self.lock
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "P4AULauncher/1.2.6"
+            server_version = "P4AULauncher/1.2.7"
 
             def log_message(self, *args):
                 pass

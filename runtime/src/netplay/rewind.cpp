@@ -727,7 +727,6 @@ void stop_tracking(uint64_t frame) {
     for (uint32_t i = 0; i < n; i++) prot_range(g_ranges[i].start, g_ranges[i].end, PROT_READ | PROT_WRITE);
     g_restoring = 0;
     std::fill(g_dirty_bitmap.begin(), g_dirty_bitmap.end(), 0ull);
-    audio_resume_after_rollback();
     log("rb: tracking stopped at frame %llu (battle ended)", (unsigned long long)frame);
 #else
     (void)frame;
@@ -740,7 +739,6 @@ bool start_tracking(CPU& c) {
     g_battle_idle_frames = 0;
     ensure_logs();
     if (!refresh_ranges()) return false;
-    audio_pause_for_rollback();
     if (!g_slots)
         g_slots = static_cast<uint8_t*>(mmap(nullptr, size_t(kSlotCount) * kPage, PROT_READ | PROT_WRITE,
                                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
@@ -826,11 +824,13 @@ void quiesce_begin() {
             g_q_cv.wait(lk, [] { return g_q_active == 0; });
         }
     }
+    audio_pause_for_rollback();
     guest_quiesce_begin();
 }
 
 void quiesce_end() {
     guest_quiesce_end();
+    audio_resume_after_rollback();
     std::lock_guard lk(g_q_m);
     if (g_q_held) {
         g_q_held = false;
