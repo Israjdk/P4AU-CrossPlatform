@@ -43,7 +43,7 @@ constexpr uint64_t kAnnounceNs = 600'000'000ull;
 constexpr uint64_t kRetransmitNs = 350'000'000ull;
 constexpr uint64_t kPeerExpireNs = 30'000'000'000ull;
 
-enum : uint8_t { kAnnounce = 1, kWant = 2, kData = 3, kAck = 4, kDone = 5 };
+enum : uint8_t { kAnnounce = 1, kWant = 2, kData = 3, kAck = 4, kDone = 5, kPing = 6, kPong = 7 };
 
 uint32_t fnv1a(const uint8_t* p, size_t n) {
     uint32_t h = 2166136261u;
@@ -198,6 +198,10 @@ struct Peer {
     uint64_t dl_last_ack_ns = 0, dl_last_want_ns = 0, dl_last_rx_ns = 0;
     uint32_t dl_retries = 0;
     int dl_pct_logged = 0;
+
+    // Peer-to-peer latency probe (PING/PONG on the OST side-channel; independent of custom OST being enabled).
+    uint64_t last_ping_tx_ns = 0, ping_sent_ns = 0;
+    uint32_t ping_nonce = 0;
 };
 
 struct FetchCheck {
@@ -236,6 +240,10 @@ struct NetState {
     uint64_t local_poll_ns = 0;
     bool local_valid = false;
     int local_slot = -1;
+    uint32_t ping_seq = 0;
+    bool has_rtt = false;
+    int rtt_ms = 0;
+    uint64_t rtt_ns = 0;
 };
 
 NetState& state() {
@@ -500,10 +508,22 @@ void worker_loop() {
                     peer.send_base = peer.send_total;
                     peer.sending = false;
                     ::nx::log("ost-net: peer confirmed track '%s'", st.local.name.c_str());
+                } else if (type == kPing) {
+                    // Echo the nonce in the sequence field; no payload needed.
+                    queue_packet(out, peer, make_packet(kPong, nullptr, seq, nullptr, 0));
+                } else if (type == kPong) {
+                    if (seq == peer.ping_nonce && peer.ping_sent_ns) {
+                        const uint64_t rtt = now > peer.ping_sent_ns ? now - peer.ping_sent_ns : 0;
+                        st.rtt_ns = now;
+                        st.rtt_ms = int((rtt + 500'000ull) / 1'000'000ull);
+                        st.has_rtt = true;
+                        peer.ping_sent_ns = 0;
+                    }
                 }
             }
 
             // Expire old peers and run periodic announce/send/receive work.
+            bool any_peer = false;
             for (auto it = st.peers.begin(); it != st.peers.end();) {
                 Peer& peer = it->second;
                 const uint64_t seen = std::max(peer.last_game_ns, peer.last_seen_ns);
@@ -511,6 +531,14 @@ void worker_loop() {
                     ::nx::log("ost-net: peer expired (fd %d)", peer.key.gfd);
                     it = st.peers.erase(it);
                     continue;
+                }
+                if (now <= seen || now - seen <= 5'000'000'000ull) any_peer = true;
+                // One latency probe every 500 ms per peer; pongs update the shared RTT shown by the F1 panel.
+                if (now - peer.last_ping_tx_ns >= 500'000'000ull) {
+                    peer.last_ping_tx_ns = now;
+                    peer.ping_sent_ns = now;
+                    peer.ping_nonce = ++st.ping_seq;
+                    queue_packet(out, peer, make_packet(kPing, nullptr, peer.ping_nonce, nullptr, 0));
                 }
                 if (st.local_valid && st.local.bytes && st.local.size && now - peer.last_announce_ns >= kAnnounceNs) {
                     peer.last_announce_ns = now;
@@ -577,6 +605,11 @@ void worker_loop() {
                     }
                 }
                 ++it;
+            }
+            if (!any_peer) {
+                st.has_rtt = false;
+                st.rtt_ms = 0;
+                st.rtt_ns = 0;
             }
 
             if (fetches.empty() && dones.empty()) {
@@ -731,6 +764,26 @@ void net_tx_datagram(int gfd, uint32_t ip_be, uint16_t port_be, bool connected, 
         st.pending_obs.erase(key);
         st.cv.notify_all();
     }
+}
+
+PingSnapshot ping_snapshot() {
+    NetState& st = state();
+    const uint64_t now = now_ns();
+    std::lock_guard lk(st.m);
+    bool peer = false;
+    for (const auto& kv : st.peers) {
+        const uint64_t seen = std::max(kv.second.last_game_ns, kv.second.last_seen_ns);
+        if (now <= seen || now - seen <= 5'000'000'000ull) {
+            peer = true;
+            break;
+        }
+    }
+    PingSnapshot out;
+    out.peer = peer;
+    out.has_rtt = peer && st.has_rtt;
+    out.rtt_ms = out.has_rtt ? st.rtt_ms : 0;
+    out.last_rtt_ns = out.has_rtt ? st.rtt_ns : 0;
+    return out;
 }
 
 void net_socket_closed(int gfd) {

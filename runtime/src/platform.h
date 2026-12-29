@@ -32,6 +32,8 @@ void decommit(uint64_t addr, uint64_t size);
 // ---- threads and time ----
 using ThreadFn = void (*)(void*);
 void start_thread(ThreadFn fn, void* arg, size_t stack_size);
+// Highest usable address of this thread's stack, below its TLS/TCB (0 if unknown).
+uint64_t thread_stack_top();
 [[noreturn]] void exit_thread();
 [[noreturn]] void exit_process(int code);
 void sleep_ns(int64_t ns);
@@ -69,6 +71,9 @@ uint64_t window_generation();  // changes when the OS replaced the window (Andro
 bool window_minimized();     // no surface to draw to (minimized / app in background)
 void window_size(uint32_t& w, uint32_t& h);  // client size in pixels
 void screen_size(uint32_t& w, uint32_t& h);  // the display's own size, landscape (Android; the window on PC)
+// Desktop window mode from the F1 diagnostics panel (Android: no-op/false).
+void toggle_fullscreen();
+bool window_fullscreen();
 // The render scale to use when the player sets none: 1 on fast GPUs, less on slower ones (Android).
 float default_render_scale();
 

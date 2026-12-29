@@ -14,6 +14,7 @@
 #include <cstring>
 #include <vector>
 
+#include "netplay/netplay.h"
 #include "nvn_vk.h"
 #include "platform.h"
 #include "touch_layout.h"
@@ -368,8 +369,106 @@ std::atomic<bool>& fps_overlay_state() {
     return on;
 }
 
+std::atomic<uint32_t>& fps_overlay_rate_state() {
+    static std::atomic<uint32_t> rate{0};
+    return rate;
+}
+
 bool fps_overlay_wanted() { return fps_overlay_state().load(std::memory_order_relaxed); }
-void set_fps_overlay(bool on) { fps_overlay_state().store(on, std::memory_order_relaxed); }
+void set_fps_overlay(bool on) {
+    fps_overlay_state().store(on, std::memory_order_relaxed);
+    if (!on) fps_overlay_rate_state().store(0, std::memory_order_relaxed);
+}
+uint32_t fps_overlay_rate() { return fps_overlay_rate_state().load(std::memory_order_relaxed); }
+
+namespace {
+struct PingHud {
+    int ms = -1;  // -1 while measuring
+    int rollback = 0;
+    bool has_rollback = false;
+};
+
+bool ping_overlay_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_PING_OVERLAY");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+bool ping_overlay_session() {  // the pass is enabled for the whole rollback session
+    return ping_overlay_enabled() && nx::netplay::active() && !nx::netplay::session_over();
+}
+
+bool ping_hud_value(PingHud& v) {
+    // Like the PC overlay: only during rollback online fights (not in menus, lobbies or offline).
+    if (!ping_overlay_session() || !nx::netplay::in_battle()) return false;
+    const uint64_t rtt = nx::netplay::rtt_ns();
+    v.ms = rtt ? std::min(999, int((rtt + 500'000ull) / 1'000'000ull)) : -1;
+    v.rollback = std::clamp(nx::netplay::rollback_frames(), 0, 12);  // PC overlay: 0 (perfect) .. 12 max
+    v.has_rollback = true;
+    return true;
+}
+
+// One line of the small blue netplay HUD ("PING 12MS  ROLLBACK 2F"). Style 4 labels hold at most four 8-bit
+// glyphs (the font has more than 31 glyphs), so long words are split into contiguous chunks on one centred line.
+void add_ping_line(plat::OverlayShape* shapes, size_t& count, size_t max, const PingHud& hud, float cx, float cy,
+                   float r, float aspect) {
+    std::vector<std::vector<plat::Glyph>> words;
+    words.push_back({plat::kGlyphP, plat::kGlyphI, plat::kGlyphN, plat::kGlyphG});
+    std::vector<plat::Glyph> ping_word;
+    char digits[8];
+    if (hud.ms < 0) {
+        ping_word = {plat::kGlyphMinus, plat::kGlyphMinus, plat::kGlyphM, plat::kGlyphS};
+    } else {
+        const int len = std::snprintf(digits, sizeof digits, "%d", std::clamp(hud.ms, 0, 999));
+        for (int i = 0; i < len; i++) ping_word.push_back(plat::Glyph(plat::kGlyphDigit0 + (digits[i] - '0')));
+        ping_word.push_back(plat::kGlyphM);
+        ping_word.push_back(plat::kGlyphS);
+    }
+    words.push_back(std::move(ping_word));
+    if (hud.has_rollback) {
+        words.push_back({plat::kGlyphR, plat::kGlyphO, plat::kGlyphL, plat::kGlyphL,
+                         plat::kGlyphB, plat::kGlyphA, plat::kGlyphC, plat::kGlyphK});
+        std::vector<plat::Glyph> rb_word;
+        const int len = std::snprintf(digits, sizeof digits, "%d", std::clamp(hud.rollback, 0, 99));
+        for (int i = 0; i < len; i++) rb_word.push_back(plat::Glyph(plat::kGlyphDigit0 + (digits[i] - '0')));
+        rb_word.push_back(plat::kGlyphF);
+        words.push_back(std::move(rb_word));
+    }
+
+    struct Chunk {
+        uint32_t label;
+        int start;
+        int glyphs;
+    };
+    std::vector<Chunk> chunks;
+    int cursor = 0;
+    for (const auto& w : words) {
+        if (w.empty()) continue;
+        for (size_t off = 0; off < w.size(); off += 4) {
+            const size_t n = std::min<size_t>(4, w.size() - off);
+            uint32_t label = 0;
+            for (size_t i = 0; i < n; i++) label |= uint32_t(w[off + i]) << (8 * i);
+            chunks.push_back({label, cursor, int(n)});
+            cursor += int(6 * n);
+        }
+        cursor += 4;  // extra blank columns between words (on top of the 1-column inter-glyph gap)
+    }
+    if (chunks.empty()) return;
+    const float total = float(chunks.back().start + 6 * chunks.back().glyphs - 1);
+    const float cell = r * 0.11f;
+    for (const Chunk& c : chunks) {
+        if (count >= max) break;
+        const float center = -total * 0.5f + float(c.start) + float(6 * c.glyphs - 1) * 0.5f;
+        shapes[count++] = {cx + center * cell / aspect, cy, r, 1.0f, c.label, 4, 0, 0};
+    }
+}
+}  // namespace
+
+bool ping_hud_wanted() { return ping_overlay_session(); }
+
+bool present_pass_active() { return g.pipeline && !g.failed && !g.framebuffers.empty(); }
 
 bool present_pass_wanted() {
     static const bool env_on = [] {
@@ -381,9 +480,9 @@ bool present_pass_wanted() {
 #endif
     }();
 #if defined(__ANDROID__)
-    return env_on || fps_overlay_wanted();  // the FPS overlay: drawn by the pass
+    return env_on || fps_overlay_wanted() || ping_hud_wanted();  // FPS/ping overlays: drawn by the pass
 #else
-    return env_on || fsr_on() || fps_overlay_wanted();  // FSR / overlay: passes of this one
+    return env_on || fsr_on() || fps_overlay_wanted() || ping_hud_wanted();  // FSR / overlays: this pass
 #endif
 }
 
@@ -478,6 +577,7 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         p.crop[1] = (cy + ch) / float(src.height), p.crop[3] = -ch / float(src.height);
     float scale = std::min(tw / cw, th / ch), bw = fill ? 1 : cw * scale / tw, bh = fill ? 1 : ch * scale / th;
     p.box[0] = (1 - bw) / 2, p.box[1] = (1 - bh) / 2, p.box[2] = bw, p.box[3] = bh;
+    const float aspect = tw / th;
     // The touch controls (platform_android_input.cpp), in upright uv; none elsewhere.
     plat::OverlayShape shapes[kOverlayMax];
     size_t count = plat::touch_overlay(shapes, kOverlayMax);
@@ -487,16 +587,31 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         static uint32_t fps = 0;
         uint64_t now = plat::monotonic_ns();
         frames++;
-        if (now - t0 >= 1'000'000'000ull) fps = uint32_t((frames * 1'000'000'000ull + (now - t0) / 2) / (now - t0)), frames = 0, t0 = now;
+        if (now - t0 >= 1'000'000'000ull) {
+            fps = uint32_t((frames * 1'000'000'000ull + (now - t0) / 2) / (now - t0));
+            fps_overlay_rate_state().store(fps, std::memory_order_relaxed);
+            frames = 0;
+            t0 = now;
+        }
         uint32_t v = std::min<uint32_t>(fps, 99);
         uint32_t label = (plat::kGlyphDigit0 + v / 10) | (plat::kGlyphDigit0 + v % 10) << 5;
         shapes[count++] = {0.20f, 0.05f, 0.035f, 0.0f, label};
+    }
+    // In-game rollback HUD, bottom centre of the picture: small blue "PING 12MS  ROLLBACK 2F" like the PC
+    // overlay, only during online fights. Rollback is the pending remote-input frames (0 perfect .. 12 max).
+    PingHud hud;
+    if (count + 8 <= kOverlayMax && ping_hud_value(hud)) {
+        // Anchor to the picture's box (p.box, upright uv) so letterboxed / pillarboxed screens keep the HUD on the
+        // game picture, scaled with its height.
+        const float bx = p.box[0] + p.box[2] * 0.5f;
+        const float by = p.box[1] + p.box[3] * 0.960f;
+        const float br = 0.0195f * std::clamp(p.box[3], 0.25f, 1.0f);
+        add_ping_line(shapes, count, kOverlayMax, hud, bx, by, br, aspect);
     }
     // One quad per shape in framebuffer space (rotation undone), with local coordinates for the shape fragment shader.
     std::vector<OverlayVert> overlay_verts;
     if (count && g.overlay) {
         overlay_verts.reserve(count * 6);
-        const float aspect = tw / th;
         auto host_uv = [r](float ux, float uy, float& ox, float& oy) {
             switch (r) {
                 case 1: ox = 1.0f - uy; oy = ux; break;
@@ -508,7 +623,9 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
         for (size_t k = 0; k < count; k++) {
             const plat::OverlayShape& s = shapes[k];
             if (s.r <= 0.0f) continue;
-            const float lim = s.style == 0 ? s.r + 0.005f : plat::touch_overlay_extent(s.r, s.kind) + 0.004f;
+            const float lim = s.style == 0 ? s.r + 0.005f
+                            : s.style == 4 ? s.r * 2.2f
+                            : plat::touch_overlay_extent(s.r, s.kind) + 0.004f;
             const float hx = lim / aspect, hy = lim;
             const float alpha = std::clamp(s.alpha, 0.0f, 1.0f);
             const uint32_t flags = uint32_t(s.style & 15u) | uint32_t(s.kind & 15u) << 4 |

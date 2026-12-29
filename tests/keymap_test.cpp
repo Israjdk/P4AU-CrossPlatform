@@ -89,7 +89,54 @@ int main() {
     CHECK(!key_scancode_parse("NOTAKEY", &sc));
     CHECK(std::string(key_scancode_name(44)) == "SPACE");
     CHECK(std::string(key_scancode_display(225)) == "Left Shift");
+    CHECK(key_scancode_windows_vk(44) == 0x20);
+    CHECK(key_scancode_windows_vk(225) == 0xA0);
+    CHECK(key_scancode_from_windows_vk(0x20) == 44);
+    CHECK(key_scancode_from_windows_vk(0xA0) == 225);
 
+    // Controller map: defaults, stealing a physical control from another action, save/load round trip.
+    gamepad_reset_defaults();
+    CHECK(gamepad_binding(KeyAction::A) == PadControl::A);
+    CHECK(gamepad_binding(KeyAction::ZL) == PadControl::ZL);
+    CHECK(gamepad_binding(KeyAction::StickLeft) == PadControl::Count);
+    KeyBind gb;
+    CHECK(gamepad_bind_for_control(PadControl::B, &gb) && gb == key_action_bind(KeyAction::B));
+    CHECK(gamepad_assign(KeyAction::A, PadControl::B));
+    CHECK(gamepad_binding(KeyAction::A) == PadControl::B);
+    CHECK(gamepad_binding(KeyAction::B) == PadControl::Count);
+    CHECK(gamepad_bind_for_control(PadControl::B, &gb) && gb == key_action_bind(KeyAction::A));
+    CHECK(!gamepad_assign(KeyAction::Count, PadControl::A));
+    auto padpath = std::filesystem::temp_directory_path() / "p4au_gamepad_test.txt";
+    CHECK(gamepad_save(padpath.string()));
+    gamepad_reset_defaults();
+    CHECK(gamepad_load(padpath.string()));
+    CHECK(gamepad_binding(KeyAction::A) == PadControl::B);
+    CHECK(gamepad_binding(KeyAction::B) == PadControl::Count);
+
+    // Player slot routing and the complete keymap/gamepad/controls file set.
+    controls_reset_defaults();
+    CHECK(gamepad_slot() == 2);
+    CHECK(keyboard_slot() == 1);
+    set_gamepad_slot(1);
+    CHECK(gamepad_slot() == 1);
+    CHECK(keyboard_slot() == 2);
+    auto root = std::filesystem::temp_directory_path() / "p4au_controls_test";
+    std::filesystem::create_directories(root, ec);
+    keymap_assign(KeyAction::A, 19);  // P
+    CHECK(gamepad_assign(KeyAction::X, PadControl::Y));
+    uint64_t gen = controls_generation();
+    CHECK(controls_save(root.string()));
+    CHECK(controls_generation() >= gen);
+    controls_reset_defaults();
+    CHECK(gamepad_slot() == 2);
+    CHECK(keymap_bind_for(19).empty());
+    controls_load(root.string());
+    CHECK(gamepad_slot() == 1);
+    CHECK(keyboard_slot() == 2);
+    CHECK(keymap_bind_for(19).bit == kA);
+    CHECK(gamepad_binding(KeyAction::X) == PadControl::Y);
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::remove(padpath, ec);
     std::filesystem::remove(path, ec);
     if (failures) {
         std::fprintf(stderr, "keymap: %d check(s) failed\n", failures);

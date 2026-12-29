@@ -15,6 +15,7 @@ enum Glyph : uint32_t {
     kGlyphUp, kGlyphDown, kGlyphLeft, kGlyphRight, kGlyph3, kGlyphDigit0,  // ..kGlyphDigit0 + 9
     kGlyphDigit9 = kGlyphDigit0 + 9,
     kGlyphO, kGlyphM, kGlyphC, kGlyphU, kGlyphS, kGlyphT,
+    kGlyphP, kGlyphI, kGlyphN, kGlyphG, kGlyphK, kGlyphF,  // PING / ROLLBACK / F (netplay HUD)
 };
 constexpr uint32_t touch_label(Glyph a, Glyph b = kGlyphNone, Glyph c = kGlyphNone, Glyph d = kGlyphNone,
                                Glyph e = kGlyphNone, Glyph f = kGlyphNone) {

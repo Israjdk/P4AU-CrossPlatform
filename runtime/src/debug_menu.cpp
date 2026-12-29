@@ -13,8 +13,10 @@
 
 #include <nx/runtime.h>
 
+#include "custom_ost_net.h"
 #include "debug_font.h"
 #include "keymap.h"
+#include "netplay/netplay.h"
 #include "nvn/nvn_vk.h"
 #include "platform.h"
 #include "users.h"
@@ -23,25 +25,21 @@ namespace nx::dbg {
 
 namespace {
 
-constexpr int kW = 800, kH = 600;
-constexpr uint32_t kBg = 0xFF121218;
-constexpr uint32_t kPanel = 0xFF1C1C26;
-constexpr uint32_t kPanelHi = 0xFF2A2A3A;
-constexpr uint32_t kBorder = 0xFF3C3C52;
-constexpr uint32_t kText = 0xFFE9E9F2;
-constexpr uint32_t kDim = 0xFF9A9AB0;
-constexpr uint32_t kAccent = 0xFFFFD24A;
-constexpr uint32_t kGood = 0xFF7FE08A;
-constexpr uint32_t kBad = 0xFFE86A6A;
+constexpr int kW = 780, kH = 560;
+constexpr uint32_t kBg = 0xFF0E1016;
+constexpr uint32_t kCard = 0xFF171B26;
+constexpr uint32_t kCardHi = 0xFF22283A;
+constexpr uint32_t kBorder = 0xFF333A52;
+constexpr uint32_t kText = 0xFFF2F4FA;
+constexpr uint32_t kDim = 0xFF98A1BA;
+constexpr uint32_t kAccent = 0xFFFFC83D;
+constexpr uint32_t kGood = 0xFF5FE08A;
+constexpr uint32_t kWarn = 0xFFFFB454;
+constexpr uint32_t kBad = 0xFFEF6B6B;
+constexpr uint32_t kInfo = 0xFF6EC8FF;
+constexpr uint32_t kDark = 0xFF11131A;
 
-enum HitId {
-    kHitTabUser = 1, kHitTabKeys = 2, kHitTabKeys2 = 3,
-    kHitFpsToggle = 4,
-    kHitSaveName = 10, kHitRevertName = 11, kHitCloseUser = 12,
-    kHitDefaults = 30, kHitReload = 31, kHitCloseKeys = 32,
-    kHitDefaults2 = 40, kHitReload2 = 41, kHitCloseKeys2 = 42,
-    kHitUserBase = 200, kHitActionBase = 100, kHitActionBase2 = 300,
-};
+enum HitId { kHitFps = 1, kHitFullscreen = 2, kHitCopy = 3, kHitClose = 4 };
 
 struct Hit {
     float x, y, w, h;
@@ -51,12 +49,6 @@ struct Hit {
 struct State {
     bool visible = false;
     bool dirty = true;
-    bool blink = false;
-    bool name_focus = true;
-    int tab = 0;  // 0 users, 1 keys
-    int sel_user = 0;
-    int capture = -1;  // int(KeyAction) being rebound, -1 none
-    std::string name;
     std::string status;
     uint32_t status_color = kGood;
     uint64_t status_until = 0;
@@ -70,15 +62,14 @@ SDL_Window* g_win = nullptr;
 SDL_WindowID g_win_id = 0;
 SDL_Renderer* g_ren = nullptr;
 SDL_Texture* g_tex = nullptr;
-SDL_Window* g_prev_focus = nullptr;  // the game's window when the menu opened: focus goes back there on close
+SDL_Window* g_prev_focus = nullptr;
 std::vector<uint32_t> g_px(size_t(kW) * kH);
 
 uint64_t now_ms() { return SDL_GetTicks(); }
-
 void show();
 void hide();
 
-// ---- drawing: a CPU RGBA buffer shown through a streaming texture ------------------------------------------------
+// ---- drawing: CPU RGBA buffer shown through a streaming texture ------------------------------------------------
 
 void px(int x, int y, uint32_t c) {
     if (x < 0 || y < 0 || x >= kW || y >= kH) return;
@@ -113,8 +104,8 @@ int text_width(const std::string& s, int scale) {
     return n * kFontW * scale;
 }
 
-// One glyph per character: the font is ASCII, so anything else (an accented nickname, for now) shows '?'.
-void text(int x, int y, const std::string& s, uint32_t c, int scale = 2) {
+// One glyph per character: the bitmap font is ASCII only.
+void text(int x, int y, const std::string& s, uint32_t c, int scale = 1) {
     int cx = x;
     for (size_t i = 0; i < s.size();) {
         unsigned char ch = (unsigned char)s[i];
@@ -133,163 +124,220 @@ void text(int x, int y, const std::string& s, uint32_t c, int scale = 2) {
 
 std::string fit(const std::string& s, int max_px, int scale) {
     int max_chars = max_px / (kFontW * scale);
+    if (max_chars <= 0) return {};
     int n = 0;
     size_t i = 0;
     for (; i < s.size() && n < max_chars; i += utf8_len((unsigned char)s[i])) n++;
-    return s.substr(0, i);
+    if (i >= s.size()) return s;
+    if (max_chars <= 2) return std::string(size_t(max_chars), '.');
+    int keep = max_chars - 2;
+    int k = 0;
+    size_t cut = 0;
+    for (; cut < s.size() && k < keep; cut += utf8_len((unsigned char)s[cut])) k++;
+    return s.substr(0, cut) + "..";
 }
 
-void button(int x, int y, int w, int h, const std::string& label, int id, bool accent = false, int scale = 2) {
-    fill(x, y, w, h, accent ? kAccent : kPanelHi);
+void card(int x, int y, int w, int h, const std::string& title) {
+    fill(x, y, w, h, kCard);
+    frame_box(x, y, w, h, kBorder);
+    fill(x, y, 3, h, kAccent);
+    text(x + 16, y + 14, title, kAccent, 1);
+}
+
+void button(int x, int y, int w, int h, const std::string& label, int id, bool accent = false, bool enabled = true) {
+    const uint32_t bg = accent ? kAccent : (enabled ? kCardHi : kCard);
+    const uint32_t fg = accent ? kDark : (enabled ? kText : kDim);
+    fill(x, y, w, h, bg);
     frame_box(x, y, w, h, accent ? kAccent : kBorder);
-    text(x + (w - text_width(label, scale)) / 2, y + (h - kFontH * scale) / 2, label, accent ? 0xFF101014 : kText,
-         scale);
-    g.hits.push_back({float(x), float(y), float(w), float(h), id});
+    text(x + (w - text_width(label, 1)) / 2, y + (h - kFontH) / 2, label, fg, 1);
+    if (enabled) g.hits.push_back({float(x), float(y), float(w), float(h), id});
 }
 
-void tab_button(int x, int y, int w, const std::string& label, bool active, int id) {
-    fill(x, y, w, 34, active ? kAccent : kPanel);
-    frame_box(x, y, w, 34, active ? kAccent : kBorder);
-    text(x + (w - text_width(label, 2)) / 2, y + 9, label, active ? 0xFF101014 : kDim, 2);
-    g.hits.push_back({float(x), float(y), float(w), 34.0f, id});
+void pill(int x, int y, const std::string& label, uint32_t color) {
+    const int w = text_width(label, 1) + 16;
+    fill(x, y, w, 22, kCardHi);
+    frame_box(x, y, w, 22, color);
+    text(x + 8, y + 7, label, color, 1);
 }
 
 void set_status(const std::string& s, bool ok = true) {
     g.status = s;
     g.status_color = ok ? kGood : kBad;
-    g.status_until = now_ms() + 5000;
+    g.status_until = now_ms() + 4500;
     g.dirty = true;
 }
 
-std::string short_uid(const UserInfo& u) {
-    char b[32];
-    std::snprintf(b, sizeof b, "%016llx", (unsigned long long)u.hi);
-    return std::string(b + 8);  // the low half is enough to tell users apart in the menu
+// ---- panels ---------------------------------------------------------------------------------------------------
+
+std::string slot_summary() {
+    char b[64];
+    std::snprintf(b, sizeof b, "Teclado J%d  /  Mando J%d", nx::keyboard_slot(), nx::gamepad_slot());
+    return b;
 }
 
-// ---- the two tabs ------------------------------------------------------------------------------------------------
-
-void draw_user_tab() {
-    auto users = users_all();
-    UserInfo boot = user_boot();
-    if (users.empty()) {
-        text(16, 96, "users.txt no tiene usuarios.", kBad, 2);
-        return;
+std::string layout_summary() {
+    switch (nx::plat::controller_layout()) {
+    case 0: return "Mando Nintendo / Switch";
+    case 1: return "Mando Xbox / PC";
+    case 2: return "Mando PlayStation";
+    default: return "Teclado";
     }
-    if (g.sel_user < 0 || size_t(g.sel_user) >= users.size()) g.sel_user = 0;
-
-    text(16, 96, "Usuario activo: " + boot.nickname, kText, 2);
-    text(16, 122, "Nombre del usuario elegido (max. 31):", kDim, 1);
-
-    fill(16, 138, kW - 32, 44, kPanel);
-    frame_box(16, 138, kW - 32, 44, g.name_focus ? kAccent : kBorder);
-    text(26, 152, g.name, kText, 2);
-    if (g.name_focus && g.blink) fill(27 + text_width(g.name, 2), 152, 3, 18, kAccent);
-    std::string count = std::to_string(g.name.size()) + "/31";
-    text(kW - 24 - text_width(count, 1), 158, count, kDim, 1);
-
-    text(16, 192, "ENTER guarda - ESC deshace - Backspace borra", kDim, 1);
-    text(16, 218, "Usuarios (clic para editar):", kDim, 1);
-
-    for (size_t i = 0; i < users.size(); i++) {
-        int y = 240 + int(i) * 32;
-        bool sel = int(i) == g.sel_user;
-        bool boot_user = users[i].lo == boot.lo && users[i].hi == boot.hi;
-        fill(16, y, kW - 32, 30, sel ? kPanelHi : kPanel);
-        if (sel) frame_box(16, y, kW - 32, 30, kAccent);
-        text(24, y + 7, boot_user ? "*" : " ", kAccent, 2);
-        text(48, y + 7, std::to_string(i + 1) + ".", kDim, 2);
-        text(112, y + 7, users[i].nickname, kText, 2);
-        std::string uid = short_uid(users[i]);
-        text(kW - 24 - text_width(uid, 1), y + 11, uid, kDim, 1);
-        g.hits.push_back({16, float(y), float(kW - 32), 30, kHitUserBase + int(i)});
-    }
-
-    button(16, 516, 150, 36, "GUARDAR", kHitSaveName, true);
-    button(182, 516, 150, 36, "DESHACER", kHitRevertName);
-    button(kW - 146, 516, 130, 34, "CERRAR", kHitCloseUser);
 }
 
-void draw_keys_tab() {
-    const int rows = (int(kKeyActionCount) + 1) / 2;
-    for (int i = 0; i < int(kKeyActionCount); i++) {
-        KeyAction a = KeyAction(i);
-        bool capture = g.capture == i;
-        int x = (i / rows) ? 408 : 16;
-        int y = 96 + (i % rows) * 38;
-        fill(x, y, 376, 36, kPanel);
-        frame_box(x, y, 376, 36, capture ? kAccent : kBorder);
-        text(x + 10, y + 4, key_action_display(a), kText, 2);
-        if (capture) {
-            text(x + 10, y + 23, "Pulsa la tecla nueva... ESC cancela", kAccent, 1);
-        } else {
-            auto keys = keymap_keys(a);
-            std::string s;
-            for (uint32_t sc : keys) {
-                if (!s.empty()) s += ", ";
-                s += key_scancode_display(sc);
-            }
-            if (s.empty()) s = "(sin tecla)";
-            text(x + 10, y + 23, fit(s, 240, 1), keys.empty() ? kBad : kDim, 1);
+void draw_performance(int x, int y, int w, int h) {
+    card(x, y, w, h, "RENDIMIENTO");
+    const bool fps_on = nx::nvn::fps_overlay_wanted();
+    pill(x + 16, y + 42, fps_on ? "ACTIVO" : "OCULTO", fps_on ? kGood : kDim);
+    text(x + 16, y + 78, "Contador de FPS en pantalla", kText, 1);
+    if (fps_on) {
+        const uint32_t rate = nx::nvn::fps_overlay_rate();
+        char b[48];
+        if (rate) std::snprintf(b, sizeof b, "%u FPS (ultimo segundo)", rate);
+        else std::snprintf(b, sizeof b, "Midiendo...");
+        text(x + 16, y + 98, b, kGood, 1);
+    } else {
+        text(x + 16, y + 98, "Activalo para ver los FPS sobre el juego.", kDim, 1);
+    }
+    button(x + 16, y + h - 46, w - 32, 30, fps_on ? "DESACTIVAR CONTADOR DE FPS" : "ACTIVAR CONTADOR DE FPS",
+           kHitFps, !fps_on);
+}
+
+nx::ost::PingSnapshot current_ping() {
+    if (nx::netplay::active() && !nx::netplay::session_over()) {
+        nx::ost::PingSnapshot p;
+        p.peer = true;
+        const uint64_t rtt = nx::netplay::rtt_ns();
+        if (rtt) {
+            p.has_rtt = true;
+            p.rtt_ms = int((rtt + 500'000ull) / 1'000'000ull);
+            p.last_rtt_ns = nx::plat::monotonic_ns();
         }
-        button(x + 376 - 116, y + 6, 108, 24, "CAMBIAR", kHitActionBase + i, capture, 1);
+        return p;
     }
-
-    button(16, 516, 170, 36, "POR DEFECTO", kHitDefaults);
-    button(202, 516, 150, 36, "RECARGAR", kHitReload);
-    button(kW - 146, 516, 130, 34, "CERRAR", kHitCloseKeys);
-    text(16, 560, "Los cambios se guardan en keymap.txt al instante.", kDim, 1);
+    return nx::ost::ping_snapshot();
 }
 
-void draw_keys2_tab() {
-    const int rows = (int(kKeyActionCount) + 1) / 2;
-    for (int i = 0; i < int(kKeyActionCount); i++) {
-        KeyAction a = KeyAction(i);
-        bool capture = g.capture == i;
-        int x = (i / rows) ? 408 : 16;
-        int y = 96 + (i % rows) * 38;
-        fill(x, y, 376, 36, kPanel);
-        frame_box(x, y, 376, 36, capture ? kAccent : kBorder);
-        text(x + 10, y + 4, key_action_display(a), kText, 2);
-        if (capture) {
-            text(x + 10, y + 23, "Pulsa la tecla nueva... ESC cancela", kAccent, 1);
-        } else {
-            auto keys = keymap2_keys(a);
-            std::string s;
-            for (uint32_t sc : keys) {
-                if (!s.empty()) s += ", ";
-                s += key_scancode_display(sc);
-            }
-            if (s.empty()) s = "(sin tecla)";
-            text(x + 10, y + 23, fit(s, 240, 1), keys.empty() ? kBad : kDim, 1);
-        }
-        button(x + 376 - 116, y + 6, 108, 24, "CAMBIAR", kHitActionBase2 + i, capture, 1);
+void draw_ping_card(int x, int y, int w, int h) {
+    card(x, y, w, h, "LATENCIA P2P");
+    const nx::ost::PingSnapshot p = current_ping();
+    std::string big;
+    uint32_t color = kDim;
+    if (!p.peer) {
+        big = "SIN CONEXION";
+    } else if (!p.has_rtt) {
+        big = "MIDIENDO...";
+        color = kInfo;
+    } else {
+        big = std::to_string(p.rtt_ms) + " ms";
+        color = p.rtt_ms <= 70 ? kGood : (p.rtt_ms <= 150 ? kWarn : kBad);
+    }
+    const int big_scale = text_width(big, 3) <= w - 110 ? 3 : 2;
+    text(x + 18, y + 48, big, color, big_scale);
+
+    // Signal bars: fewer filled bars as latency grows.
+    int bars = 4;
+    if (p.peer && p.has_rtt) {
+        if (p.rtt_ms > 180) bars = 1;
+        else if (p.rtt_ms > 120) bars = 2;
+        else if (p.rtt_ms > 60) bars = 3;
+    } else if (!p.peer) {
+        bars = 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        const int bh = 8 + i * 6;
+        const int bx = x + w - 62 + i * 11;
+        fill(bx, y + 86 - bh, 7, bh, i < bars ? color : kBorder);
     }
 
-    button(16, 516, 170, 36, "POR DEFECTO", kHitDefaults2);
-    button(202, 516, 150, 36, "RECARGAR", kHitReload2);
-    button(kW - 146, 516, 130, 34, "CERRAR", kHitCloseKeys2);
-    text(16, 560, "Los cambios se guardan en keymap2.txt al instante.", kDim, 1);
+    std::string sub;
+    uint32_t sub_color = kDim;
+    if (!p.peer) {
+        sub = "Esperando a un rival en una partida P2P.";
+    } else if (!p.has_rtt) {
+        sub = "Rival detectado, esperando respuesta al ping.";
+    } else {
+        const uint64_t age_ms =
+            p.last_rtt_ns && nx::plat::monotonic_ns() > p.last_rtt_ns ? (nx::plat::monotonic_ns() - p.last_rtt_ns) / 1'000'000ull : 0;
+        sub = std::string("Ida y vuelta con el otro jugador") +
+              (age_ms > 1500 ? " (hace " + std::to_string(age_ms / 1000) + " s)" : "");
+        if (p.rtt_ms <= 70) sub_color = kGood;
+        else if (p.rtt_ms <= 150) sub_color = kWarn;
+        else sub_color = kBad;
+    }
+    text(x + 18, y + 108, fit(sub, w - 36, 1), sub_color, 1);
+    text(x + 18, y + 132, "PING/PONG interno; también en pantalla.", kDim, 1);
+}
+
+void draw_tools_card(int x, int y, int w, int h) {
+    card(x, y, w, h, "HERRAMIENTAS");
+    const bool fs = nx::plat::window_fullscreen();
+    text(x + 16, y + 42, fs ? "Ventana: pantalla completa" : "Ventana: modo ventana", kText, 1);
+    button(x + 16, y + 64, w - 32, 30, fs ? "VOLVER A VENTANA (F11)" : "PANTALLA COMPLETA (F11)", kHitFullscreen);
+    button(x + 16, y + 102, w - 32, 30, "COPIAR DIAGNOSTICO", kHitCopy);
+    text(x + 16, y + h - 24, "Copia FPS, ping, ranuras y ventana.", kDim, 1);
+}
+
+std::string diagnostic_text() {
+    uint32_t ww = 0, wh = 0;
+    nx::plat::window_size(ww, wh);
+    const nx::ost::PingSnapshot p = current_ping();
+    char ping[64];
+    if (!p.peer) std::snprintf(ping, sizeof ping, "sin conexion P2P");
+    else if (!p.has_rtt) std::snprintf(ping, sizeof ping, "midiendo");
+    else std::snprintf(ping, sizeof ping, "%d ms", p.rtt_ms);
+    const UserInfo u = nx::user_boot();
+    std::string s;
+    s += "P4AU diagnostico\n";
+    s += "Usuario: " + (u.nickname.empty() ? std::string("(ninguno)") : u.nickname) + "\n";
+    s += "Controles: " + slot_summary() + "\n";
+    s += "Entrada detectada: " + layout_summary() + "\n";
+    s += "FPS overlay: " + std::string(nx::nvn::fps_overlay_wanted() ? "activado" : "desactivado");
+    if (nx::nvn::fps_overlay_wanted() && nx::nvn::fps_overlay_rate())
+        s += " (" + std::to_string(nx::nvn::fps_overlay_rate()) + " fps)";
+    s += "\n";
+    s += std::string("Ping P2P: ") + ping + "\n";
+    s += "Ventana: " + std::to_string(ww) + "x" + std::to_string(wh) +
+         (nx::plat::window_fullscreen() ? " (pantalla completa)" : " (ventana)") + "\n";
+    s += "Datos: " + nx::plat::data_root() + "\n";
+    return s;
+}
+
+void draw_info_card(int x, int y, int w, int h) {
+    card(x, y, w, h, "SESION Y CONTROLES");
+    const UserInfo u = nx::user_boot();
+    uint32_t ww = 0, wh = 0;
+    nx::plat::window_size(ww, wh);
+    text(x + 16, y + 42, fit("Usuario: " + (u.nickname.empty() ? std::string("(ninguno)") : u.nickname), w - 32, 1),
+         kText, 1);
+    text(x + 16, y + 62, fit("Ranuras: " + slot_summary(), w - 32, 1), kText, 1);
+    text(x + 16, y + 82, fit("Entrada: " + layout_summary(), w - 32, 1), kText, 1);
+    const std::string win = ww && wh ? "Ventana: " + std::to_string(ww) + " x " + std::to_string(wh)
+                                     : std::string("Ventana: sin ventana (headless)");
+    text(x + 16, y + 102, fit(win, w - 32, 1), kDim, 1);
+    text(x + 16, y + 128, "Mapas PC: keymap.txt / gamepad.txt.", kDim, 1);
+    text(x + 16, y + 148, "Ranura del mando: controls.txt.", kDim, 1);
 }
 
 void build_frame() {
     g.hits.clear();
     fill(0, 0, kW, kH, kBg);
-    text(16, 14, "P4AU - MENU DEBUG", kAccent, 2);
-    std::string hint = "F1 cierra";
-    text(kW - 16 - text_width(hint, 1), 20, hint, kDim, 1);
-    bool fps = nx::nvn::fps_overlay_wanted();
-    button(kW - 16 - text_width(hint, 1) - 12 - 190, 10, 190, 26, fps ? "FPS: ACTIVADO" : "FPS: DESACTIVADO",
-           kHitFpsToggle, fps, 1);
-    tab_button(16, 50, 150, "USUARIO", g.tab == 0, kHitTabUser);
-    tab_button(178, 50, 150, "TECLADO", g.tab == 1, kHitTabKeys);
-    tab_button(340, 50, 150, "TECLADO P2", g.tab == 2, kHitTabKeys2);
+    fill(24, 20, 4, 34, kAccent);
+    text(40, 20, "P4AU  /  DIAGNOSTICO", kAccent, 2);
+    text(40, 44, "Panel de pruebas y estado de la sesion", kDim, 1);
+    pill(kW - 100, 24, "F1", kAccent);
 
-    if (g.tab == 0) draw_user_tab(); else if (g.tab == 1) draw_keys_tab(); else draw_keys2_tab();
+    draw_performance(24, 78, 354, 166);
+    draw_ping_card(402, 78, 354, 166);
+    draw_info_card(24, 260, 354, 210);
+    draw_tools_card(402, 260, 354, 210);
 
-    fill(0, kH - 24, kW, 24, kPanel);
-    if (!g.status.empty() && now_ms() < g.status_until) text(16, kH - 19, g.status, g.status_color, 1);
-    else text(16, kH - 19, "Pestanas: clic arriba. F1 cierra el menu.", kDim, 1);
+    fill(0, kH - 58, kW, 58, kCard);
+    fill(0, kH - 58, kW, 1, kBorder);
+    if (!g.status.empty() && now_ms() < g.status_until)
+        text(24, kH - 38, g.status, g.status_color, 1);
+    else
+        text(24, kH - 38, "Clic en las opciones del panel. F1 cierra.", kDim, 1);
+    button(kW - 124, kH - 46, 100, 28, "CERRAR", kHitClose);
 }
 
 void dump_ppm(const std::string& path) {
@@ -313,163 +361,30 @@ void present() {
     }
 }
 
-// ---- state changes -----------------------------------------------------------------------------------------------
+// ---- actions --------------------------------------------------------------------------------------------------
 
-void ensure_keymap() {
-    if (keymap_entries().empty()) {
-        keymap_reset_defaults();
-        keymap_load(plat::data_root() + "/keymap.txt");
-    }
-    if (keymap2_entries().empty()) {
-        keymap2_reset_defaults();
-        keymap2_load(plat::data_root() + "/keymap2.txt");
-    }
-}
-
-void load_name() {
-    auto users = users_all();
-    if (users.empty()) {
-        g.name.clear();
-        return;
-    }
-    if (g.sel_user < 0 || size_t(g.sel_user) >= users.size()) g.sel_user = 0;
-    g.name = users[size_t(g.sel_user)].nickname;
-    g.name_focus = true;
-    g.dirty = true;
-}
-
-void save_name() {
-    auto users = users_all();
-    if (users.empty() || g.sel_user < 0 || size_t(g.sel_user) >= users.size()) return;
-    UserInfo u = users[size_t(g.sel_user)];
-    if (user_rename(u.lo, u.hi, g.name))
-        set_status("Nombre guardado en users.txt", true);
-    else
-        set_status("No se pudo guardar el nombre", false);
-    load_name();
-}
-
-void save_keymap() {
-    bool ok = keymap_save(plat::data_root() + "/keymap.txt");
-    set_status(ok ? "keymap.txt guardado" : "ERROR: no se pudo escribir keymap.txt", ok);
-}
-
-void save_keymap2() {
-    bool ok = keymap2_save(plat::data_root() + "/keymap2.txt");
-    set_status(ok ? "keymap2.txt guardado" : "ERROR: no se pudo escribir keymap2.txt", ok);
-}
-
-void assign_capture(uint32_t scancode) {
-    if (g.capture < 0) return;
-    KeyAction a = KeyAction(g.capture);
-    keymap_assign(a, scancode);
-    save_keymap();
-    std::string msg = std::string(key_action_display(a)) + " -> " + key_scancode_display(scancode);
-    set_status(msg, true);
-    g.capture = -1;
-}
-
-void assign_capture2(uint32_t scancode) {
-    if (g.capture < 0) return;
-    KeyAction a = KeyAction(g.capture);
-    keymap2_assign(a, scancode);
-    save_keymap2();
-    std::string msg = std::string(key_action_display(a)) + " -> " + key_scancode_display(scancode);
-    set_status(msg, true);
-    g.capture = -1;
-}
-
-void text_input(const char* s) {
-    if (g.tab != 0 || !g.name_focus || !s) return;
-    for (size_t i = 0; s[i];) {
-        size_t len = utf8_len((unsigned char)s[i]);
-        // Control characters are never part of a nickname; 31 bytes is users.txt's own limit.
-        if ((unsigned char)s[i] >= 32 && g.name.size() + len <= 31) g.name.append(s + i, len);
-        i += len;
-    }
-    g.dirty = true;
-}
-
-void key_down(uint32_t scancode, bool repeat) {
-    if (scancode == SDL_SCANCODE_F1) {  // F1 always closes, from either window
+void activate(int id) {
+    if (id == kHitClose) {
         hide();
         return;
     }
-    if (g.capture >= 0) {
-        if (scancode == SDL_SCANCODE_ESCAPE) {
-            g.capture = -1;
-            set_status("Asignacion cancelada", true);
-            return;
-        }
-        if (repeat || scancode == SDL_SCANCODE_UNKNOWN || scancode >= SDL_SCANCODE_COUNT) return;
-        if (g.tab == 1) assign_capture(scancode);
-        else if (g.tab == 2) assign_capture2(scancode);
-        return;
-    }
-    if (g.tab == 0 && g.name_focus) {
-        if (scancode == SDL_SCANCODE_BACKSPACE) {
-            if (!g.name.empty()) {
-                size_t b = g.name.size() - 1;
-                while (b > 0 && ((unsigned char)g.name[b] & 0xC0) == 0x80) b--;
-                g.name.resize(b);
-            }
-            g.dirty = true;
-        } else if (scancode == SDL_SCANCODE_RETURN) {
-            save_name();
-        } else if (scancode == SDL_SCANCODE_ESCAPE) {
-            load_name();
-            set_status("Nombre deshecho", true);
-        }
-    }
-}
-
-void activate(int id) {
-    if (id == kHitFpsToggle) {
+    if (id == kHitFps) {
         bool on = !nx::nvn::fps_overlay_wanted();
         nx::nvn::set_fps_overlay(on);
         nx::nvn::present_pass_refresh();  // the overlay needs the present pass: remake the swapchain
         set_status(on ? "Contador de FPS activado" : "Contador de FPS desactivado", true);
-        g.dirty = true;
         return;
     }
-    if (id == kHitTabUser) { g.tab = 0; load_name(); g.dirty = true; return; }
-    if (id == kHitTabKeys) { g.tab = 1; g.capture = -1; g.dirty = true; return; }
-    if (id == kHitTabKeys2) { g.tab = 2; g.capture = -1; g.dirty = true; return; }
-    if (id == kHitSaveName) { save_name(); return; }
-    if (id == kHitRevertName) { load_name(); set_status("Nombre deshecho", true); return; }
-    if (id == kHitCloseUser || id == kHitCloseKeys || id == kHitCloseKeys2) {
-        hide();
+    if (id == kHitFullscreen) {
+        nx::plat::toggle_fullscreen();
+        set_status(nx::plat::window_fullscreen() ? "Pantalla completa activada" : "Modo ventana activado", true);
         return;
     }
-    if (id == kHitDefaults) { keymap_reset_defaults(); save_keymap(); set_status("Mapa por defecto restaurado", true); return; }
-    if (id == kHitReload) {
-        keymap_reset_defaults();
-        keymap_load(plat::data_root() + "/keymap.txt");
-        set_status("keymap.txt recargado", true);
+    if (id == kHitCopy) {
+        const std::string s = diagnostic_text();
+        if (SDL_SetClipboardText(s.c_str())) set_status("Diagnostico copiado al portapapeles", true);
+        else set_status("No se pudo copiar el diagnostico", false);
         return;
-    }
-    if (id == kHitDefaults2) { keymap2_reset_defaults(); save_keymap2(); set_status("Mapa P2 por defecto restaurado", true); return; }
-    if (id == kHitReload2) {
-        keymap2_reset_defaults();
-        keymap2_load(plat::data_root() + "/keymap2.txt");
-        set_status("keymap2.txt recargado", true);
-        return;
-    }
-    if (id >= kHitUserBase && id < kHitUserBase + int(kMaxUsers)) {
-        g.sel_user = id - kHitUserBase;
-        load_name();
-        return;
-    }
-    if (id >= kHitActionBase && id < kHitActionBase + int(kKeyActionCount)) {
-        g.capture = id - kHitActionBase;
-        set_status(std::string("Rebind: ") + key_action_display(KeyAction(g.capture)) + " - pulsa la tecla", true);
-        g.dirty = true;
-        return;
-    }
-    if (id >= kHitActionBase2 && id < kHitActionBase2 + int(kKeyActionCount)) {
-        g.capture = id - kHitActionBase2;
-        set_status(std::string("Rebind P2: ") + key_action_display(KeyAction(g.capture)) + " - pulsa la tecla", true);
-        g.dirty = true;
     }
 }
 
@@ -482,18 +397,29 @@ void click(float mx, float my) {
     }
 }
 
+void key_down(uint32_t scancode) {
+    if (scancode == SDL_SCANCODE_F1 || scancode == SDL_SCANCODE_ESCAPE) {
+        hide();
+        return;
+    }
+    if (scancode == SDL_SCANCODE_F11) {
+        activate(kHitFullscreen);
+    } else if (scancode == SDL_SCANCODE_F2) {
+        activate(kHitFps);
+    }
+}
+
 void show() {
     if (g.visible) return;
-    ensure_keymap();
     g.visible = true;
-    g.capture = -1;
     g.dirty = true;
     g.last_frame = 0;
     g.dumped = false;
+    g.status.clear();
 
-    if (!plat::headless()) {
+    if (!nx::plat::headless()) {
         if (!g_win) {
-            g_win = SDL_CreateWindow("P4AU - Menu debug (F1)", kW, kH,
+            g_win = SDL_CreateWindow("P4AU - Diagnostico (F1)", kW, kH,
                                      SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
             if (!g_win) {
                 nx::log("debug_menu: SDL_CreateWindow: %s", SDL_GetError());
@@ -528,26 +454,18 @@ void show() {
         SDL_ShowWindow(g_win);
         g_prev_focus = SDL_GetKeyboardFocus();
         SDL_RaiseWindow(g_win);
-        SDL_StartTextInput(g_win);
     }
-
-    load_name();
-    nx::log("debug_menu: open (%s)", plat::headless() ? "headless" : "window");
-    set_status("Los cambios de teclas se guardan al instante. F1 cierra.", true);
+    nx::log("debug_menu: open (%s)", nx::plat::headless() ? "headless" : "window");
 }
 
 void hide() {
     if (!g.visible) return;
     g.visible = false;
-    g.capture = -1;
-    if (g_prev_focus) {  // give the keyboard back to the game before hiding the menu
+    if (g_prev_focus) {
         SDL_RaiseWindow(g_prev_focus);
         g_prev_focus = nullptr;
     }
-    if (g_win) {
-        SDL_StopTextInput(g_win);
-        SDL_HideWindow(g_win);
-    }
+    if (g_win) SDL_HideWindow(g_win);
     nx::log("debug_menu: close");
 }
 
@@ -569,10 +487,7 @@ bool menu_event(const SDL_Event& e) {
         }
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
-        if (g_win && e.window.windowID == g_win_id) {
-            SDL_StartTextInput(g_win);
-            g.dirty = true;
-        }
+        if (g_win && e.window.windowID == g_win_id) g.dirty = true;
         return false;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (g_win && e.button.windowID == g_win_id) {
@@ -582,13 +497,7 @@ bool menu_event(const SDL_Event& e) {
         break;
     case SDL_EVENT_KEY_DOWN:
         if (g_win && e.key.windowID == g_win_id) {
-            key_down(e.key.scancode, e.key.repeat);
-            return true;
-        }
-        break;
-    case SDL_EVENT_TEXT_INPUT:
-        if (g_win && e.text.windowID == g_win_id) {
-            text_input(e.text.text);
+            if (!e.key.repeat) key_down(e.key.scancode);
             return true;
         }
         break;
@@ -607,28 +516,14 @@ void menu_poll() {
     if (!g.visible) return;
 
     uint64_t t = now_ms();
-    bool blink = ((t / 500) & 1) != 0;
-    if (blink != g.blink) {
-        g.blink = blink;
-        g.dirty = true;
-    }
-
-    // Test hook: NX_DEBUG_MENU_DUMP=<dir> writes all tabs as PPM once, even headless, so the layout can be checked
-    // without a screen (tools/frames.py turns them into PNG).
     if (const char* dir = std::getenv("NX_DEBUG_MENU_DUMP"); dir && !g.dumped) {
         g.dumped = true;
-        int keep = g.tab;
-        for (int tab = 0; tab < 3; tab++) {
-            g.tab = tab;
-            build_frame();
-            const char* names[3] = {"/menu_user.ppm", "/menu_keys.ppm", "/menu_keys2.ppm"};
-            dump_ppm(std::string(dir) + names[tab]);
-        }
-        g.tab = keep;
+        build_frame();
+        dump_ppm(std::string(dir) + "/menu_diag.ppm");
         g.dirty = true;
     }
 
-    if (g.dirty || (g_ren && t - g.last_frame >= 33)) {
+    if (g.dirty || (g_ren && t - g.last_frame >= 200)) {
         present();
         g.last_frame = t;
         g.dirty = false;

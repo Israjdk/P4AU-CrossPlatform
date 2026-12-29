@@ -81,6 +81,14 @@ if(NX_TESTS AND NOT ANDROID)
     add_test(NAME keymap COMMAND keymap_test)
 endif()
 
+# Private rollback-netplay relay (tools/netplay_relay): pairs host/client by room and forwards NXNP with optional
+# latency/jitter, for local tests or a server without opening ports between peers.
+if(UNIX AND NOT ANDROID)
+    add_executable(netplay_relay tools/netplay_relay/relay.cpp)
+    target_include_directories(netplay_relay PRIVATE runtime/src/netplay)
+    target_compile_options(netplay_relay PRIVATE -Wall -Wextra)
+endif()
+
 # Without the generated code (a checkout with no game data) only the tests above are built.
 file(GLOB NX_GEN_PROBE "${NX_GEN_DIR}/main/*.cpp")
 if(NOT NX_GEN_PROBE AND NOT NX_NCE)
@@ -169,6 +177,10 @@ set(NX_RUNTIME_SOURCES
     runtime/src/perf_hint.cpp
     runtime/src/frame_stats.cpp
     runtime/src/write_watch.cpp
+    runtime/src/netplay/determinism.cpp
+    runtime/src/netplay/snapshot.cpp
+    runtime/src/netplay/rewind.cpp
+    runtime/src/netplay/netplay.cpp
     runtime/src/nvn/nvn_caps.cpp
     runtime/src/nvn/nvn_renderpass.cpp
     runtime/src/nvn/nvn_gpu_busy.cpp

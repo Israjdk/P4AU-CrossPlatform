@@ -14,6 +14,7 @@ namespace fs = std::filesystem;
 #include <nx/runtime.h>
 
 #include "kernel.h"
+#include "netplay/netplay.h"
 #include "optimization.h"
 #include "platform.h"
 
@@ -243,6 +244,8 @@ void boot() {
         set_tls_template(tdata, tdata_end);
         log("main .tdata: %llu bytes", (unsigned long long)(tdata_end - tdata));
     }
+    // Rollback netplay: handshake + seed exchange before the guest's first instruction.
+    netplay::start();
     uint32_t main_thread = create_main_thread(16ull << 20);
     CPU& c = current_cpu();
     c.x[0] = main_thread;

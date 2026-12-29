@@ -15,6 +15,8 @@ private/venv/bin/python tools/p4au_dedicated_server.py
 ```
 
 - Servidor NEX: TCP `8080` (y UDP `10025/10125/33334/33335` para NAT check/probes).
+- Relay UDP de rollback netplay beta: UDP `27016` (`relay_enabled`/`relay_port`; ver
+  [netplay-rollback.md](netplay-rollback.md)).
 - Panel web: `http://127.0.0.1:8081/` · estado público: `http://127.0.0.1:8081/status`.
 - Configuración: `private/p4au/dedicated_server.json` (se crea/actualiza al arrancar).
 - SQLite: `private/p4au/dedicated.db` (cuentas, sesiones, baneos, DataStore, rankings, referee y auditoría).
@@ -25,7 +27,9 @@ script Python que se abre sin compilar y muestra un panel oscuro moderno (`dashb
 o navegador por defecto) con las secciones Jugar, Online, Cuenta, Instalar y Compilar; los selectores de archivos y
 el progreso usan diálogos nativos del escritorio. Configura el servidor privado (Servidor NEX / NNCS 1 / NNCS 2, por
 defecto `189.49.111.202:8080`, `189.49.111.202:10025`, `189.49.111.202:10025`) y una **cuenta del servidor** opcional (iniciar
-sesión / crear cuenta / cerrar sesión). Al pulsar Jugar exporta `NX_NET_DNS` y siempre `NX_NEX_PID`: el PID de la
+sesión / crear cuenta / cerrar sesión). En la pestaña Online también está la tarjeta **Rollback netplay (beta)** para
+crear/unirse a una sala por el relay UDP (ver [netplay-rollback.md](netplay-rollback.md)). Al pulsar Jugar exporta
+`NX_NET_DNS` y siempre `NX_NEX_PID`: el PID de la
 cuenta si hay sesión, o un PID genérico aleatorio de 62 bits generado una vez por instalación (`local_pid`) para que
 PC y teléfono no se expulsen entre sí. **Probar conexión** comprueba HTTP `/api/community` y hace probes UDP reales a
 ambos NNCS en el puerto 10025; **Abrir panel web** abre `http://127.0.0.1:8081/`. La instalación del juego pide solo
@@ -50,6 +54,7 @@ Requisitos de red para que el online funcione fuera de localhost:
 TCP 8080            servidor NEX/WebSocket y API de cuentas del juego
 UDP 10025,10125     NAT check NNCS (en las dos IPs de nncs_ips)
 UDP 33334,33335     sinkholes/probes NNCS
+UDP 27016           relay de rollback netplay beta (relay_port; se puede desactivar con relay_enabled: false)
 TCP 8081            panel web (sólo si se expone; preferible SSH/Cloudflare Access)
 UDP P2P             tráfico de combate directo entre jugadores (NAT traversal)
 ```

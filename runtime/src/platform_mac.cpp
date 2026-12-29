@@ -154,6 +154,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
     pthread_attr_destroy(&a);
 }
 
+uint64_t thread_stack_top() { return 0; }
 void exit_thread() { pthread_exit(nullptr); }
 void exit_process(int code) { _exit(code); }
 
@@ -287,6 +288,19 @@ void window_size(uint32_t& w, uint32_t& h) {
 }
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
+
+void toggle_fullscreen() {
+    run_on_main([] {
+        if (!g_window) return;
+        const bool on = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
+        SDL_SetWindowFullscreen(g_window, !on);
+    });
+}
+
+bool window_fullscreen() {
+    return g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
 float default_render_scale() { return 1.0f; }
 
 // ---- input: first SDL gamepad + keyboard (sampled on the main thread) -----------------------------------------

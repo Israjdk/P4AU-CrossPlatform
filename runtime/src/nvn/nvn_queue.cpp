@@ -23,6 +23,8 @@
 #endif
 
 #include "diagnostics.h"
+#include "netplay/determinism.h"
+#include "netplay/rewind.h"
 #include "nvn.h"
 #include "nvn_ultrawide.h"
 #include "platform.h"
@@ -613,6 +615,11 @@ void WindowSetPresentInterval(CPU& c) {
 uint64_t pace_present(int interval) {
     static const bool off = std::getenv("NX_NO_FRAME_LIMIT") != nullptr;
     static uint64_t next = 0;
+    static const uint64_t test_period_ns = [] {
+        const char* e = std::getenv("NX_TEST_FRAME_MS");
+        return e && *e ? std::strtoull(e, nullptr, 10) * 1'000'000ull : 0ull;
+    }();
+    const uint64_t unit_ns = test_period_ns ? test_period_ns : display_period_ns();
     if (off || interval <= 0) {
         if (next == 0) next = plat::monotonic_ns();
         return 0;
@@ -624,7 +631,7 @@ uint64_t pace_present(int interval) {
         now = plat::monotonic_ns();
     }
 
-    uint64_t period = uint64_t(interval) * display_period_ns();
+    uint64_t period = uint64_t(interval) * unit_ns;
 
     // If the host was busy for more than one frame (or blocked), sleep one period instead of trying to catch up.
     // Normal jitter (now slightly > next) is handled by the sleep above and does not trigger this.
@@ -654,13 +661,16 @@ void QueuePresentTexture(CPU& c) {
     }
     plat::perf_hint_thread();
     if (work_from) plat::perf_hint_frame(int64_t(t_in - work_from));
+    // During a rollback re-simulation the frames between the rollback target and the present that triggered it are
+    // replayed at full speed: no pacing and no drawing (they would only show rewound states).
+    const bool replaying = rollback::in_replay();
     if (auto* w = get<Window>(c.x[1])) {
         // At most two presents queued: the game runs at most two frames ahead of the replay.
         static uint64_t queued[2] = {};
         static int next_slot = 0;
         const bool skipped = g_skip_next.load(std::memory_order_relaxed);
-        worker_wait(queued[next_slot]);
-        if (int(c.x[2]) >= 0 && size_t(c.x[2]) < w->textures.size()) {
+        if (!replaying) worker_wait(queued[next_slot]);
+        if (!replaying && int(c.x[2]) >= 0 && size_t(c.x[2]) < w->textures.size()) {
             uint64_t texture = w->textures[size_t(c.x[2])];
             std::array<int32_t, 4> crop{w->crop[0], w->crop[1], w->crop[2], w->crop[3]};
             if (skipped)
@@ -669,7 +679,7 @@ void QueuePresentTexture(CPU& c) {
                 queued[next_slot] = worker_run([texture, crop] { gpu_present(texture, crop.data()); });
             next_slot ^= 1;
         }
-        const uint64_t late = pace_present(w->interval);
+        const uint64_t late = replaying ? 0 : pace_present(w->interval);
         g_last_present_interval.store(std::max(1, w->interval), std::memory_order_relaxed);
         const int mode = frameskip_mode();
         g_skip_next = mode == 2 ? !skipped : mode == 1 && !skipped && late > display_period_ns() / 8;
@@ -694,6 +704,8 @@ void QueuePresentTexture(CPU& c) {
         log("nvn: frameskip: %llu of the last 600 frames not drawn", (unsigned long long)g_frames_skipped),
             g_frames_skipped = 0;
     g_frame++;
+    det::on_present();
+    rollback::on_present(c);
 }
 
 // (NVNwindow*, int x, int y, int width, int height): the part of the window textures shown. In handheld mode

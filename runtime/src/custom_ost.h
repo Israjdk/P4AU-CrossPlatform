@@ -17,6 +17,9 @@ namespace nx::ost {
 
 bool enabled();
 void init();
+// Hooks P4AU's Sound & Language screen (vtable methods, so it works in both recompiler and NCE builds) to add an
+// "OST Volume" slider row in its native style. Call once after the main module is loaded (game::after_init).
+void install_game_hooks(uint64_t main_base);
 // Called before the game's RomFS mounts are scanned: maps custom tracks to unused BGM slots and generates a
 // LayeredFS mod with the localized titles so they appear in the Main Menu BGM and battle BGM selectors.
 void prepare_fs_mods();

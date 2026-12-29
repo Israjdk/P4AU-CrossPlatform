@@ -155,7 +155,7 @@ button{cursor:pointer}
       <div class="mini">
         <div class="dotline"><span class="dot" id="sideDot"></span><span id="sideStatus">Comprobando…</span></div>
         <div class="sub" id="sideServer">—</div>
-        <div class="sub" id="sideVersion">Launcher v1.2.2</div>
+        <div class="sub" id="sideVersion">Launcher v1.2.3</div>
       </div>
       <button class="ghost" id="btnUpdate">Buscar actualización</button>
       <button class="ghost" id="btnQuit">Salir del launcher</button>
@@ -247,6 +247,20 @@ button{cursor:pointer}
           </div>
           <div class="probe" id="onlineProbe"></div>
           <div class="callout">En LAN: usa la IP del PC para el servidor y los NNCS (por ejemplo <span class="mono">192.168.18.22:8080</span> y <span class="mono">192.168.18.22:10025</span>). Recuerda permitir TCP 8080 y UDP 10025/10125/33334/33335 en el firewall del servidor.</div>
+        </div>
+        <div class="card">
+          <h2>Rollback netplay (beta)</h2>
+          <p class="lead">Combate 1 contra 1 con netcode rollback por UDP. Un jugador crea la sala (host) y el otro se une (cliente) usando el mismo relay y la misma sala.</p>
+          <div class="fields">
+            <div class="field wide"><label>Relay rollback (ip:puerto)</label><input id="inRbRelay" placeholder="189.49.111.202:27016"></div>
+            <div class="field"><label>Sala</label><input id="inRbRoom" maxlength="31" autocomplete="off" placeholder="sala1"></div>
+            <div class="field"><label>Mando local</label><select id="inRbPad"><option value="0">Teclado J1 / mando 1</option><option value="1">Mando 2 / teclado P2</option></select></div>
+          </div>
+          <div class="row" style="margin-top:15px">
+            <button class="btn accent" id="btnRbHost">Crear sala (host)</button>
+            <button class="btn accent" id="btnRbClient">Unirse (cliente)</button>
+          </div>
+          <div class="callout">Beta: al arrancar, el host navega los menús del juego hasta Versus / combate local (el cliente ve los mismos menús y elige su personaje con su pad). Durante el combate el audio se silencia para poder rebobinar; en menús suena normal. El relay por defecto usa UDP 27016 del servidor privado (debe estar permitido en el firewall).</div>
         </div>
         <div class="card">
           <h2>Jugador y PID</h2>
@@ -400,7 +414,7 @@ button{cursor:pointer}
           <div class="row" style="margin-top:14px">
             <button class="btn small" id="btnOpenOst">Abrir carpeta OST</button>
           </div>
-          <div class="callout">Añade archivos <span class="mono">.mp3</span>, <span class="mono">.wav</span> o <span class="mono">.hca</span> a <span class="mono" id="ostFolder">private/p4au/custom_ost</span>. Cada pista aparece como una opción extra en los selectores de música del juego (hasta 9 pistas; el orden se puede fijar en <span class="mono">playlist.txt</span>). Los .hca de CRI se decodifican directamente respetando su chunk de loop. Opcional: <span class="mono">NX_OST_VOLUME</span> (0–100) y <span class="mono">NX_OST_HCA_KEY</span> / <span class="mono">custom_ost/hca_key.txt</span> para HCA cifrados con otra clave.</div>
+          <div class="callout">Añade archivos <span class="mono">.mp3</span>, <span class="mono">.wav</span> o <span class="mono">.hca</span> a <span class="mono" id="ostFolder">private/p4au/custom_ost</span>. Cada pista aparece como una opción extra en los selectores de música del juego (hasta 9 pistas; el orden se puede fijar en <span class="mono">playlist.txt</span>). Los .hca de CRI se decodifican directamente respetando su chunk de loop. El volumen se ajusta dentro del juego en <b>Opciones → Sonido e idioma → Volumen del OST</b> y se guarda en <span class="mono">custom_ost/volume.txt</span>; si no existe, <span class="mono">NX_OST_VOLUME</span> (0–100) actúa como valor inicial. Opcional: <span class="mono">NX_OST_HCA_KEY</span> / <span class="mono">custom_ost/hca_key.txt</span> para HCA cifrados con otra clave.</div>
         </div>
       </section>
     </div>
@@ -479,6 +493,9 @@ function render(s){
   setVal('#inServer', s.server || '');
   setVal('#inNncs1', s.nncs1 || '');
   setVal('#inNncs2', s.nncs2 || '');
+  setVal('#inRbRelay', s.rb_relay || '');
+  setVal('#inRbRoom', s.rb_room || '');
+  if ($('#inRbPad')) $('#inRbPad').value = String(s.rb_local_pad === 1 ? 1 : 0);
   $('#onlineLocalPid').textContent = s.local_pid || '—';
   $('#onlinePid').textContent = effectivePid || '—';
   $('#onlinePidSource').textContent = hasAcct ? 'Cuenta del servidor' : 'PID genérico local';
@@ -509,7 +526,7 @@ function render(s){
   $('#buildStatus').textContent = s.prepared ? 'Código preparado' : 'Sin preparar';
   $('#buildExe').textContent = s.game_exe || '—';
   $('#logPath').textContent = s.log_path || '';
-  if ($('#sideVersion')) $('#sideVersion').textContent = 'Launcher v' + (s.version || '1.2.2');
+  if ($('#sideVersion')) $('#sideVersion').textContent = 'Launcher v' + (s.version || '1.2.3');
   const cards = (s.users || []).map((u, i) =>
     '<span class="usercard ' + (i === s.user_index ? 'active' : '') + '">' +
     '<button class="userselect" data-user="' + i + '"><span>' + (i + 1) + '</span> ' + esc(u) + '</button>' +
@@ -569,6 +586,26 @@ async function saveServer(){
   else toast(r.error || 'No se pudo guardar', 'bad');
 }
 $('#btnSaveServer').onclick = saveServer;
+
+async function playRollback(role){
+  if (busy) return;
+  const payload = {
+    rb_relay: $('#inRbRelay').value.trim(),
+    rb_room: $('#inRbRoom').value.trim(),
+    rb_local_pad: Number($('#inRbPad').value || 0),
+  };
+  busy = true;
+  try {
+    const saved = await api('/api/config', {method:'POST', body:JSON.stringify(payload)});
+    if (!saved.ok) { toast(saved.error || 'Configuración rollback inválida', 'bad'); return; }
+    render(saved);
+    const r = await api('/api/action', {method:'POST', body:JSON.stringify({action:'play_rollback_' + role})});
+    if (!r.ok) toast(r.error || 'No se pudo lanzar el juego', 'bad');
+  } catch(e) { toast('Error al lanzar rollback: ' + e, 'bad'); }
+  busy = false;
+}
+if ($('#btnRbHost')) $('#btnRbHost').onclick = () => playRollback('host');
+if ($('#btnRbClient')) $('#btnRbClient').onclick = () => playRollback('client');
 
 function syncOptControls(){
   const opt = $('#chkOptMode') && $('#chkOptMode').checked;

@@ -74,6 +74,70 @@ class LauncherUserTests(unittest.TestCase):
         self.assertEqual(state["users"][-1], "Nuevo")
         self.assertEqual(state["user_index"], 7)
 
+    def test_rollback_settings_and_env(self):
+        cfg = launcher.load_config()
+        state = launcher.dashboard_state(cfg)
+        self.assertEqual(state["rb_relay"], "189.49.111.202:27016")
+        self.assertEqual(state["rb_room"], "sala1")
+        self.assertEqual(state["rb_local_pad"], 0)
+        state = launcher.dashboard_save_settings(cfg, {"rb_relay": "192.168.1.5:27017", "rb_room": "vs",
+                                                       "rb_local_pad": 1})
+        self.assertEqual(state["rb_relay"], "192.168.1.5:27017")
+        self.assertEqual(state["rb_room"], "vs")
+        self.assertEqual(state["rb_local_pad"], 1)
+        cfg2 = launcher.load_config()
+        self.assertEqual(cfg2["rb_relay"], "192.168.1.5:27017")
+        with self.assertRaises(ValueError):
+            launcher.dashboard_save_settings(cfg, {"rb_relay": "sin-puerto"})
+        # Changing the NEX server keeps a custom relay but updates the derived default.
+        cfg3 = launcher.load_config()
+        cfg3["rb_relay"] = "189.49.111.202:27016"
+        state = launcher.dashboard_save_settings(cfg3, {"server": "10.0.0.2:8080"})
+        self.assertEqual(state["rb_relay"], "10.0.0.2:27016")
+
+        # play_game('host') exports the rollback variables and strips inherited ones on a normal launch.
+        rom = self.data / "rom.nsp"
+        upd = self.data / "upd.nsp"
+        keys = self.data / "prod.keys"
+        for p in (rom, upd, keys):
+            p.write_bytes(b"x")
+        exe = self.data / "build" / "p4au"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        cfg3 = launcher.load_config()
+        cfg3.update({"last_rom": str(rom), "last_update": str(upd), "last_keys": str(keys),
+                     "rb_relay": "10.0.0.2:27016", "rb_room": "vs", "rb_local_pad": 1})
+        captured = []
+
+        class FakeProc:
+            def wait(self):
+                return 0
+
+        old = (launcher.GAME_EXE, launcher.subprocess.Popen, launcher.os.environ.copy)
+        launcher.GAME_EXE = exe
+        launcher.subprocess.Popen = lambda cmd, env=None, **kw: (captured.append(env), FakeProc())[1]
+        try:
+            class DummyUI:
+                def error(self, *a):
+                    raise AssertionError(a)
+
+            import os as real_os
+            real_os.environ["NX_NET_HOST"] = "old"
+            launcher.play_game(DummyUI(), cfg3, "client")
+            env = captured[-1]
+            self.assertEqual(env["NX_NET_RELAY"], "10.0.0.2:27016")
+            self.assertEqual(env["NX_NET_ROOM"], "vs")
+            self.assertEqual(env["NX_NET_JOIN"], "1")
+            self.assertEqual(env["NX_NET_LOCAL_PAD"], "1")
+            self.assertNotIn("NX_NET_HOST", env)
+            launcher.play_game(DummyUI(), cfg3)
+            env = captured[-1]
+            for k in ("NX_NET_HOST", "NX_NET_JOIN", "NX_NET_RELAY", "NX_NET_ROOM", "NX_NET_LOCAL_PAD"):
+                self.assertNotIn(k, env)
+        finally:
+            real_os.environ.pop("NX_NET_HOST", None)
+            launcher.GAME_EXE, launcher.subprocess.Popen = old[0], old[1]
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

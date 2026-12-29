@@ -90,7 +90,7 @@ public class Launcher extends Activity {
     static final String[] SCENE_LABELS = {"50%", "60%", "75%", "100%"};
     static final String DEFAULT_NEX_SERVER = "189.49.111.202:8080";
     static final String DEFAULT_NEX_NNCS = "189.49.111.202:10025";
-    static final String APP_VERSION = "1.2.2";
+    static final String APP_VERSION = "1.2.3";
     static final String GITHUB_LATEST_API =
             "https://api.github.com/repos/Israjdk/P4AU-CrossPlatform/releases/latest";
     boolean updateChecked = false, updateDownloading = false;
@@ -1875,8 +1875,8 @@ public class Launcher extends Activity {
         content.addView(sectionTitle(t("Música / OST personalizado", "Music / Custom OST")));
         LinearLayout ostCard = card();
         addSwitch(ostCard, t("OST personalizado (pistas extra)", "Custom OST (extra tracks)"),
-                t("Añade tus MP3/WAV/HCA como pistas seleccionables en Opciones → Sonido e idioma → Música del menú principal y en el selector de música de combate. Los BGM originales no se modifican y los .hca conservan su loop interno. En online la pista se comparte con el rival por P2P.",
-                        "Adds your MP3/WAV/HCA as selectable tracks in Options → Sound & Language → Main Menu BGM and in the battle music selector. Original BGM files stay untouched and .hca files keep their internal loop. Online, the track is shared with the opponent over P2P."),
+                t("Añade tus MP3/WAV/HCA como pistas seleccionables en Opciones → Sonido e idioma → Música del menú principal y en el selector de música de combate. El volumen se ajusta en Opciones → Sonido e idioma → Volumen del OST. Los BGM originales no se modifican y los .hca conservan su loop interno. En online la pista se comparte con el rival por P2P.",
+                        "Adds your MP3/WAV/HCA as selectable tracks in Options → Sound & Language → Main Menu BGM and in the battle music selector. Adjust its volume in Options → Sound & Language → OST Volume. Original BGM files stay untouched and .hca files keep their internal loop. Online, the track is shared with the opponent over P2P."),
                 "NX_OST_ENABLED", "1", "0", "0", true);
         ostSummary = new TextView(this);
         ostSummary.setTextColor(MUTED);

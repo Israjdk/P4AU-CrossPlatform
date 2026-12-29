@@ -26,6 +26,7 @@
 
 #include "controller_icons.h"
 #include "kernel.h"
+#include "keymap.h"
 #include "platform.h"
 #include "win_menu.h"
 
@@ -71,6 +72,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
                  nullptr);
 }
 
+uint64_t thread_stack_top() { return 0; }
 void exit_thread() { ExitThread(0); }
 void exit_process(int code) { ExitProcess(UINT(code)); }
 void sleep_ns(int64_t ns) {
@@ -172,7 +174,7 @@ static constexpr DWORD kWindowed = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
 static bool g_fullscreen = false;
 static WINDOWPLACEMENT g_placement{sizeof(WINDOWPLACEMENT)};
 
-static void toggle_fullscreen(HWND h) {
+static void switch_fullscreen(HWND h) {
     if (!g_fullscreen) {
         MONITORINFO mi{sizeof mi};
         GetWindowPlacement(h, &g_placement);
@@ -188,13 +190,19 @@ static void toggle_fullscreen(HWND h) {
     g_fullscreen = !g_fullscreen;
 }
 
+void toggle_fullscreen() {
+    if (g_window) switch_fullscreen(g_window);
+}
+
+bool window_fullscreen() { return g_fullscreen; }
+
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
         case WM_CLOSE:
             log("window closed");
             ExitProcess(0);
         case WM_KEYDOWN:
-            if (w == VK_F11) toggle_fullscreen(h);
+            if (w == VK_F11) switch_fullscreen(h);
             else if (w == VK_F1) {
                 if (!(l & 0x40000000)) nx::winmenu::toggle(h);  // ignore key repeat
                 return 0;
@@ -202,7 +210,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             break;
         case WM_SYSKEYDOWN:
             if (w == VK_RETURN) {  // Alt+Enter
-                toggle_fullscreen(h);
+                switch_fullscreen(h);
                 return 0;
             }
             break;
@@ -234,10 +242,10 @@ static void window_thread(std::atomic<bool>* ready) {
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y = (sh - h) / 2;
     // NX_HEADLESS: created hidden (the surface still needs a window), never brought to the front.
     const DWORD style = headless() ? (kWindowed & ~WS_VISIBLE) : kWindowed;
-    g_window = CreateWindowW(wc.lpszClassName, (widen(nx::game::kInfo.title) + L" (Switch recomp)  -  F1: config, F11: fullscreen").c_str(), style,
+    g_window = CreateWindowW(wc.lpszClassName, (widen(nx::game::kInfo.title) + L" (Switch recomp)  -  F1: diagnostico, F11: fullscreen").c_str(), style,
                              std::max(0, x), std::max(0, y), w, h, nullptr, nullptr, wc.hInstance, nullptr);
     nx::winmenu::init();
-    if (const char* f = std::getenv("NX_FULLSCREEN"); f && *f == '1' && !headless()) toggle_fullscreen(g_window);
+    if (const char* f = std::getenv("NX_FULLSCREEN"); f && *f == '1' && !headless()) switch_fullscreen(g_window);
     if (!headless()) SetForegroundWindow(g_window);
     *ready = true;
     MSG m;
@@ -277,8 +285,6 @@ int controller_layout() {
     return g_xinput_connected.load(std::memory_order_relaxed) ? 1 : 0;  // XInput = Xbox/PC pads; none -> Switch HUD
 }
 
-static bool key(int vk) { return g_window && GetForegroundWindow() == g_window && (GetAsyncKeyState(vk) & 0x8000); }
-
 bool headless() {  // NX_HEADLESS (platform.h)
     static const bool on = std::getenv("NX_HEADLESS") != nullptr;
     return on;
@@ -299,79 +305,159 @@ static XInputGetStateFn load_xinput() {
     return fn;
 }
 
-// One XInput pad into p; false when it is not connected.
-static bool read_xinput(DWORD index, PadState& p) {
-    const uint32_t bit = index < 32 ? (1u << index) : 0;
+// Shared PC control maps on Windows: keyboard (SDL scancodes via keymap.txt), controller (gamepad.txt), and the
+// controller player slot (controls.txt). Input is sampled once into both slots and read_pad/read_pad2 copy them, so
+// the Windows path uses the same routing/capture rules as Linux while keeping the XInput polling cadence.
+namespace win_input {
+
+constexpr uint32_t kScCount = 256;
+std::mutex g_m;
+PadState g_slots[2];
+bool g_present[2] = {true, false};
+
+uint32_t gamepad_tokens(const XINPUT_GAMEPAD& g) {
+    uint32_t t = 0;
+    const bool nintendo = controller_layout() == 0;
+    auto add = [&](bool down, nx::PadControl c) {
+        if (down) t |= 1u << unsigned(c);
+    };
+    if (nintendo) {
+        add((g.wButtons & XINPUT_GAMEPAD_B) != 0, nx::PadControl::A);
+        add((g.wButtons & XINPUT_GAMEPAD_A) != 0, nx::PadControl::B);
+        add((g.wButtons & XINPUT_GAMEPAD_Y) != 0, nx::PadControl::X);
+        add((g.wButtons & XINPUT_GAMEPAD_X) != 0, nx::PadControl::Y);
+    } else {
+        add((g.wButtons & XINPUT_GAMEPAD_A) != 0, nx::PadControl::A);
+        add((g.wButtons & XINPUT_GAMEPAD_B) != 0, nx::PadControl::B);
+        add((g.wButtons & XINPUT_GAMEPAD_X) != 0, nx::PadControl::X);
+        add((g.wButtons & XINPUT_GAMEPAD_Y) != 0, nx::PadControl::Y);
+    }
+    add((g.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0, nx::PadControl::L);
+    add((g.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0, nx::PadControl::R);
+    add(g.bLeftTrigger > 100, nx::PadControl::ZL);
+    add(g.bRightTrigger > 100, nx::PadControl::ZR);
+    add((g.wButtons & XINPUT_GAMEPAD_START) != 0, nx::PadControl::Plus);
+    add((g.wButtons & XINPUT_GAMEPAD_BACK) != 0, nx::PadControl::Minus);
+    add((g.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) != 0, nx::PadControl::Left);
+    add((g.wButtons & XINPUT_GAMEPAD_DPAD_UP) != 0, nx::PadControl::Up);
+    add((g.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0, nx::PadControl::Right);
+    add((g.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) != 0, nx::PadControl::Down);
+    add((g.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) != 0, nx::PadControl::StickL);
+    add((g.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) != 0, nx::PadControl::StickR);
+    return t;
+}
+
+void apply_tokens(uint32_t tokens, PadState& p) {
+    for (int i = 0; i < int(nx::kPadControlCount); i++) {
+        if (!(tokens & (1u << unsigned(i)))) continue;
+        nx::KeyBind b;
+        if (!nx::gamepad_bind_for_control(nx::PadControl(i), &b)) continue;
+        p.buttons |= b.bit;
+        if (b.axis == 1) p.lx = b.value;
+        else if (b.axis == 2) p.ly = b.value;
+    }
+}
+
+void merge_pad(PadState& dst, const PadState& src) {
+    dst.buttons |= src.buttons;
+    dst.buttons_edge |= src.buttons_edge;
+    if (src.lx || src.ly) dst.lx = src.lx, dst.ly = src.ly;
+    if (src.rx || src.ry) dst.rx = src.rx, dst.ry = src.ry;
+}
+
+void sample_locked() {
+    static uint64_t next_probe[2] = {0, 0};
+    static bool connected[2] = {false, false};
+    static XINPUT_GAMEPAD cached[2] = {};
+    const uint64_t now = monotonic_ns();
     XInputGetStateFn get_state = load_xinput();
-    if (!get_state) return false;
-    XINPUT_STATE xs{};
-    if (get_state(index, &xs) == ERROR_SUCCESS) {
-        if (bit) g_xinput_connected.fetch_or(bit, std::memory_order_relaxed);
-        const auto& g = xs.Gamepad;
-        if (controller_layout() == 0) {  // Nintendo layout: B=A, A=B, Y=X, X=Y
-            if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kA;
-            if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kB;
-            if (g.wButtons & XINPUT_GAMEPAD_Y) p.buttons |= kX;
-            if (g.wButtons & XINPUT_GAMEPAD_X) p.buttons |= kY;
-        } else {  // Xbox/PC direct labels
-            if (g.wButtons & XINPUT_GAMEPAD_A) p.buttons |= kA;
-            if (g.wButtons & XINPUT_GAMEPAD_B) p.buttons |= kB;
-            if (g.wButtons & XINPUT_GAMEPAD_X) p.buttons |= kX;
-            if (g.wButtons & XINPUT_GAMEPAD_Y) p.buttons |= kY;
+    for (int i = 0; i < 2; i++) {
+        if (!get_state) {
+            connected[i] = false;
+            continue;
         }
-        if (g.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) p.buttons |= kL;
-        if (g.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) p.buttons |= kR;
-        if (g.bLeftTrigger > 100) p.buttons |= kZL;
-        if (g.bRightTrigger > 100) p.buttons |= kZR;
-        if (g.wButtons & XINPUT_GAMEPAD_START) p.buttons |= kPlus;
-        if (g.wButtons & XINPUT_GAMEPAD_BACK) p.buttons |= kMinus;
-        if (g.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) p.buttons |= kStickL;
-        if (g.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) p.buttons |= kStickR;
-        if (g.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) p.buttons |= kLeft;
-        if (g.wButtons & XINPUT_GAMEPAD_DPAD_UP) p.buttons |= kUp;
-        if (g.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) p.buttons |= kRight;
-        if (g.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) p.buttons |= kDown;
+        if (!connected[i] && now < next_probe[i]) continue;
+        XINPUT_STATE xs{};
+        if (get_state(DWORD(i), &xs) == ERROR_SUCCESS) {
+            if (!connected[i]) {
+                connected[i] = true;
+                if (i == 0) g_xinput_connected.fetch_or(1u, std::memory_order_relaxed);
+                else g_xinput_connected.fetch_or(2u, std::memory_order_relaxed);
+            }
+            cached[i] = xs.Gamepad;
+        } else {
+            if (connected[i] && i == 0) g_xinput_connected.fetch_and(~1u, std::memory_order_relaxed);
+            if (connected[i] && i == 1) g_xinput_connected.fetch_and(~2u, std::memory_order_relaxed);
+            connected[i] = false;
+            cached[i] = XINPUT_GAMEPAD{};
+            next_probe[i] = now + (i == 0 ? 250'000'000ull : 2'000'000'000ull);
+        }
+    }
+
+    const bool focused = g_window && GetForegroundWindow() == g_window;
+    uint8_t key_down[kScCount] = {};
+    for (uint32_t sc = 1; sc < kScCount; sc++) {
+        const int vk = nx::key_scancode_windows_vk(sc);
+        if (!vk) continue;
+        key_down[sc] = (focused && (GetAsyncKeyState(vk) & 0x8000) != 0) ? 1 : 0;
+    }
+    const uint32_t tokens[2] = {gamepad_tokens(cached[0]), gamepad_tokens(cached[1])};
+
+    PadState kb, gp[2];
+    for (uint32_t sc = 1; sc < kScCount; sc++) {
+        if (!key_down[sc]) continue;
+        nx::KeyBind b = nx::keymap_bind_for(sc);
+        kb.buttons |= b.bit;
+        if (b.axis == 1) kb.lx = b.value;
+        else if (b.axis == 2) kb.ly = b.value;
+    }
+    apply_tokens(tokens[0], gp[0]);
+    apply_tokens(tokens[1], gp[1]);
+    auto axes = [&](const XINPUT_GAMEPAD& g, PadState& p) {
         auto dz = [](int v) { return (v > -7849 && v < 7849) ? 0 : std::max(-kStickMax, std::min(kStickMax, v)); };
         p.lx = dz(g.sThumbLX);
         p.ly = dz(g.sThumbLY);
         p.rx = dz(g.sThumbRX);
         p.ry = dz(g.sThumbRY);
-        return true;
-    }
-    if (bit) g_xinput_connected.fetch_and(~bit, std::memory_order_relaxed);
-    return false;
+    };
+    axes(cached[0], gp[0]);
+    axes(cached[1], gp[1]);
+
+    const int gpad_slot = nx::gamepad_slot();  // 1 or 2
+    const int gp1_slot = gpad_slot - 1;
+    const int gp2_slot = 1 - gp1_slot;
+    const int kb_slot = 1 - gp1_slot;
+    PadState out[2];
+    merge_pad(out[kb_slot], kb);
+    merge_pad(out[gp1_slot], gp[0]);
+    merge_pad(out[gp2_slot], gp[1]);
+    g_slots[0] = out[0];
+    g_slots[1] = out[1];
+    g_present[0] = true;
+    g_present[1] = (kb_slot == 1) || (gp1_slot == 1 && connected[0]) || (gp2_slot == 1 && connected[1]);
 }
 
-static bool key_cb(int vk) { return key(vk); }
+}  // namespace win_input
 
 void read_pad(PadState& p) {
-    // An empty XInput slot was slow to poll on Windows (see read_pad2): probe it every 250 ms while absent, every
-    // frame while connected (a pad still connects within 250 ms).
-    static uint64_t next_probe = 0;
-    static bool connected = false;
-    const uint64_t now = monotonic_ns();
-    if (connected || now >= next_probe) {
-        connected = read_xinput(0, p);
-        if (!connected) next_probe = now + 250'000'000ull;
+    {
+        std::lock_guard lk(win_input::g_m);
+        win_input::sample_locked();
+        p = win_input::g_slots[0];
     }
-    // Keyboard map (keymap_win.txt, editable from the F1 menu): defaults match WASD/arrows, Space A, Shift B,
-    // J X, K Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -.
-    if (!nx::winmenu::visible()) nx::winmenu::apply_keyboard(0, p, key_cb);
     input_script(p);  // NX_INPUT_SCRIPT (input_script.cpp): unattended runs
 }
 
-// The second XInput pad and the P2 keyboard map (keymap2_win.txt, F1 menu). XInputGetState on an empty slot is slow,
-// so a missing pad is looked for every 2 s; the P2 keyboard is read every frame.
 bool read_pad2(PadState& p) {
-    static std::atomic<uint64_t> next_look{0};
-    uint64_t now = monotonic_ns();
-    bool pad = false;
-    if (now >= next_look) {
-        if (read_xinput(1, p)) pad = true;
-        else next_look = now + 2'000'000'000ull;
+    bool present = false;
+    {
+        std::lock_guard lk(win_input::g_m);
+        win_input::sample_locked();
+        p = win_input::g_slots[1];
+        present = win_input::g_present[1];
     }
-    if (!nx::winmenu::visible()) nx::winmenu::apply_keyboard(1, p, key_cb);
-    return pad || p.buttons != 0 || p.lx != 0 || p.ly != 0 || p.rx != 0 || p.ry != 0;
+    input_script(p, 1);  // NX_INPUT_SCRIPT_P2
+    return present || p.buttons != 0 || p.lx != 0 || p.ly != 0 || p.rx != 0 || p.ry != 0;
 }
 
 // ---- audio: XAudio2 -------------------------------------------------------------------------------------------
@@ -725,6 +811,9 @@ int main() {
         SetPriorityClass(GetCurrentProcess(), pc);
     }
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memguard_win.cpp)
+    nx::controls_load(nx::plat::data_root());
+    nx::log("controls: keyboard J%d (%zu bindings), gamepad J%d (keymap.txt/gamepad.txt/controls.txt)",
+            nx::keyboard_slot(), nx::keymap_entries().size(), nx::gamepad_slot());
     SetUnhandledExceptionFilter(crash_handler);
     if (const char* t = std::getenv("NX_THROW_TRACE"); t && *t == '1') AddVectoredExceptionHandler(1, throw_tracer);
     if (const char* w = std::getenv("NX_WATCH_RW")) {

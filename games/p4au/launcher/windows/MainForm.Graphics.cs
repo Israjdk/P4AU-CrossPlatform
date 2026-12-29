@@ -142,7 +142,7 @@ public partial class MainForm
         };
         var ostNote = Theme.MakeLabel(
             "Anade .mp3, .wav o .hca a private\\p4au\\custom_ost (hasta 9 pistas; playlist.txt fija el orden). " +
-            "Apareceran como opciones extra en los selectores de musica del juego; NX_OST_VOLUME=0..100 ajusta el volumen.",
+            "Apareceran como opciones extra en los selectores de musica del juego. El volumen se ajusta en Opciones -> Sonido e idioma -> Volumen del OST (se guarda en custom_ost\\volume.txt).",
             8.1f, Theme.Dim);
         ostNote.AutoSize = false;
         ostNote.AutoEllipsis = true;

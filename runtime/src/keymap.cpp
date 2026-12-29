@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -77,10 +78,56 @@ const ActionInfo* find_action(KeyAction a) {
     return nullptr;
 }
 
+struct PadInfo {
+    PadControl c;
+    const char* name;
+    const char* display;
+};
+
+const PadInfo kPadControls[] = {
+    {PadControl::A, "A", "A"},          {PadControl::B, "B", "B"},
+    {PadControl::X, "X", "X"},          {PadControl::Y, "Y", "Y"},
+    {PadControl::L, "L", "LB"},         {PadControl::R, "R", "RB"},
+    {PadControl::ZL, "ZL", "LT"},       {PadControl::ZR, "ZR", "RT"},
+    {PadControl::Plus, "PLUS", "Start"},{PadControl::Minus, "MINUS", "Back"},
+    {PadControl::Left, "LEFT", "D-Pad Left"}, {PadControl::Up, "UP", "D-Pad Up"},
+    {PadControl::Right, "RIGHT", "D-Pad Right"}, {PadControl::Down, "DOWN", "D-Pad Down"},
+    {PadControl::StickL, "L3", "L3"},   {PadControl::StickR, "R3", "R3"},
+};
+
+const PadInfo* find_pad_control(PadControl c) {
+    for (const PadInfo& i : kPadControls)
+        if (i.c == c) return &i;
+    return nullptr;
+}
+
 std::vector<KeyEntry> g_entries;
 std::vector<KeyEntry> g_entries2;
+PadControl g_pad_map[kKeyActionCount];  // action -> physical controller control (Count = unbound)
+std::atomic<int> g_gamepad_slot{2};     // player slot owned by the controller (1 or 2); keyboard gets the other
 std::mutex g_keymap_mutex;
 std::atomic<uint64_t> g_keymap_generation{1};
+
+void set_pad_defaults_locked() {
+    for (size_t i = 0; i < kKeyActionCount; i++) g_pad_map[i] = PadControl::Count;
+    auto set = [&](KeyAction a, PadControl c) { g_pad_map[size_t(a)] = c; };
+    set(KeyAction::A, PadControl::A);
+    set(KeyAction::B, PadControl::B);
+    set(KeyAction::X, PadControl::X);
+    set(KeyAction::Y, PadControl::Y);
+    set(KeyAction::L, PadControl::L);
+    set(KeyAction::R, PadControl::R);
+    set(KeyAction::ZL, PadControl::ZL);
+    set(KeyAction::ZR, PadControl::ZR);
+    set(KeyAction::Plus, PadControl::Plus);
+    set(KeyAction::Minus, PadControl::Minus);
+    set(KeyAction::Left, PadControl::Left);
+    set(KeyAction::Up, PadControl::Up);
+    set(KeyAction::Right, PadControl::Right);
+    set(KeyAction::Down, PadControl::Down);
+    set(KeyAction::StickL, PadControl::StickL);
+    set(KeyAction::StickR, PadControl::StickR);
+}
 
 void bump_keymap_generation() { g_keymap_generation.fetch_add(1, std::memory_order_relaxed); }
 
@@ -223,9 +270,14 @@ bool keymap_load(const std::string& path) {
 bool keymap_save(const std::string& path) {
     std::ofstream f(path, std::ios::trunc);
     if (!f) return false;
-    f << "# P4AU Linux keymap: <key>=<action>. Edit it from the game: F1, tab TECLADO.\n";
+    f << "# P4AU PC keyboard map: <key>=<action>. Edited in-game: Opciones -> Ajustes de botones.\n";
     f << "# Actions: A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN STICK_LEFT STICK_UP STICK_RIGHT STICK_DOWN L3 R3\n";
-    for (const KeyEntry& e : g_entries) {
+    std::vector<KeyEntry> entries;
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        entries = g_entries;
+    }
+    for (const KeyEntry& e : entries) {
         KeyAction a;
         if (!key_action_from_bind(e.bind, &a)) continue;
         f << key_scancode_name(e.scancode) << '=' << key_action_name(a) << '\n';
@@ -233,7 +285,10 @@ bool keymap_save(const std::string& path) {
     return f.good();
 }
 
-std::vector<KeyEntry> keymap_entries() { return g_entries; }
+std::vector<KeyEntry> keymap_entries() {
+    std::lock_guard lk(g_keymap_mutex);
+    return g_entries;
+}
 
 std::vector<uint32_t> keymap_keys(KeyAction a) {
     KeyBind b = key_action_bind(a);
@@ -245,6 +300,7 @@ std::vector<uint32_t> keymap_keys(KeyAction a) {
 }
 
 KeyBind keymap_bind_for(uint32_t scancode) {
+    std::lock_guard lk(g_keymap_mutex);
     for (const KeyEntry& e : g_entries)
         if (e.scancode == scancode) return e.bind;
     return {};
@@ -316,7 +372,7 @@ bool keymap2_load(const std::string& path) {
 bool keymap2_save(const std::string& path) {
     std::ofstream f(path, std::ios::trunc);
     if (!f) return false;
-    f << "# P4AU Linux keymap2 (Player 2): <key>=<action>. Edit it from the game: F1, tab TECLADO P2.\n";
+    f << "# P4AU legacy keymap2 (Player 2): <key>=<action>.\n";
     f << "# Actions: A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN STICK_LEFT STICK_UP STICK_RIGHT STICK_DOWN L3 R3\n";
     for (const KeyEntry& e : g_entries2) {
         KeyAction a;
@@ -379,5 +435,267 @@ bool key_scancode_parse(const char* name, uint32_t* out) {
         }
     return false;
 }
+
+int key_scancode_windows_vk(uint32_t sc) {
+    if (sc >= 4 && sc <= 29) return int('A' + (sc - 4));
+    if (sc >= 30 && sc <= 38) return int('1' + (sc - 30));
+    if (sc == 39) return '0';
+    if (sc == 40) return 0x0D;  // VK_RETURN
+    if (sc == 41) return 0x1B;  // VK_ESCAPE
+    if (sc == 42) return 0x08;
+    if (sc == 43) return 0x09;
+    if (sc == 44) return 0x20;
+    switch (sc) {
+    case 45: return 0xBD;  // VK_OEM_MINUS
+    case 46: return 0xBB;  // VK_OEM_PLUS
+    case 47: return 0xDB;  // VK_OEM_4
+    case 48: return 0xDD;  // VK_OEM_6
+    case 49: return 0xDC;  // VK_OEM_5
+    case 51: return 0xBA;  // VK_OEM_1
+    case 52: return 0xDE;  // VK_OEM_7
+    case 53: return 0xC0;  // VK_OEM_3
+    case 54: return 0xBC;  // VK_OEM_COMMA
+    case 55: return 0xBE;  // VK_OEM_PERIOD
+    case 56: return 0xBF;  // VK_OEM_2
+    case 57: return 0x14;  // VK_CAPITAL
+    case 58: case 59: case 60: case 61: case 62: case 63:
+    case 64: case 65: case 66: case 67: case 68: case 69:
+        return 0x70 + int(sc - 58);  // VK_F1..VK_F12
+    case 70: return 0x2C;
+    case 71: return 0x91;
+    case 72: return 0x13;
+    case 73: return 0x2D;
+    case 74: return 0x24;
+    case 75: return 0x21;
+    case 76: return 0x2E;
+    case 77: return 0x23;
+    case 78: return 0x22;
+    case 79: return 0x27;
+    case 80: return 0x25;
+    case 81: return 0x28;
+    case 82: return 0x26;
+    case 83: return 0x90;
+    case 84: return 0x6F;
+    case 85: return 0x6A;
+    case 86: return 0x6D;
+    case 87: return 0x6B;
+    case 88: return 0x0D;
+    case 89: return 0x61;  // VK_NUMPAD1
+    case 90: return 0x62;
+    case 91: return 0x63;
+    case 92: return 0x64;
+    case 93: return 0x65;
+    case 94: return 0x66;
+    case 95: return 0x67;
+    case 96: return 0x68;
+    case 97: return 0x69;  // VK_NUMPAD9
+    case 98: return 0x60;  // VK_NUMPAD0
+    case 99: return 0x6E;
+    case 100: return 0xE2;  // VK_OEM_102
+    case 103: return 0x92;
+    case 118: return 0x5D;
+    case 224: return 0xA2;
+    case 225: return 0xA0;
+    case 226: return 0xA4;
+    case 227: return 0x5B;
+    case 228: return 0xA3;
+    case 229: return 0xA1;
+    case 230: return 0xA5;
+    case 231: return 0x5C;
+    default: return 0;
+    }
+}
+
+uint32_t key_scancode_from_windows_vk(int vk) {
+    if (vk <= 0 || vk >= 256) return 0;
+    static const std::vector<uint32_t> table = [] {
+        // Prefer the main key over keypad alternates (both map to VK_RETURN etc.).
+        std::vector<uint32_t> out(256, 0);
+        for (uint32_t sc = 4; sc < 232; sc++) {
+            const int v = key_scancode_windows_vk(sc);
+            if (v > 0 && v < 256 && out[size_t(v)] == 0) out[size_t(v)] = sc;
+        }
+        return out;
+    }();
+    return table[size_t(vk)];
+}
+
+const char* pad_control_name(PadControl c) {
+    const PadInfo* i = find_pad_control(c);
+    return i ? i->name : "NONE";
+}
+
+const char* pad_control_display(PadControl c) {
+    const PadInfo* i = find_pad_control(c);
+    return i ? i->display : "Sin asignar";
+}
+
+bool pad_control_parse(const char* name, PadControl* out) {
+    if (!name || !out) return false;
+    if (std::strcmp(name, "NONE") == 0) {
+        *out = PadControl::Count;
+        return true;
+    }
+    for (const PadInfo& i : kPadControls)
+        if (std::strcmp(name, i.name) == 0) {
+            *out = i.c;
+            return true;
+        }
+    return false;
+}
+
+void gamepad_reset_defaults() {
+    std::lock_guard lk(g_keymap_mutex);
+    set_pad_defaults_locked();
+    bump_keymap_generation();
+}
+
+bool gamepad_load(const std::string& path) {
+    std::ifstream f(path);
+    if (!f) return false;
+    PadControl parsed[kKeyActionCount];
+    for (PadControl& p : parsed) p = PadControl::Count;
+    bool any = false;
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string a = trim(line.substr(0, eq)), c = trim(line.substr(eq + 1));
+        KeyAction act = KeyAction::Count;
+        for (int k = 0; k < int(KeyAction::Count); k++) {
+            KeyAction cand = KeyAction(k);
+            if (a == key_action_name(cand)) {
+                act = cand;
+                break;
+            }
+        }
+        PadControl ctl;
+        if (act == KeyAction::Count || !pad_control_parse(c.c_str(), &ctl)) continue;
+        // A physical control can only drive one action.
+        if (ctl != PadControl::Count)
+            for (PadControl& p : parsed)
+                if (p == ctl) p = PadControl::Count;
+        parsed[size_t(act)] = ctl;
+        any = true;
+    }
+    if (!any) return false;
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        for (size_t i = 0; i < kKeyActionCount; i++) g_pad_map[i] = parsed[i];
+        bump_keymap_generation();
+    }
+    return true;
+}
+
+bool gamepad_save(const std::string& path) {
+    std::ofstream f(path, std::ios::trunc);
+    if (!f) return false;
+    f << "# P4AU PC gamepad map: <action>=<control>. Edited in-game: Opciones -> Ajustes de botones.\n";
+    f << "# Controls: NONE A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN L3 R3\n";
+    std::lock_guard lk(g_keymap_mutex);
+    for (int k = 0; k < int(KeyAction::Count); k++) {
+        KeyAction a = KeyAction(k);
+        f << key_action_name(a) << '=' << pad_control_name(g_pad_map[k]) << '\n';
+    }
+    return f.good();
+}
+
+PadControl gamepad_binding(KeyAction a) {
+    if (int(a) < 0 || size_t(a) >= kKeyActionCount) return PadControl::Count;
+    std::lock_guard lk(g_keymap_mutex);
+    return g_pad_map[size_t(a)];
+}
+
+bool gamepad_assign(KeyAction a, PadControl c) {
+    if (int(a) < 0 || size_t(a) >= kKeyActionCount) return false;
+    if (int(c) < 0 || size_t(c) > kPadControlCount) return false;
+    std::lock_guard lk(g_keymap_mutex);
+    const size_t slot = size_t(a);
+    if (c == PadControl::Count) {
+        g_pad_map[slot] = PadControl::Count;
+    } else {
+        for (size_t i = 0; i < kKeyActionCount; i++)
+            if (i != slot && g_pad_map[i] == c) g_pad_map[i] = PadControl::Count;
+        g_pad_map[slot] = c;
+    }
+    bump_keymap_generation();
+    return true;
+}
+
+void gamepad_unbind(KeyAction a) {
+    if (int(a) < 0 || size_t(a) >= kKeyActionCount) return;
+    std::lock_guard lk(g_keymap_mutex);
+    g_pad_map[size_t(a)] = PadControl::Count;
+    bump_keymap_generation();
+}
+
+bool gamepad_bind_for_control(PadControl c, KeyBind* out) {
+    if (c == PadControl::Count) return false;
+    std::lock_guard lk(g_keymap_mutex);
+    for (int k = 0; k < int(KeyAction::Count); k++) {
+        if (g_pad_map[k] == c) {
+            if (out) *out = key_action_bind(KeyAction(k));
+            return true;
+        }
+    }
+    return false;
+}
+
+int gamepad_slot() {
+    const int s = g_gamepad_slot.load(std::memory_order_relaxed);
+    return s == 1 ? 1 : 2;
+}
+
+int keyboard_slot() { return 3 - gamepad_slot(); }
+
+void set_gamepad_slot(int slot) {
+    const int s = slot == 1 ? 1 : 2;
+    if (g_gamepad_slot.exchange(s, std::memory_order_relaxed) != s) bump_keymap_generation();
+}
+
+void controls_load(const std::string& data_root) {
+    keymap_reset_defaults();
+    if (!keymap_load(data_root + "/keymap.txt")) keymap_save(data_root + "/keymap.txt");
+    gamepad_reset_defaults();
+    if (!gamepad_load(data_root + "/gamepad.txt")) gamepad_save(data_root + "/gamepad.txt");
+    int slot = 2;
+    {
+        std::ifstream f(data_root + "/controls.txt");
+        std::string line;
+        while (std::getline(f, line)) {
+            line = trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            if (trim(line.substr(0, eq)) == "gamepad_slot") {
+                int v = std::atoi(trim(line.substr(eq + 1)).c_str());
+                if (v == 1 || v == 2) slot = v;
+            }
+        }
+    }
+    set_gamepad_slot(slot);
+    controls_save(data_root);
+}
+
+bool controls_save(const std::string& data_root) {
+    bool ok = keymap_save(data_root + "/keymap.txt");
+    ok = gamepad_save(data_root + "/gamepad.txt") && ok;
+    std::ofstream f(data_root + "/controls.txt", std::ios::trunc);
+    if (!f) return false;
+    f << "# P4AU PC control routing.\n";
+    f << "# The keyboard takes the other player slot; defaults: keyboard J1, controller J2.\n";
+    f << "gamepad_slot=" << gamepad_slot() << '\n';
+    return f.good() && ok;
+}
+
+void controls_reset_defaults() {
+    keymap_reset_defaults();
+    gamepad_reset_defaults();
+    set_gamepad_slot(2);
+}
+
+uint64_t controls_generation() { return keymap_generation(); }
 
 }  // namespace nx

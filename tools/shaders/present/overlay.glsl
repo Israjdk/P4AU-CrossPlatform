@@ -7,8 +7,9 @@
 // 5-bit glyphs of kFont (zero-padded); alpha 0 with a label draws the label alone, fully opaque (the FPS counter).
 
 // One row per entry, bit 4 = the left column: 0 none, 1 A, 2 B, 3 X, 4 Y, 5 L, 6 R, 7 Z, 8 +, 9 -, 10 up, 11 down,
-// 12 left, 13 right, 14 3, 15..24 the digits 0..9 (FPS counter), 25 O, 26 M, 27 C, 28 U, 29 S, 30 T (OMC, BURST).
-const uint kFont[31 * 7] = uint[](
+// 12 left, 13 right, 14 3, 15..24 the digits 0..9, 25 O, 26 M, 27 C, 28 U, 29 S, 30 T (OMC, BURST), 31 P, 32 I,
+// 33 N, 34 G, 35 K, 36 F (PING / ROLLBACK / frames HUD).
+const uint kFont[37 * 7] = uint[](
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0x0Eu, 0x11u, 0x11u, 0x1Fu, 0x11u, 0x11u, 0x11u,
     0x1Eu, 0x11u, 0x11u, 0x1Eu, 0x11u, 0x11u, 0x1Eu,
@@ -39,13 +40,19 @@ const uint kFont[31 * 7] = uint[](
     0x0Eu, 0x11u, 0x10u, 0x10u, 0x10u, 0x11u, 0x0Eu,
     0x11u, 0x11u, 0x11u, 0x11u, 0x11u, 0x11u, 0x0Eu,
     0x0Fu, 0x10u, 0x10u, 0x0Eu, 0x01u, 0x01u, 0x1Eu,
-    0x1Fu, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u);
+    0x1Fu, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u,
+    0x1Eu, 0x11u, 0x11u, 0x1Eu, 0x10u, 0x10u, 0x10u,
+    0x0Eu, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u, 0x0Eu,
+    0x11u, 0x19u, 0x15u, 0x13u, 0x11u, 0x11u, 0x11u,
+    0x0Eu, 0x11u, 0x10u, 0x13u, 0x11u, 0x11u, 0x0Eu,
+    0x11u, 0x12u, 0x14u, 0x18u, 0x14u, 0x12u, 0x11u,
+    0x1Fu, 0x10u, 0x10u, 0x1Eu, 0x10u, 0x10u, 0x10u);
 
 const float kTwoPi = 6.28318530718;
 
 // Glyph `g` at q (cells: x 0..5 left to right, y 0..7 top to bottom): 1 inside a lit cell.
 float glyph(uint g, vec2 q) {
-    if (g == 0u || g >= 31u || q.x < 0.0 || q.y < 0.0 || q.x >= 5.0 || q.y >= 7.0) return 0.0;
+    if (g == 0u || g >= 37u || q.x < 0.0 || q.y < 0.0 || q.x >= 5.0 || q.y >= 7.0) return 0.0;
     uint row = kFont[g * 7u + uint(q.y)];
     return float((row >> (4u - uint(q.x))) & 1u);
 }
@@ -66,6 +73,24 @@ float label_mask(uint lbl, vec2 q) {
         uint g = label_glyph(lbl, i);
         if (g == 0u) continue;
         m = max(m, glyph(g, q - vec2(float(i) * 6.0, 0.0)));
+    }
+    return m;
+}
+
+// HUD labels (style 4) pack up to four glyphs of 8 bits each, so new glyphs past index 31 can be drawn.
+uint hud_glyph(uint lbl, int i) { return (lbl >> uint(8 * i)) & 255u; }
+
+float hud_text(uint lbl, vec2 v, float cell) {
+    int n = 0;
+    for (int i = 0; i < 4; i++)
+        if (hud_glyph(lbl, i) != 0u) n = i + 1;
+    if (n <= 0 || cell <= 0.0) return 0.0;
+    float width = float(n * 6 - 1);
+    vec2 q = vec2(v.x / cell + width * 0.5, v.y / cell + 3.5);
+    float m = 0.0;
+    for (int i = 0; i < 4; i++) {
+        uint g = hud_glyph(lbl, i);
+        if (g != 0u) m = max(m, glyph(g, q - vec2(float(i) * 6.0, 0.0)));
     }
     return m;
 }
@@ -167,6 +192,18 @@ vec4 overlay_shape(vec2 v, float r, float a, uint flags, uint lbl, float px) {
             float ra = min(1.0, a * 3.0);
             c = vec4(ra, ra, ra, ra);
         }
+        return c;
+    }
+
+    if (style == 4u) {  // in-game online HUD (rollback / RED P2P): small blue text, bottom centre (PC look)
+        if (lbl == 0u) return vec4(0.0);
+        float o = clamp(a, 0.0, 1.0);
+        float cell = r * 0.11;
+        float shadow = hud_text(lbl, v - vec2(cell * 0.5), cell);
+        float txt = hud_text(lbl, v, cell);
+        if (shadow <= 0.0 && txt <= 0.0) return vec4(0.0);
+        vec4 c = solid(vec3(0.0), 0.5 * o * shadow);
+        c = over(solid(vec3(0.43, 0.78, 1.0), o * txt), c);
         return c;
     }
 

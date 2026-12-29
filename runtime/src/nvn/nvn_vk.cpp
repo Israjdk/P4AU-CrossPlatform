@@ -673,9 +673,26 @@ void gpu_submit(const std::vector<std::shared_ptr<CmdList>>& lists, std::shared_
     g_timing.submit_ns += plat::monotonic_ns() - t_in;
 }
 
+// NX_SCENE_SCALE scales the window textures too: nvnWindowSetCrop's rectangle is in guest pixels, so map it to
+// the real image (the crop fractions stay the same).
+const int32_t* fitted_crop(uint64_t texture, const GpuImage* src, const int32_t* crop, int32_t (&scaled)[4]) {
+    if (crop && crop[2] > 0 && crop[3] > 0 && src) {
+        const Texture* wt = get<Texture>(texture);
+        if (wt && wt->width && wt->height && (src->width != wt->width || src->height != wt->height)) {
+            double sx = double(src->width) / double(wt->width), sy = double(src->height) / double(wt->height);
+            scaled[0] = int32_t(std::lround(double(crop[0]) * sx));
+            scaled[1] = int32_t(std::lround(double(crop[1]) * sy));
+            scaled[2] = std::max(1, int32_t(std::lround(double(crop[2]) * sx)));
+            scaled[3] = std::max(1, int32_t(std::lround(double(crop[3]) * sy)));
+            return scaled;
+        }
+    }
+    return crop;
+}
+
 // Headless: the presented texture is only counted, logged and dumped (no swapchain). Nothing is submitted unless a
 // frame dump is due: the empty submit was a Metal command buffer and a fence wait per frame.
-void present_headless(uint64_t texture) {
+void present_headless(uint64_t texture, const int32_t* crop) {
     GpuImage* src = image_of(texture);  // made here if new, as before (the targets rendered into it share it, #44)
     static uint64_t presents = 0;
     presents++;
@@ -690,7 +707,9 @@ void present_headless(uint64_t texture) {
     const uint64_t t0 = plat::monotonic_ns();
     if (src && src->layout != VK_IMAGE_LAYOUT_UNDEFINED && begin()) {
         GpuImage* shown = src;  // NX_PRESENT_TEST: what the present pass would put on a display (nvn_present.cpp)
-        if (GpuImage* test = present_pass_test_target(); test && present_pass_record(g_cb, *src, nullptr, 0))
+        int32_t crop_scaled[4];
+        const int32_t* use_crop = fitted_crop(texture, src, crop, crop_scaled);
+        if (GpuImage* test = present_pass_test_target(); test && present_pass_record(g_cb, *src, use_crop, 0))
             test->layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, shown = test;
         transition(g_cb, *shown, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         bool dump = due && frame_dump_record(g_cb, *shown);
@@ -716,7 +735,7 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
     drain_objects();  // under the GPU lock, as in gpu_submit
     if (!init()) return;
     if (!async_gpu() || pipelined()) free_retired_images(async_gpu() ? frame_completed() : UINT64_MAX);
-    if (plat::headless()) return present_headless(texture);
+    if (plat::headless()) return present_headless(texture, crop);
     if (plat::window_minimized()) return;
     if (plat::window_generation() != g_window_gen) {  // Android: a new window after home or the lock screen
         if (async_gpu()) frame_wait_all();
@@ -726,6 +745,16 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
         g_swapchain = VK_NULL_HANDLE;
         log("nvn/vk: new window: surface and swapchain re-made");
         if (!make_surface()) return;
+    }
+    // The in-game ping badge lives in the present pass (overlay pipeline). On desktop the pass is opt-in, so when an
+    // online peer first appears (RED) or a rollback session starts, remake the swapchain once with the pass enabled.
+    if (ping_hud_wanted() && !present_pass_active() && !present_pass_failed()) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            log("nvn/vk: ping overlay: enabling the present pass");
+        }
+        g_present_pass_refresh.store(true, std::memory_order_relaxed);
     }
     if (g_present_pass_refresh.exchange(false, std::memory_order_relaxed) || !g_swapchain) {
         if (!make_swapchain()) return;
@@ -754,21 +783,8 @@ void gpu_present(uint64_t texture, const int32_t* crop) {
             p_vkCmdClearColorImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &rr);
         }
     }
-    // NX_SCENE_SCALE scales the window textures too: nvnWindowSetCrop's rectangle is in guest pixels, so map it to
-    // the real image (the crop fractions stay the same).
     int32_t crop_scaled[4];
-    const int32_t* use_crop = crop;
-    if (crop && crop[2] > 0 && crop[3] > 0 && src) {
-        const Texture* wt = get<Texture>(texture);
-        if (wt && wt->width && wt->height && (src->width != wt->width || src->height != wt->height)) {
-            double sx = double(src->width) / double(wt->width), sy = double(src->height) / double(wt->height);
-            crop_scaled[0] = int32_t(std::lround(double(crop[0]) * sx));
-            crop_scaled[1] = int32_t(std::lround(double(crop[1]) * sy));
-            crop_scaled[2] = std::max(1, int32_t(std::lround(double(crop[2]) * sx)));
-            crop_scaled[3] = std::max(1, int32_t(std::lround(double(crop[3]) * sy)));
-            use_crop = crop_scaled;
-        }
-    }
+    const int32_t* use_crop = fitted_crop(texture, src, crop, crop_scaled);
     bool drawn = src && present_pass_record(g_cb, *src, use_crop, index);  // nvn_present.cpp: leaves dst PRESENT_SRC
     if (src && !drawn) transition(g_cb, *src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     if (!drawn) transition(g_cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

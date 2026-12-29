@@ -4,6 +4,7 @@
 // Without a device the same pacing runs on a timer. Audio input reports no devices. SDK 16 games (Wonder) use the
 // AudioRenderer instead, rendered in process; its final mix goes to the same device (see below).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -15,9 +16,13 @@
 #include <thread>
 #include <vector>
 
+#include "audio_control.h"
 #include "custom_ost.h"
 #include "diagnostics.h"
 #include "kernel.h"
+#include "netplay/determinism.h"
+#include "netplay/netplay.h"
+#include "netplay/rewind.h"
 #include "platform.h"
 
 namespace nx {
@@ -465,23 +470,74 @@ std::mutex g_pace_lock;
 std::condition_variable g_pace_cv;
 uint64_t g_renders = 0, g_renders_at_update = ~0ull;
 
+// Rollback battle parking: stop the render thread between iterations and let the game's sound thread fall back to
+// waiting on its event, so neither runs guest code while the main thread rewinds/re-simulates memory.
+std::atomic<bool> g_rollback_parked{false};
+std::atomic<bool> g_sound_waiting{false};
+std::atomic<bool> g_pop_waiting{false};
+std::atomic<uint64_t> g_sound_thread_id{0};
+CPU g_synth_cpu;
+std::atomic<bool> g_synth_ready{false};
+std::mutex g_synth_m;
+thread_local bool t_synth_audio = false;
+
+// P4AU's sound manager singleton (main+0x682f58) and its update loop entry (main+0x3877c): used only to run one
+// deterministic iteration of the parked sound thread on the game main thread during rollback tracking.
+uint64_t p4au_sound_manager() {
+    const LoadedModule* m = module_at(find_symbol("nnMain"));
+    return m ? ld<uint64_t>(m->base + 0x682f58) : 0ull;
+}
+std::mutex g_render_busy;
+std::mutex g_park_m;
+std::condition_variable g_park_cv;
+
 void AudioRenderSystemUpdate(CPU& c) {
     static uint64_t real = find_symbol("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm");
-    {
+    const bool synth = t_synth_audio;
+    if (!synth)
+        if (KThread* t = self_thread()) g_sound_thread_id.store(t->id, std::memory_order_relaxed);
+    const bool parked = g_rollback_parked.load(std::memory_order_relaxed);
+    if (!parked && !synth) {
+        std::lock_guard lk(g_synth_m);
+        g_synth_cpu = c;
+        g_synth_ready.store(true, std::memory_order_release);
+    }
+    if (parked && !synth) {
+        c.x[0] = 0;  // success without running the guest update: the sound thread returns to its event wait
+        return;
+    }
+    if (!parked) {
         std::unique_lock pk(g_pace_lock);
         static uint64_t waited = 0;
         if (g_renders == g_renders_at_update && waited++ < 5) log("audio: update waits for a render");
         // 1 s, not 50 ms: at boot, with every thread loading, a render took longer and the second update went through
         // (the limiter crash again, once in ~25 Windows runs). The render thread runs every 5 ms: 1 s only bounds a stall.
-        if (!g_pace_cv.wait_for(pk, std::chrono::seconds(1), [] { return g_renders != g_renders_at_update; }))
+        if (!g_pace_cv.wait_for(pk, std::chrono::seconds(1), [] {
+                return g_renders != g_renders_at_update || g_rollback_parked.load(std::memory_order_relaxed);
+            })) {
             log("audio: no render for 1 s since the last update: updating anyway");
+        }
+        if (g_rollback_parked.load(std::memory_order_relaxed)) {
+            c.x[0] = 0;
+            return;
+        }
     }
-    std::lock_guard lk(g_render_system);
-    call(c, real);
+    if (!synth) rollback::quiesce_enter();
+    {
+        std::lock_guard lk(g_render_system);
+        call(c, real);
+    }
     // Counted after the update, under the render lock (renders count themselves under it too): a render that began
     // before this update and ended after it no longer passes for one that used it (the limiter crash, DEBUG-2 #74).
-    std::lock_guard pk(g_pace_lock);
-    g_renders_at_update = g_renders;
+    {
+        std::lock_guard pk(g_pace_lock);
+        g_renders_at_update = g_renders;
+    }
+    if (!synth) rollback::quiesce_leave();
+    if (synth) {
+        // End the synthetic sound thread loop after this iteration (its loop checks +0x3010 at the end).
+        if (uint64_t obj = p4au_sound_manager()) st<uint32_t>(obj + 0x3010, 1u);
+    }
 }
 
 void CommandListProcessorProcess(CPU& c) {
@@ -582,10 +638,17 @@ void audio_render_thread(CPU& c) {
     log("audio: render thread running");
     uint64_t next = plat::monotonic_ns();
     for (;;) {
+        {
+            std::unique_lock lk(g_park_m);
+            g_park_cv.wait(lk, [] { return !g_rollback_parked.load(std::memory_order_relaxed); });
+        }
         next += 5'000'000;
         int64_t wait = int64_t(next - plat::monotonic_ns());
         if (wait > 0) plat::sleep_ns(wait);
+        if (g_rollback_parked.load(std::memory_order_relaxed)) continue;
 
+        std::lock_guard busy(g_render_busy);
+        if (g_rollback_parked.load(std::memory_order_relaxed)) continue;
         std::vector<uint64_t> list;
         {
             std::lock_guard lk(g_renderers_lock);
@@ -593,6 +656,7 @@ void audio_render_thread(CPU& c) {
         }
         static uint64_t frames = 0, busy_ns = 0, last_rc = 0;
         uint64_t t0 = plat::monotonic_ns();
+        rollback::quiesce_enter();
         for (uint64_t impl : list) {
             uint64_t saved[31];
             std::memcpy(saved, c.x, sizeof saved);
@@ -610,6 +674,7 @@ void audio_render_thread(CPU& c) {
         if (++frames % 2000 == 0)
             log("audio: %llu frames rendered, %.1f us each, last result %llx", (unsigned long long)frames,
                 double(busy_ns) / 1000.0 / 2000.0, (unsigned long long)last_rc), busy_ns = 0;
+        rollback::quiesce_leave();
         g_audio_frame->signaled = true;
         notify_all();
     }
@@ -708,6 +773,103 @@ void GetActiveAudioOutputDeviceName(CPU& c) {  // (AudioDeviceName*)
 void two(CPU& c) { c.x[0] = 2; }
 
 }  // namespace
+
+bool audio_rollback_parked() { return g_rollback_parked.load(std::memory_order_relaxed); }
+
+bool audio_sound_thread_parked_wait() {
+    if (!g_rollback_parked.load(std::memory_order_relaxed)) return false;
+    KThread* t = self_thread();
+    if (!t || t->id != g_sound_thread_id.load(std::memory_order_relaxed)) return false;
+    g_sound_waiting.store(true, std::memory_order_release);
+    while (g_rollback_parked.load(std::memory_order_acquire)) plat::sleep_ns(5'000'000);
+    g_sound_waiting.store(false, std::memory_order_release);
+    return true;
+}
+
+bool audio_pop_thread_parked_wait() {
+    if (!g_rollback_parked.load(std::memory_order_acquire)) return false;
+    g_pop_waiting.store(true, std::memory_order_release);
+    while (g_rollback_parked.load(std::memory_order_acquire)) plat::sleep_ns(5'000'000);
+    g_pop_waiting.store(false, std::memory_order_release);
+    return true;
+}
+
+void audio_pause_for_rollback() {
+    if (g_rollback_parked.exchange(true, std::memory_order_acq_rel)) return;
+    g_pace_cv.notify_all();
+    g_park_cv.notify_all();
+    {
+        std::lock_guard lk(g_render_busy);
+    }
+    const uint64_t t0 = plat::monotonic_ns();
+    bool idle = false;
+    for (;;) {
+        uint64_t id = g_sound_thread_id.load(std::memory_order_relaxed);
+        bool sound_ok = g_sound_waiting.load(std::memory_order_acquire) || !id || det::thread_idle(id);
+        bool pop_ok = g_pop_waiting.load(std::memory_order_acquire);
+        if (sound_ok && pop_ok) {
+            idle = true;
+            break;
+        }
+        if (plat::monotonic_ns() - t0 > 1'000'000'000ull) break;
+        plat::sleep_ns(200'000);
+    }
+    log("audio: parked for rollback (sound %s, pop %s, %.1f ms)",
+        g_sound_waiting.load() ? "waiting" : "idle", g_pop_waiting.load() ? "waiting" : "busy",
+        double(plat::monotonic_ns() - t0) / 1e6);
+}
+
+void audio_resume_after_rollback() {
+    if (!g_rollback_parked.exchange(false, std::memory_order_acq_rel)) return;
+    g_pace_cv.notify_all();
+    g_park_cv.notify_all();
+    log("audio: resumed after rollback tracking");
+}
+
+void audio_rollback_tick() {
+    static thread_local bool in_tick = false;
+    if (in_tick || !g_rollback_parked.load(std::memory_order_relaxed) ||
+        !g_synth_ready.load(std::memory_order_acquire))
+        return;
+    static uint64_t stack = kernel_alloc(1 << 20, 0x1000);
+    static uint64_t sound_update = [] {
+        const LoadedModule* m = module_at(find_symbol("nnMain"));
+        return m ? m->base + 0x3877c : 0ull;
+    }();
+    static uint64_t sound_obj = p4au_sound_manager();
+    static bool logged = false;
+    CPU sc;
+    {
+        std::lock_guard lk(g_synth_m);
+        sc = g_synth_cpu;
+    }
+    if (!sound_update || !sound_obj) return;
+    if (!logged) {
+        logged = true;
+        log("audio: rollback sound tick active (main+3877c, sound object %llx)", (unsigned long long)sound_obj);
+    }
+    in_tick = true;
+    t_synth_audio = true;
+    const uint64_t saved_flag = ld<uint32_t>(sound_obj + 0x3010);
+    st<uint32_t>(sound_obj + 0x3010, 0u);
+    const uint64_t tpidr = sc.tpidr, tpidrro = sc.tpidrro;
+    sc = CPU{};
+    sc.tpidr = tpidr;
+    sc.tpidrro = tpidrro;
+    sc.x[0] = sound_obj;
+    sc.x[31] = stack + (1 << 20) - 16;
+    KThread* self = self_thread();
+    CPU saved_ctx;
+    if (self) {
+        saved_ctx = self->ctx;
+        self->ctx = sc;
+    }
+    call(self ? self->ctx : sc, sound_update);
+    if (self) self->ctx = saved_ctx;
+    st<uint32_t>(sound_obj + 0x3010, uint32_t(saved_flag));
+    t_synth_audio = false;
+    in_tick = false;
+}
 
 NX_HLE("_ZN2nn5audio39AcquireAudioDeviceNotificationForOutputEPNS_2os11SystemEventE", AcquireAudioDeviceNotificationForOutput);
 NX_HLE("_ZN2nn5audio25ListAudioOutputDeviceNameEPNS0_15AudioDeviceNameEi", ListAudioOutputDeviceName);

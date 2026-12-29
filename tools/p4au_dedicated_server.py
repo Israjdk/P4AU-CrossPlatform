@@ -18,11 +18,16 @@ keep admin_bind on 127.0.0.1 and reach it through an SSH tunnel / Cloudflare Acc
 """
 import argparse
 import base64
+import heapq
 import hmac
 import json
 import os
+import random
 import re
+import select
 import signal
+import socket
+import struct
 import sys
 import threading
 import time
@@ -62,14 +67,23 @@ DEFAULT_CONFIG = {
     "admin_port": 8081,
     "admin_password": "",
     "admin_password_hash": "",
+    # Private rollback netplay relay (runtime/src/netplay/relay_proto.h, tools/netplay_relay): pairs host/client
+    # by room and forwards their UDP packets. Optional latency/jitter are for local testing.
+    "relay_enabled": True,
+    "relay_bind": "0.0.0.0",
+    "relay_port": 27016,
+    "relay_latency_ms": 0,
+    "relay_jitter_ms": 0,
 }
 
 MUTABLE_KEYS = (
     "server_name", "motd", "max_players", "max_rooms", "allow_new_rooms", "require_accounts",
     "max_datastore_object_bytes", "max_datastore_objects", "max_connections_per_ip",
+    "relay_enabled", "relay_bind", "relay_port", "relay_latency_ms", "relay_jitter_ms",
 )
 INT_KEYS = ("nex_port", "max_players", "max_rooms", "admin_port", "max_datastore_object_bytes",
-            "max_datastore_objects", "max_connections_per_ip")
+            "max_datastore_objects", "max_connections_per_ip", "relay_port", "relay_latency_ms",
+            "relay_jitter_ms")
 CFG_LOCK = threading.Lock()
 CFG = dict(DEFAULT_CONFIG)
 CONFIG_PATH = Path("private/p4au/dedicated_server.json")
@@ -163,6 +177,11 @@ def load_config(path, overrides):
             cfg[key] = 0
     cfg["allow_new_rooms"] = bool(cfg["allow_new_rooms"])
     cfg["require_accounts"] = bool(cfg.get("require_accounts", False))
+    cfg["relay_enabled"] = bool(cfg.get("relay_enabled", True))
+    cfg["relay_bind"] = str(cfg.get("relay_bind", "0.0.0.0") or "0.0.0.0")
+    for key in ("relay_latency_ms", "relay_jitter_ms"):
+        if cfg[key] < 0:
+            cfg[key] = 0
     if not isinstance(cfg.get("nncs_ips"), list) or len(cfg["nncs_ips"]) < 2:
         cfg["nncs_ips"] = list(DEFAULT_CONFIG["nncs_ips"])
     cfg["nncs_ips"] = [str(x) for x in cfg["nncs_ips"][:2]]
@@ -359,6 +378,14 @@ def overview_data():
             "database_file": cfg.get("database_file", ""),
             "password_set": bool(cfg.get("admin_password_hash") or cfg.get("admin_password")),
             "require_accounts": bool(cfg.get("require_accounts", False)),
+            "relay": {
+                "enabled": bool(cfg.get("relay_enabled", True)),
+                "bind": cfg.get("relay_bind", "0.0.0.0"),
+                "port": int(cfg.get("relay_port", 27016)),
+                "address": f"{cfg['public_address']}:{int(cfg.get('relay_port', 27016))}",
+                "latency_ms": int(cfg.get("relay_latency_ms", 0)),
+                "jitter_ms": int(cfg.get("relay_jitter_ms", 0)),
+            },
         },
         "settings": {
             "server_name": cfg["server_name"],
@@ -371,6 +398,11 @@ def overview_data():
             "max_datastore_objects": cfg.get("max_datastore_objects", 0),
             "max_connections_per_ip": cfg.get("max_connections_per_ip", 0),
             "banned_pids": list(cfg["banned_pids"]),
+            "relay_enabled": bool(cfg.get("relay_enabled", True)),
+            "relay_bind": cfg.get("relay_bind", "0.0.0.0"),
+            "relay_port": int(cfg.get("relay_port", 27016)),
+            "relay_latency_ms": int(cfg.get("relay_latency_ms", 0)),
+            "relay_jitter_ms": int(cfg.get("relay_jitter_ms", 0)),
         },
         "stats": {
             "players": len(players),
@@ -434,6 +466,8 @@ def community_data():
         "rooms_online": rooms_online,
         "public_rooms": public_rooms,
         "public_address": cfg["public_address"],
+        "relay_address": (f"{cfg['public_address']}:{int(cfg.get('relay_port', 27016))}"
+                          if cfg.get("relay_enabled", True) else ""),
         "nex_port": cfg["nex_port"],
         "nncs_ips": list(cfg["nncs_ips"]),
         "udp_ports": [10025, 10125, 33334, 33335],
@@ -698,7 +732,13 @@ class AdminHandler(BaseHTTPRequestHandler):
                         if key in ("max_players", "max_rooms", "max_datastore_object_bytes",
                                    "max_datastore_objects", "max_connections_per_ip"):
                             val = max(0, int(val))
-                        elif key in ("allow_new_rooms", "require_accounts"):
+                        elif key in ("relay_latency_ms", "relay_jitter_ms"):
+                            val = max(0, int(val))
+                        elif key == "relay_port":
+                            val = int(val)
+                            if not (1 <= val <= 65535):
+                                raise ValueError("relay_port inválido (1..65535)")
+                        elif key in ("allow_new_rooms", "require_accounts", "relay_enabled"):
                             val = bool(val)
                         else:
                             val = str(val)
@@ -882,6 +922,233 @@ class AdminHandler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": str(e)}, 500)
 
 
+class NetplayRelay:
+    """UDP room relay for the rollback netplay mode (protocol in runtime/src/netplay/relay_proto.h).
+
+    Pairs one host and one client per room and forwards their game datagrams between them. Optional latency/jitter
+    (ms) are useful for local jitter tests; keep both at 0 on a real server.
+    """
+    MAGIC = 0x524C5901
+    REG_HOST, REG_JOIN, PAIRED, WAITING, REFUSED, LIST_ROOMS, ROOM_LIST = 1, 2, 3, 4, 5, 6, 7
+    ROLE_HOST, ROLE_CLIENT = 0, 1
+    ROOM_LEN = 32
+    MAX_ROOMS_LISTED = 16
+    PEER_STALE_NS = 15_000_000_000
+    ROOM_ACTIVE_NS = 3_000_000_000
+
+    def __init__(self, bind, port, latency_ms=0, jitter_ms=0):
+        self.bind = str(bind or "0.0.0.0")
+        self.port = int(port)
+        self.latency_ns = max(0, int(latency_ms)) * 1_000_000
+        self.jitter_ns = max(0, int(jitter_ms)) * 1_000_000
+        self.stop_event = threading.Event()
+        self.sock = None
+        self.thread = None
+        self.seq = 0
+        self.rooms = {}  # name -> {"host": (ip,port) | None, "client": (ip,port) | None}
+        self.peers = {}  # (ip,port) -> {"room", "role", "paired", "last_seen"}
+        self.pending = []  # heap of (send_ns, counter, dest, data)
+        self.pending_seq = 0
+
+    def start(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((self.bind, self.port))
+        self.port = int(sock.getsockname()[1])
+        sock.setblocking(False)
+        self.sock = sock
+        self.thread = threading.Thread(target=self._serve, name="netplay-relay", daemon=True)
+        self.thread.start()
+        srv.emit(f"* netplay relay UDP escuchando en {self.bind}:{self.port} "
+                 f"(latencia {self.latency_ns // 1_000_000} ms, jitter {self.jitter_ns // 1_000_000} ms)")
+        return True
+
+    def stop(self):
+        self.stop_event.set()
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def active_rooms(self):
+        now = time.monotonic_ns()
+        n = 0
+        for room in self.rooms.values():
+            h, c = room.get("host"), room.get("client")
+            if (h and self._alive(h, now)) or (c and self._alive(c, now)):
+                n += 1
+        return n
+
+    def _alive(self, addr, now):
+        peer = self.peers.get(addr)
+        return peer is not None and (now - peer["last_seen"]) <= self.PEER_STALE_NS
+
+    def _hdr(self, typ):
+        self.seq = (self.seq + 1) & 0xFFFFFFFF
+        return struct.pack("<IB3xI", self.MAGIC, typ, self.seq)
+
+    def _room_bytes(self, room):
+        raw = room.encode("utf-8", "replace")[: self.ROOM_LEN - 1]
+        return raw + b"\0" * (self.ROOM_LEN - len(raw))
+
+    def _send_raw(self, dest, data):
+        if self.sock is None:
+            return
+        try:
+            self.sock.sendto(data, dest)
+        except OSError:
+            pass
+
+    def _send_status(self, dest, typ, room, status):
+        self._send_raw(dest, self._hdr(typ) + self._room_bytes(room) + bytes([status & 0xFF, 0, 0, 0]))
+
+    def _send_paired(self, dest, room, role):
+        self._send_raw(dest, self._hdr(self.PAIRED) + self._room_bytes(room) + bytes([role & 0xFF, 0, 0, 0]))
+
+    def _schedule(self, dest, data, now):
+        delay = self.latency_ns + (random.randrange(self.jitter_ns) if self.jitter_ns else 0)
+        if delay <= 0:
+            self._send_raw(dest, data)
+            return
+        self.pending_seq += 1
+        heapq.heappush(self.pending, (now + delay, self.pending_seq, dest, data))
+
+    def _cleanup(self, now):
+        for key in list(self.peers):
+            if now - self.peers[key]["last_seen"] > self.PEER_STALE_NS:
+                del self.peers[key]
+        for name in list(self.rooms):
+            room = self.rooms[name]
+            h, c = room.get("host"), room.get("client")
+            if not ((h and self._alive(h, now)) or (c and self._alive(c, now))):
+                del self.rooms[name]
+
+    def _handle_control(self, addr, data, now):
+        try:
+            magic, typ, _seq = struct.unpack_from("<IB3xI", data, 0)
+        except struct.error:
+            return
+        if magic != self.MAGIC:
+            return
+        if typ in (self.REG_HOST, self.REG_JOIN):
+            if len(data) < 12 + 32:
+                return
+            raw_room = data[12:44].split(b"\0", 1)[0].decode("utf-8", "replace")
+            room_name = raw_room or "default"
+        if typ == self.REG_HOST:
+            room = self.rooms.setdefault(room_name, {"host": None, "client": None})
+            same = room.get("host") == addr
+            if room.get("host") and not same and self._alive(room["host"], now):
+                self._send_status(addr, self.REFUSED, room_name, 1)
+                return
+            room["host"] = addr
+            peer = self.peers.setdefault(addr, {"room": room_name, "role": self.ROLE_HOST, "paired": False, "last_seen": now})
+            peer.update(room=room_name, role=self.ROLE_HOST, last_seen=now)
+            client = room.get("client")
+            if client and self._alive(client, now):
+                peer["paired"] = True
+                self.peers[client]["paired"] = True
+                self._send_paired(addr, room_name, self.ROLE_HOST)
+                self._send_paired(client, room_name, self.ROLE_CLIENT)
+                if not same:
+                    srv.emit(f"* relay: sala '{room_name}' emparejada {addr[0]}:{addr[1]} <-> {client[0]}:{client[1]}")
+            else:
+                peer["paired"] = False
+                if not same:
+                    srv.emit(f"* relay: host {addr[0]}:{addr[1]} esperando cliente en sala '{room_name}'")
+                    self._send_status(addr, self.WAITING, room_name, self.WAITING)
+        elif typ == self.REG_JOIN:
+            room = self.rooms.get(room_name)
+            host = room.get("host") if room else None
+            if not host or not self._alive(host, now):
+                self._send_status(addr, self.REFUSED, room_name, 2)
+                return
+            same = room.get("client") == addr
+            if room.get("client") and not same and self._alive(room["client"], now):
+                self._send_status(addr, self.REFUSED, room_name, 1)
+                return
+            room["client"] = addr
+            peer = self.peers.setdefault(addr, {"room": room_name, "role": self.ROLE_CLIENT, "paired": True, "last_seen": now})
+            peer.update(room=room_name, role=self.ROLE_CLIENT, paired=True, last_seen=now)
+            if host in self.peers:
+                self.peers[host]["paired"] = True
+            if not same:
+                srv.emit(f"* relay: cliente {addr[0]}:{addr[1]} unido a sala '{room_name}'")
+            self._send_paired(host, room_name, self.ROLE_HOST)
+            self._send_paired(addr, room_name, self.ROLE_CLIENT)
+        elif typ == self.LIST_ROOMS:
+            entries = []
+            for name, room in self.rooms.items():
+                if len(entries) >= self.MAX_ROOMS_LISTED:
+                    break
+                host, client = room.get("host"), room.get("client")
+                if not host or not self._alive(host, now):
+                    continue
+                active = (now - self.peers[host]["last_seen"] <= self.ROOM_ACTIVE_NS or
+                          bool(client and self._alive(client, now) and
+                               now - self.peers[client]["last_seen"] <= self.ROOM_ACTIVE_NS))
+                raw = self._room_bytes(name)
+                entries.append(struct.pack("<32sBBBBB", raw, 1, 1 if client else 0,
+                                           1 if (host and client) else 0, 1 if active else 0, 0))
+            msg = (self._hdr(self.ROOM_LIST) + bytes([len(entries) & 0xFF, 0, 0, 0]) + b"".join(entries))
+            self._send_raw(addr, msg)
+
+    def _forward(self, addr, data, now):
+        peer = self.peers.get(addr)
+        if not peer or not peer.get("paired"):
+            return
+        room = self.rooms.get(peer["room"])
+        if not room:
+            return
+        dest = room.get("client") if peer["role"] == self.ROLE_HOST else room.get("host")
+        if not dest:
+            return
+        self._schedule(dest, bytes(data), now)
+
+    def _serve(self):
+        last_cleanup = time.monotonic_ns()
+        while not self.stop_event.is_set():
+            now = time.monotonic_ns()
+            if now - last_cleanup > 5_000_000_000:
+                self._cleanup(now)
+                last_cleanup = now
+            timeout = 0.05
+            if self.pending:
+                delta = self.pending[0][0] - now
+                timeout = max(0.0, min(0.05, delta / 1e9))
+            sock = self.sock
+            if sock is None:
+                break
+            try:
+                ready, _, _ = select.select([sock], [], [], timeout)
+            except (OSError, ValueError):
+                if self.stop_event.is_set():
+                    break
+                continue
+            if ready:
+                while True:
+                    try:
+                        data, addr = sock.recvfrom(65535)
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        break
+                    now2 = time.monotonic_ns()
+                    peer = self.peers.get(addr)
+                    if peer is not None:
+                        peer["last_seen"] = now2
+                    if len(data) >= 4 and struct.unpack_from("<I", data, 0)[0] == self.MAGIC:
+                        self._handle_control(addr, data, now2)
+                    else:
+                        self._forward(addr, data, now2)
+            now = time.monotonic_ns()
+            while self.pending and self.pending[0][0] <= now:
+                _t, _s, dest, data = heapq.heappop(self.pending)
+                self._send_raw(dest, data)
+
+
 def start_admin_server(bind, port):
     try:
         httpd = AdminHTTPServer((bind, port), AdminHandler)
@@ -901,6 +1168,8 @@ def print_firewall(cfg):
     print("  UDP 10025,10125 -> NAT check NNCS (en las dos IPs de nncs_ips)")
     print("  UDP 33334,33335 -> sinkholes/probes NNCS")
     print(f"  TCP {int(cfg['admin_port'])}   -> panel web (solo si se expone; preferible SSH/Cloudflare Access)")
+    if cfg.get("relay_enabled", True):
+        print(f"  UDP {int(cfg.get('relay_port', 27016))}   -> relay de netplay rollback (empareja host/cliente por sala)")
     print("  UDP P2P         -> el tráfico de combate va directo entre jugadores (NAT traversal)")
 
 def check_config(cfg):
@@ -915,6 +1184,8 @@ def check_config(cfg):
         errors.append("nex_port inválido")
     if not (1 <= int(cfg.get("admin_port", 0)) <= 65535):
         errors.append("admin_port inválido")
+    if cfg.get("relay_enabled", True) and not (1 <= int(cfg.get("relay_port", 0)) <= 65535):
+        errors.append("relay_port inválido")
     nncs = cfg.get("nncs_ips") or []
     if len(nncs) < 2:
         errors.append("nncs_ips necesita dos direcciones")
@@ -968,6 +1239,11 @@ def main():
         print(f"Configuración: {CONFIG_PATH}")
         print(f"  NEX: {CFG['public_address']}:{CFG['nex_port']}")
         print(f"  NNCS: {', '.join(CFG['nncs_ips'])}  UDP: 10025,10125,33334,33335")
+        if CFG.get("relay_enabled", True):
+            print(f"  Relay rollback: UDP {CFG.get('relay_bind', '0.0.0.0')}:{CFG.get('relay_port', 27016)} "
+                  f"(latencia {CFG.get('relay_latency_ms', 0)} ms, jitter {CFG.get('relay_jitter_ms', 0)} ms)")
+        else:
+            print("  Relay rollback: desactivado")
         print(f"  Panel: http://{CFG['admin_bind']}:{CFG['admin_port']}/  (público: /status)")
         print(f"  SQLite: {CFG['database_file']}")
         print(f"  DataStore: {CFG['datastore_dir']}")
@@ -989,6 +1265,7 @@ def main():
             CFG[key] = str((cwd / p).resolve())
     save_config()
     srv.SERVER_ADDRESS = str(CFG["public_address"])
+    stop = threading.Event()
     srv.SERVER_PORT = int(CFG["nex_port"])
     srv.DS_DIR = Path(CFG["datastore_dir"])
     srv.STORE_PATH = str(CFG["database_file"])
@@ -1010,8 +1287,15 @@ def main():
         admin = start_admin_server(str(CFG["admin_bind"]), int(CFG["admin_port"]))
         if admin:
             print(f"* Abre la interfaz en http://{CFG['admin_bind']}:{CFG['admin_port']}/  (público /status)", flush=True)
-
-    stop = threading.Event()
+    relay = None
+    if CFG.get("relay_enabled", True):
+        try:
+            relay = NetplayRelay(CFG.get("relay_bind", "0.0.0.0"), int(CFG.get("relay_port", 27016)),
+                                 CFG.get("relay_latency_ms", 0), CFG.get("relay_jitter_ms", 0))
+            relay.start()
+        except OSError as e:
+            srv.emit(f"! netplay relay no pudo abrir UDP {CFG.get('relay_bind', '0.0.0.0')}:{CFG.get('relay_port', 27016)}: {e}")
+            relay = None
 
     def _stop(signum, frame):
         stop.set()
@@ -1026,6 +1310,8 @@ def main():
             pass
     except KeyboardInterrupt:
         pass
+    if relay is not None:
+        relay.stop()
     srv.emit("# dedicated server stopped")
     if admin:
         try:

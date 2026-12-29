@@ -19,7 +19,7 @@ from pathlib import Path
 
 DASHBOARD_PATH = Path(__file__).with_name("dashboard.html")
 ASSETS_DIR = Path(__file__).with_name("assets")
-ALLOWED_ACTIONS = {"play", "install", "build", "deps", "update", "quit"}
+ALLOWED_ACTIONS = {"play", "play_rollback_host", "play_rollback_client", "install", "build", "deps", "update", "quit"}
 
 
 class DashboardServer:
@@ -36,7 +36,7 @@ class DashboardServer:
         lock = self.lock
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "P4AULauncher/1.2.2"
+            server_version = "P4AULauncher/1.2.3"
 
             def log_message(self, *args):
                 pass

@@ -26,13 +26,49 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.2.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.3.apk` |
 
-Todos los paquetes están en **[Releases v1.2.2](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.2)**:
-APK para Android y zips para Linux y Windows. Los zips incluyen launcher, código fuente, scripts y dependencias
-privadas de compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM,
-claves, firmware ni datos del juego.** Los tres launchers detectan automáticamente nuevas releases en GitHub y
-ofrecen descargar e instalar la actualización desde la propia aplicación.
+Los paquetes de esta versión están en **[Releases v1.2.3](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.3)**:
+APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
+compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
+firmware ni datos del juego.** El paquete de Windows continúa disponible en la release v1.2.2 (en v1.2.3 el rollback
+se probó primero en Linux/PC). Los launchers detectan automáticamente nuevas releases en GitHub y ofrecen descargar e
+instalar la actualización desde la propia aplicación.
+
+## Novedades de v1.2.3
+
+- **Rollback netplay (beta, Linux/PC) — primeros testeos:** modo opt-in para combates 1v1 con rollback real sobre el
+  motor determinista de P4AU. Se activa desde la tarjeta **Rollback netplay (beta)** de la pestaña Online del
+  launcher Linux (o el menú de terminal / variables `NX_NET_*`) y usa un **relay UDP** incluido en el servidor
+  dedicado (`UDP 27016`, configurable; también hay binario `netplay_relay`). Host y cliente comparten semilla y
+  sincronizan los menús; en combate se guardan snapshots de CPU/pila/contexto y logs de pre-imágenes por página
+  (`mprotect` + SIGSEGV) para rebobinar y re-simular con predicción hold-last, inputs redundantes de 8 frames,
+  ventana de **12 frames** (el tope de 12 de PC) y hashes de estado con retardo 16. El audio de combate se aparca
+  mientras se rebobina (en combate queda silencioso; en menús suena normal).
+- **HUD de ping + rollback en combate:** durante los combates online de rollback se muestra abajo en el centro un
+  texto azul pequeño `PING NNMS ROLLBACK NF`, como el overlay de PC: ping = RTT medido por PING/PONG y rollback =
+  frames pendientes de input remoto (0 con conexión perfecta hasta el máximo 12). Solo aparece dentro de la partida
+  online (no en menús ni offline) y se puede ocultar con `NX_PING_OVERLAY=0`. La copia de diagnóstico (F1) muestra
+  la latencia de la sesión.
+- **OST personalizado — volumen y jingles:** el volumen del OST se ajusta dentro del juego en
+  **Opciones → Sonido e idioma → Volumen del OST** (se guarda en `custom_ost/volume.txt`; `NX_OST_VOLUME` queda como
+  valor inicial). La música de instakill/finisher ya no queda tapada por el OST. El side-channel P2P añade
+  PING/PONG para mostrar la latencia real del rival en F1.
+- **Controles PC unificados (Linux y Windows):** mapas compartidos `keymap.txt` (teclado), `gamepad.txt` (mando) y
+  `controls.txt` (`gamepad_slot=1|2`; por defecto teclado J1 y mando J2, configurable para jugar con mando como J1).
+  La pantalla **Ajustes de botones** del juego se mantiene nativa; **F1** pasa a ser solo diagnóstico (contador de
+  FPS, ping P2P en vivo, pantalla completa y copiar diagnóstico), sin pestañas de edición de controles ni usuario.
+- **Correcciones de bugs y estabilidad:** mapeo y enrutado de teclado/mando en Linux/Windows, sincronización de
+  audio y hilos durante el rollback, overlay/present pass de Vulkan (HUD táctil, FPS y ping), decodificación de BGM
+  y jingles del OST, y ajustes de determinismo (reloj virtual, HID y loaders) que también estabilizan las pruebas
+  automáticas.
+- **Verificación:** self-test de rollback de 12 frames `MATCH`; pares locales con relay, latencia y jitter con
+  `desync 0` y rollbacks reales de hasta 7 frames; 4/4 `ctest` y 38 tests Python de online/relay/launchers.
+  Android/Windows conservan el stub lockstep sin rollback real; la APK Android (v1.2.3, `versionCode=19`) incluye las
+  mejoras de OST/controles/overlay y los arreglos de runtime, pero el rollback está solo en Linux/PC.
+- **Para probar el rollback en el servidor:** actualiza `tools/p4au_dedicated_server.py` (relay en UDP 27016), abre
+  ese puerto en el firewall y usa la misma sala/relay en ambos PC con v1.2.3. Tras actualizar el ZIP Linux, pulsa
+  **Compilar** en el launcher para aplicar los cambios de C++.
 
 ## Novedades de v1.2.2
 
@@ -133,7 +169,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.2.2.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.2.3.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
@@ -276,8 +312,10 @@ todos los títulos y temas originales; los archivos del juego no se tocan). Los 
 Reload) se decodifican directamente con
 `clHCA` conservando su chunk de loop; la clave de P3R va incluida y se puede sobrescribir con `NX_OST_HCA_KEY` o
 `custom_ost/hca_key.txt`. En online la pista se anuncia al rival y, si no la tiene, se descarga por el socket UDP
-P2P del juego y se guarda en `custom_ost/cache`; `NX_OST_VOLUME` (0–100) ajusta el volumen y `NX_OST_LOG=1` activa
-el registro de depuración.
+P2P del juego y se guarda en `custom_ost/cache`. El volumen se ajusta dentro del juego en
+**Opciones → Sonido e idioma → Volumen del OST** (se guarda en `custom_ost/volume.txt`; `NX_OST_VOLUME=0..100` es
+el valor inicial si no existe) y la música de instakill nunca queda tapada por el OST. `NX_OST_LOG=1` activa el
+registro de depuración.
 
 #### Launcher nativo de Windows
 
@@ -371,6 +409,7 @@ CMakeLists.txt            build de P4AU (PC Linux / Windows / Android)
 docs/
   online-privado.md       protocolo del menú RED: NEX/PRUDPLite/RMC, NAT, cuentas, límites
   servidor-dedicado.md    despliegue, panel, API, SQLite, firewall, WAN/VPS y Docker/systemd
+  netplay-rollback.md     rollback netplay beta: launcher, relay UDP del servidor, variables, límites
   media/                  capturas de los launchers y del juego
 games/p4au/               código propio de P4AU (game.cpp), launcher PC/Windows/Android, import Android, iconos y tools
 runtime/                  runtime compartido SwitchGamesRecomp (servicios HLE, NVN→Vulkan, audio, red, etc.)
@@ -384,8 +423,11 @@ private/                  datos derivados del dump, venv, build y configuración
 
 ## Servidores: cómo funciona el online
 
-Hay un único modo online: el **menú RED del propio juego** (`nn::nex`) apuntando a un servidor privado. No hay un
-segundo netplay/relay/lobby.
+El modo online principal es el **menú RED del propio juego** (`nn::nex`) apuntando a un servidor privado. Además hay
+un modo **rollback netplay (beta, Linux/PC)** opt-in con relay UDP privado, pensado para combates 1v1 con rollback
+real; no sustituye al menú RED ni se mete en sus partidas. Durante los combates online muestra abajo en el centro un
+HUD azul pequeño con el ping y los frames de rollback (0 a 12), como el overlay del parche de rollback de PC (ver
+[docs/netplay-rollback.md](docs/netplay-rollback.md)).
 
 ```text
 Cliente (juego) ──TCP 8080──► online_server.py (NEX: auth, salas, ranking, datastore, cuentas)
@@ -403,7 +445,7 @@ Panel/admin ──TCP 8081 local──► p4au_dedicated_server.py + dedicated_u
 | --- | --- | --- |
 | Backend NEX | `tools/online_server.py` | WebSocket + PRUDPLite + RMC, auth Kerberos, Secure Connection, MatchmakeExtension/MatchMaking, Ranking2, MatchmakeReferee, Friends V2 básico, DataStore + HTTP, NNCS/NAT traversal, API de cuentas/comunidad/health/metrics y notificaciones (incluida `109000` al disolver salas) |
 | Persistencia | `tools/p4au_store.py` | SQLite: cuentas, sesiones/tokens, baneos, DataStore, rankings, referee y auditoría; contraseñas PBKDF2, tokens guardados como SHA-256 |
-| Servidor dedicado | `tools/p4au_dedicated_server.py` | Arranca NEX + panel web, configuración JSON, auth admin (hash PBKDF2 + HTTP Basic), límites, kick/ban, backups de SQLite y CLI `--check-config` / `--print-firewall` |
+| Servidor dedicado | `tools/p4au_dedicated_server.py` | Arranca NEX + panel web + relay UDP de rollback netplay (puerto `relay_port`, 27016 por defecto), configuración JSON, auth admin (hash PBKDF2 + HTTP Basic), límites, kick/ban, backups de SQLite y CLI `--check-config` / `--print-firewall` |
 | Panel y estado | `tools/dedicated_ui.html`, `tools/public_status.html` | Panel administrativo (jugadores, salas, cuentas, rankings, DataStore, auditoría, logs, configuración) y página pública `/status` sin CDN |
 | Despliegue | `tools/install_dedicated_server.sh`, `tools/p4au-dedicated.service`, `tools/Dockerfile.dedicated`, `tools/docker-compose.yml` | Instalación en Linux con venv, systemd o Docker (host networking) |
 | CLI de cuentas | `tools/p4au_account.py` | `register`, `login`, `me`, `logout` contra la API HTTP del servidor |
@@ -482,7 +524,8 @@ private/venv/bin/python tools/p4au_account.py --server 127.0.0.1:8080 login usua
 
 ### Desplegar en un VPS (WAN)
 
-Requisitos: host Linux con IP pública, TCP `8080` y UDP `10025/10125/33334/33335` abiertos. Lo ideal son **dos IPs
+Requisitos: host Linux con IP pública, TCP `8080`, UDP `10025/10125/33334/33335` y UDP `27016` (relay del rollback
+netplay beta) abiertos. Lo ideal son **dos IPs
 públicas** para NNCS; con **una sola IPv4** (por ejemplo un VPS KVM 1) se repite la misma IP en `nncs_ips` y se pone
 `"udp_bind_address": "0.0.0.0"`. Ese modo funciona en LAN, pero en WAN conviene probarlo con dos clientes en redes
 distintas; si algún jugador tiene NAT simétrico/CGNAT y el P2P falla, harán falta dos IPs o un relay propio.
@@ -511,7 +554,8 @@ Cloudflare Access. Para una comunidad pública conviene activar `require_account
 - **TLS real pendiente:** el runtime usa TLS en claro simulado (`runtime/src/svc_ssl.cpp`) y el servidor NEX habla
   HTTP/WebSocket sin TLS. Cloudflare Tunnel sirve para web/panel/estado, pero no sustituye NEX/UDP; no asumir
   confidencialidad del canal de control en Internet hasta añadirlo.
-- **NAT simétrico/CGNAT:** sin relay propio; el combate es P2P directo del juego.
+- **NAT simétrico/CGNAT:** el combate del menú RED es P2P directo del juego; para redes difíciles está el relay UDP
+  del modo rollback beta (UDP 27016), separado del online RED.
 - **Cobertura RMC:** los métodos no implementados se cuentan en el panel y `/api/metrics` (`rmc_unhandled`).
 - **Pruebas WAN reales:** falta validar entre dos redes distintas con IPs públicas.
 
@@ -562,9 +606,11 @@ junto a `p4au.exe`. El build y las cachés de Zig viven en `%LOCALAPPDATA%\P4AU\
 información de depuración (`-g0`), las comprobaciones de Opus en CMake van preconfiguradas y `main`/`sdk` se
 recompilan en paralelo. `XInput` y `XAudio2` se cargan dinámicamente para que el ejecutable arranque aunque falten
 esas DLL (audio/mandos pasan a modo silencioso/teclado). Si el juego se cierra, el launcher registra el código de
-salida y el final de `nx.log`, y avisa si falta `vulkan-1.dll`. Dentro del juego, **F1** abre el menú nativo de
-configuración (`win_menu.cpp`): pestañas **TECLADO P1**, **TECLADO P2** y **MANDO**; permite reasignar teclas al
-instante y muestra el estado del mando. Los mapas se guardan en `private\p4au\keymap_win.txt` y `keymap2_win.txt`.
+salida y el final de `nx.log`, y avisa si falta `vulkan-1.dll`. Dentro del juego, **F1** abre el panel de
+diagnóstico (`win_menu.cpp`): contador de FPS, ping P2P en vivo, pantalla completa, diagnóstico copiable y estado de
+la sesión; la pantalla **Ajustes de botones** del juego conserva su aspecto y funcionamiento originales. Los mapas PC
+de teclado, mando y ranura se guardan en `keymap.txt`, `gamepad.txt` y `controls.txt` junto al resto de datos del
+juego.
 
 Desde un clon del código fuente (sin `dependencias_windows\`) se puede usar Visual Studio 2022 Build Tools con
 **Desktop development with C++** + `clang-cl`, o tener Zig, CMake y Ninja en el PATH; Python 3.11+ y driver Vulkan.
@@ -588,10 +634,13 @@ los shaders en el teléfono, cargando el `exefs` del dump del jugador con el run
 
 ## Controles y mandos
 
-- **Linux:** teclado y mandos estándar vía SDL3 (hasta 2); el jugador 1 usa teclado/mando 1 y el jugador 2 el mando 2.
-- **Windows:** teclado (P1 y P2 reasignables con **F1**) y **XInput** (hasta 2 mandos, P1 y P2). F1 abre un menú
-  Win32 con pestañas TECLADO P1 / TECLADO P2 / MANDO; guarda `keymap_win.txt` y `keymap2_win.txt`. El HUD y los
-  botones siguen automáticamente al mando conectado (Xbox con XInput; Nintendo Switch por defecto sin mando).
+- **Linux:** teclado y mandos estándar vía SDL3 (hasta 2). Los mapas PC se guardan en `keymap.txt` (teclado por
+  scancode), `gamepad.txt` (controles físicos del mando a acciones) y `controls.txt` (`gamepad_slot=1|2`; el teclado
+  ocupa la otra ranura; por defecto teclado J1 y mando J2, configurable para jugar solo con mando como J1).
+- **Windows:** teclado y **XInput** (hasta 2 mandos) usan los mismos `keymap.txt`, `gamepad.txt` y `controls.txt` con
+  el mismo enrutado por ranuras. **F1** abre el panel de diagnóstico Win32 (FPS, ping P2P, pantalla completa,
+  diagnóstico copiable); la pantalla **Ajustes de botones** del juego queda como la original. El HUD y los botones
+  siguen automáticamente al mando conectado (Xbox con XInput; Nintendo Switch por defecto sin mando).
   F11 o Alt+Enter: pantalla completa.
 - **Android:** controles táctiles en pantalla (estilos CRT, Sumi-e, Glitch y Clásico, editor y macros) + **mandos
   Bluetooth/USB** (hasta 2, P1/P2); los iconos y prompts del HUD se adaptan solos al mando conectado (Xbox,
@@ -601,7 +650,8 @@ los shaders en el teléfono, cargando el `exefs` del dump del jugador con el run
   los botones Xbox/PlayStation que ya incluye el propio juego. En Linux/Android, si no hay mando (o se usa teclado
   físico en Android) dibuja keycaps de teclado propios según `keymap.txt`; en Windows de momento sigue con el layout
   de mando. `NX_GAMEPAD_LAYOUT=auto|0|1|2|3` (también `nintendo`, `xbox`, `playstation`, `keyboard`) permite forzar
-  el layout.
+  el layout. **F1** en Linux abre el panel de diagnóstico (FPS, ping P2P, pantalla completa y copiar diagnóstico),
+  sin edición de controles ni de usuario.
 
 ## Tests
 

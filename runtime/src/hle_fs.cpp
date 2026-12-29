@@ -27,6 +27,8 @@
 #include "custom_ost.h"
 #include "game_image.h"
 #include "kernel.h"
+#include "netplay/determinism.h"
+#include "netplay/rewind.h"
 #include "platform.h"
 #include "users.h"
 
@@ -59,6 +61,12 @@ void note_open(const char* what, const std::string& guest_path, const char* resu
     r.thread = plat::current_thread_id();
     r.seq = ++g_recent_seq;
     std::snprintf(r.text, sizeof r.text, "%s %s: %s", what, guest_path.c_str(), result);
+    det::file_io();  // deterministic mode: this thread is a loader (netplay/determinism.h)
+    if (det::tracing()) {
+        KThread* t = self_thread();
+        log("det: %s %s (%s) thread %#llx frame %llu", what, guest_path.c_str(), result,
+            (unsigned long long)(t ? t->id : 0), (unsigned long long)g_frame.load());
+    }
 }
 
 constexpr uint32_t kOk = 0;
@@ -522,6 +530,15 @@ void GetFileSize(CPU& c) {  // (s64* out, FileHandle)
 }
 
 uint64_t read_at(const File& file, int64_t off, uint64_t buf, uint64_t size) {
+    det::file_io();  // deterministic mode: this thread is a loader (also when another thread opened the file)
+    rollback::prepare_host_write(buf, size_t(size));  // kernel pread writes into guest pages: unprotect + log
+    // NX_FS_DELAY_US=<us>: each read takes that much longer, like slow storage (a test of the deterministic mode's
+    // load barrier: loads that take more frames must not change the game's state on any frame). Off by default.
+    static const uint64_t delay_ns = [] {
+        const char* e = std::getenv("NX_FS_DELAY_US");
+        return e ? std::strtoull(e, nullptr, 10) * 1000ull : 0ull;
+    }();
+    if (delay_ns) plat::sleep_ns(delay_ns);
     uint64_t t0 = plat::monotonic_ns();
     uint64_t n = file.entry ? game_image()->read(*file.entry, uint64_t(off), reinterpret_cast<void*>(buf), size)
                             : plat::read_at(file.f, off, reinterpret_cast<void*>(buf), size);

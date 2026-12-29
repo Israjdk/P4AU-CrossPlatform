@@ -30,6 +30,7 @@
 #include <nx/cpu.h>
 #include <nx/runtime.h>
 
+#include "audio_control.h"
 #include "custom_ost_net.h"
 #include "kernel.h"  // KEvent/EventState/handle_add: the pre-signaled event for the account flow below
 #include "net_bridge.h"
@@ -1543,12 +1544,20 @@ void account_load_token_cache(CPU& c) {
 // que el sdk haga busy-polling infinito cuando no hay notificaciones; PopNotificationMessageEv), y DestroySystemEvent es un no-op.
 void os_wait_system_event(CPU& c) {
     uint64_t lr = c.x[30];
+    if (nx::audio_sound_thread_parked_wait()) {
+        ret_u32(c, 0xEA01u);  // resumed: report timeout as the original stub did
+        return;
+    }
     // PopNotificationMessageEv está en sdk+3399b8. El SDK lo llama en loop esperando que
     // WaitSystemEvent bloquee. Detectamos por LR (evita describe() corrupto) y para ese
     // caller dormimos y retornamos success; el SDK procesa el "evento" y sale del loop.
     // Otros callers (flujo de cuenta) reciben timeout para no colgarse.
     bool is_pop_notification = (lr >= 0x4010000000ull + 0x3399b8 && lr < 0x4010000000ull + 0x340000);
     if (is_pop_notification) {
+        if (nx::audio_pop_thread_parked_wait()) {
+            ret_u32(c, 0);
+            return;
+        }
         log("net %s: os::WaitSystemEvent (PopNotification) -> 0 after 50ms, lr=%llx", who(), (unsigned long long)lr);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         ret_u32(c, 0);

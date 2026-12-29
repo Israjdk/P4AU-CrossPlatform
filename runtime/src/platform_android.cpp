@@ -121,6 +121,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
     pthread_attr_destroy(&a);
 }
 
+uint64_t thread_stack_top() { return 0; }
 void exit_thread() { pthread_exit(nullptr); }
 void exit_process(int code) { _exit(code); }
 
@@ -337,6 +338,9 @@ uint64_t window_generation() { return g_window_gen; }
 ANativeWindow* android_window() { return g_window.load(); }  // platform_android.h
 
 bool window_minimized() { return !g_visible || !g_window; }
+
+void toggle_fullscreen() {}
+bool window_fullscreen() { return false; }
 
 void screen_size(uint32_t& w, uint32_t& h) {
     ANativeWindow* win = static_cast<ANativeWindow*>(create_window());

@@ -81,6 +81,8 @@ bool vk_1d_images();
 void transition(VkCommandBuffer cb, GpuImage& img, VkImageLayout to);
 // nvn_present.cpp: the window texture drawn into the swapchain (rotated, fit, alpha 1) instead of blitted.
 bool present_pass_wanted();
+bool present_pass_active();  // a present-pass pipeline and targets are ready
+bool ping_hud_wanted();      // the in-game ping badge should be drawn right now
 bool present_pass_targets(VkFormat format, const std::vector<VkImage>& images, VkExtent2D extent,
                           VkSurfaceTransformFlagBitsKHR transform);
 bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop, uint32_t index);
@@ -89,6 +91,7 @@ bool present_pass_failed();   // the pass could not be made: frames are blitted,
 // NX_SHOW_FPS=1 / the F1 menu's toggle: presents over the last second, drawn by the present pass.
 bool fps_overlay_wanted();
 void set_fps_overlay(bool on);
+uint32_t fps_overlay_rate();  // measured presents/second while the counter is on, 0 otherwise
 // Re-makes the swapchain on the next present (the present pass was toggled at runtime).
 void present_pass_refresh();
 GpuImage* present_pass_test_target();  // NX_PRESENT_TEST: an offscreen "display" for the pass (headless dumps)

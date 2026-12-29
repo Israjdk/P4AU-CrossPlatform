@@ -14,6 +14,7 @@
 #include <nx/runtime.h>
 
 #include "hid_input.h"
+#include "netplay/determinism.h"
 #include "platform.h"
 
 namespace nx {
@@ -22,9 +23,28 @@ namespace {
 
 using namespace plat;
 using hid::kPlayers;
+using hid::kRemoteFrames;
 
 constexpr uint32_t kStyleFullKey = 1u << 0;
 uint64_t g_sampling = 0;
+uint64_t g_sampling_frame = ~0ull, g_sampling_seq = 0;
+
+// Sampling numbers must be the same when a frame is re-simulated after a rollback (a second read of the same frame
+// would otherwise advance a host-side counter that is not part of the snapshot). In deterministic mode they are a
+// function of the frame and the read order within it, which is strictly increasing from frame to frame.
+uint64_t next_sampling() {
+    if (det::enabled()) {
+        const uint64_t f = g_frame.load();
+        if (f != g_sampling_frame) {
+            g_sampling_frame = f;
+            g_sampling_seq = 0;
+        }
+        g_sampling = f * 4096 + ++g_sampling_seq;
+    } else {
+        ++g_sampling;
+    }
+    return g_sampling;
+}
 
 // Frame lanes for automated runs, keyed by presented frame (nx::g_frame), so they do not drift with frame dumps or
 // slow frames: NX_INPUT (player 1) and NX_INPUT_P2 (player 2) = "<frame>:<button>[:<frames>],...", e.g.
@@ -74,6 +94,34 @@ std::vector<Scripted> frame_lane(const char* var) {
     return v;
 }
 
+// Remote input (hid_input.h): per player a ring of the frames fed, indexed by frame number.
+struct Remote {
+    bool on = false;
+    std::array<uint64_t, kRemoteFrames> frame;
+    std::array<PadState, kRemoteFrames> pad;
+    uint64_t missing = 0;
+    Remote() { frame.fill(~0ull); }
+};
+std::mutex g_remote_m;
+Remote g_remote[kPlayers];
+
+// The remote input of the player for frame f: false when the player has none (its local sources apply).
+bool remote_input(int player, uint64_t f, PadState& p) {
+    std::lock_guard lk(g_remote_m);
+    Remote& r = g_remote[player];
+    if (!r.on) return false;
+    size_t k = size_t(f % kRemoteFrames);
+    if (r.frame[k] == f) {
+        p = r.pad[k];
+    } else {
+        p = PadState{};
+        if (r.missing++ % 600 == 0)
+            log("hid: player %d has no remote input for frame %llu (%llu such reads)", player + 1, (unsigned long long)f,
+                (unsigned long long)r.missing);
+    }
+    return true;
+}
+
 // XInput pad 1 (Windows): connected now? Read at most once per presented frame.
 bool pad2_present(PadState* out = nullptr) {
     static std::mutex m;
@@ -107,16 +155,31 @@ void lane_input(int player, uint64_t f, PadState& p) {
         }
 }
 
+// NX_INPUT_REMOTE=1: each player that has a frame lane is fed from it through hid::set_remote_input, one frame ahead,
+// the way the netplay core will feed exchanged input. Its host pads and wall-clock lane are then ignored: a check of
+// the remote path end to end, and runs whose only input is the frame lanes (determinism checks).
+void feed_lane_as_remote(int player, uint64_t f) {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_INPUT_REMOTE");
+        return e && *e == '1';
+    }();
+    static const bool has_lane[kPlayers] = {std::getenv("NX_INPUT") != nullptr, std::getenv("NX_INPUT_P2") != nullptr};
+    static std::atomic<uint64_t> fed[kPlayers] = {~0ull, ~0ull};
+    if (!on || !has_lane[player] || fed[player].exchange(f + 1) == f + 1) return;
+    PadState p;
+    lane_input(player, f + 1, p);
+    hid::set_remote_input(player, f + 1, p);
+}
+
 PadState read(int player) {
     // Pads are laid out by the platform (pad 0 = P1, pad 1 = P2).
     PadState p;
-    if (player == 0) {
-        plat::read_pad(p);  // host pads (touch on Android) and NX_INPUT_SCRIPT
+    if (hid::InputProvider provider = hid::input_provider()) {
+        p = provider(player, g_frame);
     } else {
-        pad2_present(&p);
-        plat::input_script(p, 1);  // NX_INPUT_SCRIPT_P2
+        feed_lane_as_remote(player, g_frame);
+        if (!remote_input(player, g_frame, p)) p = hid::read_local(player);
     }
-    lane_input(player, g_frame, p);
     // Stick directions as buttons, like the hid sysmodule reports them.
     constexpr int32_t t = kStickMax / 2;
     if (p.lx < -t) p.buttons |= kStickLLeft;
@@ -136,7 +199,7 @@ void GetNpadState(CPU& c) {
     uint64_t out = c.x[0];
     uint32_t id = ld<uint32_t>(c.x[1]);
     std::memset(reinterpret_cast<void*>(out), 0, 0x28);
-    st<int64_t>(out, int64_t(++g_sampling));
+    st<int64_t>(out, int64_t(next_sampling()));
     {
         static std::set<std::tuple<uint32_t, std::string, uint64_t>> seen;
         static std::mutex m;
@@ -359,9 +422,62 @@ void GetSixAxisSensorStates(CPU& c) {
 
 // ---- per-player input (hid_input.h) ----
 
+namespace {
+std::atomic<hid::InputProvider> g_input_provider{nullptr};
+}
+
+void hid::set_input_provider(InputProvider fn) { g_input_provider.store(fn, std::memory_order_relaxed); }
+hid::InputProvider hid::input_provider() { return g_input_provider.load(std::memory_order_relaxed); }
+
+void hid::set_remote_input(int player, uint64_t frame, const plat::PadState& p) {
+    if (player < 0 || player >= kPlayers) return;
+    std::lock_guard lk(g_remote_m);
+    Remote& r = g_remote[player];
+    if (!r.on) log("hid: player %d driven by remote input from frame %llu", player + 1, (unsigned long long)frame);
+    r.on = true;
+    size_t k = size_t(frame % kRemoteFrames);
+    r.frame[k] = frame;
+    r.pad[k] = p;
+}
+
+void hid::clear_remote_input(int player) {
+    if (player < 0 || player >= kPlayers) return;
+    std::lock_guard lk(g_remote_m);
+    g_remote[player] = Remote{};
+}
+
+plat::PadState hid::read_local(int player) {
+    plat::PadState p;
+    if (player < 0 || player >= kPlayers) return p;
+    if (player == 0) {
+        plat::read_pad(p);  // host pads (touch on Android) and NX_INPUT_SCRIPT
+    } else {
+        pad2_present(&p);
+        plat::input_script(p, 1);  // NX_INPUT_SCRIPT_P2
+    }
+    lane_input(player, g_frame, p);
+    return p;
+}
+
+plat::PadState hid::read_local_slot(int slot, uint64_t frame) {
+    plat::PadState p;
+    if (slot == 0) plat::read_pad(p);
+    else {
+        pad2_present(&p);
+        plat::input_script(p, 1);
+    }
+    lane_input(0, frame, p);  // each netplay process scripts its own local pad through NX_INPUT
+    return p;
+}
+
 bool hid::connected(int player) {
     if (player == 0) return true;
     if (player != 1) return false;
+    if (hid::input_provider() != nullptr) return true;  // rollback netplay: both players are always present
+    {
+        std::lock_guard lk(g_remote_m);
+        if (g_remote[1].on) return true;
+    }
     static const std::string forced = plat::setting("p2");  // NX_P2 on the PC
     if (forced == "0" || forced == "1") return forced == "1";
     static const bool scripted = std::getenv("NX_INPUT_P2") || std::getenv("NX_INPUT_SCRIPT_P2");

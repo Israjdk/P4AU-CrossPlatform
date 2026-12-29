@@ -1,7 +1,9 @@
-// The keyboard-to-pad map (keymap.txt) that platform_linux.cpp samples and the F1 debug menu edits. The bindings are
-// plain data (USB HID scancode -> NpadButton bit and/or left-stick axis push), so the same table feeds the game and the
-// menu, and it survives restarts without a rebuild.
-// Two independent maps: keymap.txt for player 1, keymap2.txt for player 2 (local multiplayer on one keyboard).
+// The PC input maps sampled by the platform layer and edited inside the game (Options -> Ajustes de botones):
+//  - keymap.txt: physical keyboard key (USB HID scancode / SDL_SCANCODE_*) -> pad action.
+//  - gamepad.txt: physical controller button (canonical label: A/B/X/Y/L/R/ZL/ZR/+/.../L3/R3) -> pad action.
+//  - controls.txt: which player owns the controller (1 or 2, default 2); the keyboard takes the other slot.
+// The old player-2 keyboard map API (keymap2.txt) is kept for compatibility, but the PC input routing uses the
+// single keyboard map above.
 #pragma once
 
 #include <cstddef>
@@ -55,7 +57,7 @@ KeyBind keymap_bind_for(uint32_t scancode);  // empty for an unbound key
 void keymap_assign(KeyAction a, uint32_t scancode);
 void keymap_unbind(KeyAction a);  // removes every key of the action
 
-// Player 2 (keymap2.txt): identical API with "2" suffix
+// Legacy player 2 keyboard map (keymap2.txt): kept for file/API compatibility; PC routing uses keymap.txt.
 void keymap2_reset_defaults();
 bool keymap2_load(const std::string& path);
 bool keymap2_save(const std::string& path);
@@ -68,5 +70,39 @@ void keymap2_unbind(KeyAction a);
 const char* key_scancode_name(uint32_t scancode);     // "SPACE", "LSHIFT" (the settings file)
 const char* key_scancode_display(uint32_t scancode);  // "Space", "Left Shift" (the menu)
 bool key_scancode_parse(const char* name, uint32_t* out);
+int key_scancode_windows_vk(uint32_t scancode);       // Windows virtual-key code (0 when unknown)
+uint32_t key_scancode_from_windows_vk(int vk);        // canonical SDL scancode for a Windows VK (0 when unknown)
+
+// Canonical physical controller controls, renamed to match the printed face buttons on the active layout.
+enum class PadControl : uint8_t {
+    A, B, X, Y, L, R, ZL, ZR, Plus, Minus,
+    Left, Up, Right, Down, StickL, StickR,
+    Count
+};
+constexpr size_t kPadControlCount = size_t(PadControl::Count);
+
+const char* pad_control_name(PadControl c);     // "A", "ZL", "PLUS", "STICK_L", "NONE"
+const char* pad_control_display(PadControl c);  // "A", "LT", "+", "L3", "Sin asignar"
+bool pad_control_parse(const char* name, PadControl* out);
+
+// Gamepad map (gamepad.txt): each action has at most one physical control; assigning a control elsewhere steals it.
+void gamepad_reset_defaults();
+bool gamepad_load(const std::string& path);
+bool gamepad_save(const std::string& path);
+PadControl gamepad_binding(KeyAction a);         // PadControl::Count when unbound
+bool gamepad_assign(KeyAction a, PadControl c);  // c==Count unbinds; false on invalid action/control
+void gamepad_unbind(KeyAction a);
+bool gamepad_bind_for_control(PadControl c, KeyBind* out);  // bound action's bit/axis, false when unbound
+
+// Player-slot routing: controller goes to gamepad_slot() (1 or 2, default 2); keyboard takes the other slot.
+int gamepad_slot();
+int keyboard_slot();
+void set_gamepad_slot(int slot);
+
+// Load/save the complete PC control configuration under data_root (keymap.txt, gamepad.txt, controls.txt).
+void controls_load(const std::string& data_root);
+bool controls_save(const std::string& data_root);
+void controls_reset_defaults();
+uint64_t controls_generation();  // bumped on keyboard or gamepad map changes
 
 }  // namespace nx

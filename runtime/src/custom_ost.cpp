@@ -222,6 +222,39 @@ std::string patch_idlist_utf16(const std::string& raw,
     return out;
 }
 
+struct OstLabelText {
+    const char* lang;
+    const char* title;
+    const char* tip;
+};
+
+constexpr OstLabelText kOstLabels[] = {
+    {"eng", "OST Volume", "Adjusts the volume of the custom OST."},
+    {"fre", "Volume de l'OST", "R\u00e8gle le volume de l'OST personnalis\u00e9."},
+    {"ger", "OST-Lautst\u00e4rke", "Stellt die Lautst\u00e4rke des eigenen OST ein."},
+    {"ita", "Volume OST", "Regola il volume dell'OST personalizzato."},
+    {"spa", "Volumen del OST", "Ajusta el volumen de la m\u00fasica personalizada."},
+};
+
+// Append the new localization pairs used by the native Sound & Language OST slider. The game's idlist is a flat
+// sequence of UTF-16 lines (key, value), so extra pairs at EOF add new keys without touching any original text.
+std::string append_ost_labels_idlist(const std::string& raw, const char* lang) {
+    if (raw.size() < 2 || raw.size() % 2) return raw;
+    const OstLabelText* label = nullptr;
+    for (const auto& l : kOstLabels)
+        if (std::strcmp(l.lang, lang) == 0) label = &l;
+    if (!label) label = &kOstLabels[0];
+    std::string out = raw;
+    auto ends_with_lf = [&](const std::string& s) {
+        return s.size() >= 2 && static_cast<unsigned char>(s[s.size() - 2]) == 0x0a &&
+               static_cast<unsigned char>(s[s.size() - 1]) == 0x00;
+    };
+    if (!ends_with_lf(out)) out += utf8_to_utf16le("\r\n");
+    out += utf8_to_utf16le(std::string("MOSL_OstVolume\r\n") + label->title + "\r\n");
+    out += utf8_to_utf16le(std::string("MOSL_OstVolumeT\r\n") + label->tip + "\r\n");
+    return out;
+}
+
 std::vector<std::string> list_tracks_in(const std::string& folder_utf8) {
     std::vector<std::string> tracks;
     const fs::path folder = fs::u8path(folder_utf8);
@@ -737,9 +770,14 @@ void set_locale_slot(int slot, const std::string& label) {
 // open files, but only the stream really decoded is the active one).
 struct BgmInfo {
     bool matched = false;
+    bool jingle = false;  // short cut-in music (instant kill / finisher) that must stay audible over a custom OST
     std::string pac;
     int slot = -1;
 };
+
+bool is_jingle_bgm(const std::string& lower_basename) {
+    return lower_basename.find("ichigeki") != std::string::npos;
+}
 
 struct BgmSigKey {
     uint32_t size = 0;
@@ -772,6 +810,7 @@ void register_bgm_pac(const std::string& base) {
     BgmInfo info;
     info.pac = base;
     info.slot = slot_for_pac(base);
+    info.jingle = is_jingle_bgm(low);
     const std::string head = nx::read_game_file_range("data/sound/bgm/" + base, 0, 0x1000);
     if (head.size() >= 0x200) {
         const uint8_t* d = reinterpret_cast<const uint8_t*>(head.data());
@@ -1019,6 +1058,7 @@ struct DecState {
 std::mutex g_dec_m;
 std::map<uint64_t, DecState> g_decs;
 std::atomic<uint64_t> g_music_last_ns{0};
+std::atomic<uint64_t> g_jingle_last_ns{0};  // last packet decoded by an instant-kill/finisher BGM decoder
 std::atomic<int64_t> g_music_decoder{-1};
 std::atomic<uint64_t> g_bgm_file_ns{0};
 std::atomic<uint64_t> g_last_music_log{0};
@@ -1052,6 +1092,272 @@ void on_music_decoder_changed(int64_t id) {
                   info.slot >= 0 ? "custom slot" : "original");
 }
 
+// ---- custom OST volume and native Sound & Language snippet ------------------------------------------------
+constexpr int kDefaultOstVolume = 70;
+constexpr uint64_t kOffGlobalRowsPtr = 0x6850f0ull;    // main .data -> 12-row array of the Sound & Language screen
+constexpr uint64_t kOffGameSettings = 0x12ef630ull;    // main_000C21E0(): volumes at +0x4c (master), +0x50 (BGM)
+constexpr uint64_t kRowStride = 0x128ull;
+constexpr int kVanillaRowCount = 12;
+constexpr int kOstRowIndex = 5;  // visually right after the five native volume sliders; native rows shift by one below
+constexpr float kOstGainCalibration = 0.55f;  // raw OST gain matching the game's default BGM bus loudness
+
+std::atomic<int> g_ost_volume{-1};
+std::mutex g_ost_volume_m;
+uint64_t g_main_base = 0;
+uint64_t g_ost_rows = 0;       // 13 display entries: 0..4 native, 5 OST, 6..12 native 5..11 (hidden native rows stay)
+uint64_t g_canonical_rows = 0;  // scratch copy in native row order for the Default action
+uint64_t g_orig_screen_enter = 0;
+uint64_t g_orig_screen_changed = 0;
+uint64_t g_orig_screen_confirm = 0;
+std::atomic<bool> g_ost_row_logged{false};
+
+std::string volume_file_path() { return nx::plat::data_root() + "/custom_ost/volume.txt"; }
+
+int parse_volume_text(const char* s) {
+    if (!s) return -1;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    char* end = nullptr;
+    long v = std::strtol(s, &end, 10);
+    if (end == s || v < 0 || v > 100) return -1;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
+    return *end ? -1 : int(v);
+}
+
+int load_initial_volume() {
+    FILE* f = nx::plat::fopen_utf8(volume_file_path(), "rb");
+    if (f) {
+        char buf[64] = {};
+        const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        if (n) {
+            const int v = parse_volume_text(buf);
+            if (v >= 0) return v;
+        }
+    }
+    if (const char* e = std::getenv("NX_OST_VOLUME")) {
+        const int v = parse_volume_text(e);
+        if (v >= 0) return v;
+    }
+    return kDefaultOstVolume;
+}
+
+int current_volume() {
+    int v = g_ost_volume.load(std::memory_order_relaxed);
+    if (v >= 0) return v;
+    const int init = load_initial_volume();
+    int expected = -1;
+    if (g_ost_volume.compare_exchange_strong(expected, init)) return init;
+    return expected >= 0 ? expected : g_ost_volume.load(std::memory_order_relaxed);
+}
+
+float game_volume_factor() {
+    int master = 70, bgm = 70;
+    if (g_main_base) {
+        const int m = nx::ld<int32_t>(g_main_base + kOffGameSettings + 0x4c);
+        const int b = nx::ld<int32_t>(g_main_base + kOffGameSettings + 0x50);
+        if (m >= 0 && m <= 100) master = m;
+        if (b >= 0 && b <= 100) bgm = b;
+    }
+    return (float(master) / 100.0f) * (float(bgm) / 100.0f);
+}
+
+float current_gain() {
+    return (float(current_volume()) / 100.0f) * game_volume_factor() * kOstGainCalibration;
+}
+
+void save_volume(int value) {
+    std::lock_guard lk(g_ost_volume_m);
+    const std::string path = volume_file_path();
+    std::error_code ec;
+    fs::create_directories(fs::u8path(path).parent_path(), ec);
+    FILE* f = nx::plat::fopen_utf8(path, "wb");
+    if (!f) return;
+    std::fprintf(f, "%d\n", value);
+    std::fclose(f);
+}
+
+void set_user_volume(int value, bool persist) {
+    value = std::clamp(value, 0, 100);
+    g_ost_volume.store(value, std::memory_order_relaxed);
+    if (persist) save_volume(value);
+    ::nx::log("ost: volume %d%% (master*BGM %.2f, gain %.3f)", value, game_volume_factor(),
+              (float(value) / 100.0f) * game_volume_factor() * kOstGainCalibration);
+}
+
+const char* ost_volume_label() {
+    const std::string langs = lower_ascii(nx::plat::system_language());
+    if (langs.rfind("es", 0) == 0) return "Volumen del OST";
+    if (langs.rfind("fr", 0) == 0) return "Volume de l'OST";
+    if (langs.rfind("de", 0) == 0) return "Lautst\u00e4rke des OST";
+    if (langs.rfind("it", 0) == 0) return "Volume OST";
+    return "OST Volume";
+}
+
+const char* ost_volume_tip() {
+    const std::string langs = lower_ascii(nx::plat::system_language());
+    if (langs.rfind("es", 0) == 0) return "Ajusta el volumen de la m\u00fasica personalizada.";
+    if (langs.rfind("fr", 0) == 0) return "R\u00e8gle le volume de l'OST personnalis\u00e9.";
+    if (langs.rfind("de", 0) == 0) return "Stellt die Lautst\u00e4rke des eigenen OST ein.";
+    if (langs.rfind("it", 0) == 0) return "Regola il volume dell'OST personalizzato.";
+    return "Adjusts the volume of the custom OST.";
+}
+
+const char* ensure_ost_label_key() {
+    static const char* kOstKey = "MOSL_OstVolume";
+    if (locale_table_ready() && locale_find_key(kOstKey) >= 0) return kOstKey;
+    // When the generated idlist mod is unavailable (OST disabled while accepting a peer track), reuse an unused
+    // PS3-era category key and its tooltip key ("<key>T") in the live localization table.
+    static const char* kFallbackKey = "MOP_Ranking";
+    static const char* kFallbackTipKey = "MOP_RankingT";
+    static std::atomic<bool> patched{false};
+    if (locale_table_ready()) {
+        if (!patched.exchange(true)) {
+            const bool ok = patch_locale_keys(&kFallbackKey, 1, ost_volume_label());
+            const bool tip_ok = patch_locale_keys(&kFallbackTipKey, 1, ost_volume_tip());
+            ::nx::log("ost: volume label key fallback '%s'+/'T' -> %s (%s/%s)", kFallbackKey, ost_volume_label(),
+                      ok ? "patched" : "failed", tip_ok ? "patched" : "failed");
+        }
+    }
+    return kFallbackKey;
+}
+
+void add_ost_row(uint64_t screen, uint64_t global_rows) {
+    if (!g_ost_rows) {
+        g_ost_rows = nx::kernel_alloc(uint64_t(kVanillaRowCount + 1) * kRowStride, 16);
+        if (!g_ost_rows) return;
+    }
+    if (!g_canonical_rows) {
+        g_canonical_rows = nx::kernel_alloc(uint64_t(kVanillaRowCount) * kRowStride, 16);
+        if (!g_canonical_rows) return;
+    }
+    if (!screen || !global_rows) return;
+    auto row_at = [&](uint64_t base, int i) { return base + uint64_t(i) * kRowStride; };
+    // Build the display-order array: native sliders 0..4, the new OST slider at 5, then native rows 5..11.
+    for (int i = 0; i < 5; i++) std::memcpy(reinterpret_cast<void*>(row_at(g_ost_rows, i)),
+                                           reinterpret_cast<const void*>(row_at(global_rows, i)), size_t(kRowStride));
+    for (int i = 5; i < kVanillaRowCount; i++)
+        std::memcpy(reinterpret_cast<void*>(row_at(g_ost_rows, i + 1)),
+                    reinterpret_cast<const void*>(row_at(global_rows, i)), size_t(kRowStride));
+    const uint64_t row = row_at(g_ost_rows, kOstRowIndex);
+    // Start from the Master Volume slider row: same native widget flags, style and empty dynamic string.
+    std::memcpy(reinterpret_cast<void*>(row), reinterpret_cast<const void*>(g_ost_rows), size_t(kRowStride));
+    const char* key = ensure_ost_label_key();
+    std::memset(reinterpret_cast<void*>(row + 0x14), 0, 64);
+    std::strncpy(reinterpret_cast<char*>(row + 0x14), key, 63);
+    const int vol = current_volume();
+    nx::st<int32_t>(row + 0x04, vol);
+    nx::st<int32_t>(row + 0x54, kDefaultOstVolume);  // reset-to-default value
+    nx::st<int32_t>(row + 0x58, 100);                 // max
+    nx::st<int32_t>(row + 0x5c, 0);                   // min
+    // Rebuild the circular up/down links and row indices for all 13 display entries.
+    for (int i = 0; i < kVanillaRowCount + 1; i++) {
+        const uint64_t r = row_at(g_ost_rows, i);
+        const int prev = (i + kVanillaRowCount) % (kVanillaRowCount + 1);
+        const int next = (i + 1) % (kVanillaRowCount + 1);
+        nx::st<int32_t>(r + 0x60, i);
+        nx::st<int32_t>(r + 0x6c, prev);
+        nx::st<int32_t>(r + 0x70, next);
+    }
+    nx::st<uint64_t>(screen + 0x150, g_ost_rows);
+    nx::st<uint32_t>(screen + 0x158, uint32_t(kVanillaRowCount + 1));
+    nx::st<uint32_t>(screen + 0x08, nx::ld<uint32_t>(screen + 0x08) | 2u);
+    if (!g_ost_row_logged.exchange(true))
+        ::nx::log("ost: Sound & Language OST volume row added (value %d%%, key %s)", vol, key);
+}
+
+void hook_sound_enter(CPU& c) {
+    const uint64_t screen = c.x[0];
+    const uint64_t global_rows = g_main_base ? nx::ld<uint64_t>(g_main_base + kOffGlobalRowsPtr) : 0;
+    const bool want = playback_wanted();
+    if (screen && global_rows && want) {
+        if (nx::ld<uint64_t>(screen + 0x150) == g_ost_rows) {
+            nx::st<uint64_t>(screen + 0x150, global_rows);
+            nx::st<uint32_t>(screen + 0x158, uint32_t(kVanillaRowCount));
+        }
+    }
+    if (g_orig_screen_enter) call(c, g_orig_screen_enter);
+    if (screen && global_rows && want) add_ost_row(screen, global_rows);
+}
+
+void hook_option_changed(CPU& c) {
+    const uint64_t screen = c.x[0];
+    const uint32_t index = uint32_t(c.x[1]);
+    const uint64_t rows = screen ? nx::ld<uint64_t>(screen + 0x150) : 0;
+    if (screen && rows == g_ost_rows) {
+        if (index == uint32_t(kOstRowIndex)) {
+            const int val = nx::ld<int32_t>(g_ost_rows + uint64_t(kOstRowIndex) * kRowStride + 0x04);
+            set_user_volume(val, true);
+            c.x[0] = 0;
+            return;
+        }
+        if (index > uint32_t(kOstRowIndex) && index <= uint32_t(kOstRowIndex + 5) && g_orig_screen_changed) {
+            // Native rows 5..9 moved down by one in display order: call the original callback with its own index
+            // and a rows pointer shifted by one so it reads the moved row's value and applies the right setting.
+            nx::st<uint64_t>(screen + 0x150, g_ost_rows + kRowStride);
+            c.x[1] = index - 1;
+            call(c, g_orig_screen_changed);
+            c.x[1] = index;
+            nx::st<uint64_t>(screen + 0x150, rows);
+            return;
+        }
+    }
+    if (g_orig_screen_changed) call(c, g_orig_screen_changed);
+}
+
+void hook_confirm(CPU& c) {
+    const uint64_t screen = c.x[0];
+    const uint32_t cursor = screen ? nx::ld<uint32_t>(screen + 0x15c) : 0;
+    const uint64_t rows = screen ? nx::ld<uint64_t>(screen + 0x150) : 0;
+    if (!screen || rows != g_ost_rows) {
+        if (g_orig_screen_confirm) call(c, g_orig_screen_confirm);
+        return;
+    }
+    // Native actions that inspect the cursor: 5 (MainMenuBGM preview), 10 (Default), 11 (Exit). In display order
+    // they sit at 6, 11 and 12 because the OST slider is at 5.
+    if (cursor == uint32_t(kOstRowIndex)) {
+        c.x[0] = 0;
+        return;
+    }
+    if (cursor == uint32_t(kOstRowIndex + 1)) {  // native MainMenuBGM row
+        nx::st<uint64_t>(screen + 0x150, g_ost_rows + kRowStride);
+        nx::st<uint32_t>(screen + 0x15c, uint32_t(kOstRowIndex));
+        if (g_orig_screen_confirm) call(c, g_orig_screen_confirm);
+        nx::st<uint32_t>(screen + 0x15c, cursor);
+        nx::st<uint64_t>(screen + 0x150, rows);
+        return;
+    }
+    if (cursor == 11) {  // native Default row: original writes native-order rows 0..9 into the rows pointer
+        auto row_at = [&](uint64_t base, int i) { return base + uint64_t(i) * kRowStride; };
+        for (int i = 0; i < 5; i++)
+            std::memcpy(reinterpret_cast<void*>(row_at(g_canonical_rows, i)),
+                        reinterpret_cast<const void*>(row_at(g_ost_rows, i)), size_t(kRowStride));
+        for (int i = 5; i < kVanillaRowCount; i++)
+            std::memcpy(reinterpret_cast<void*>(row_at(g_canonical_rows, i)),
+                        reinterpret_cast<const void*>(row_at(g_ost_rows, i + 1)), size_t(kRowStride));
+        nx::st<uint64_t>(screen + 0x150, g_canonical_rows);
+        nx::st<uint32_t>(screen + 0x15c, 10);
+        if (g_orig_screen_confirm) call(c, g_orig_screen_confirm);
+        for (int i = 0; i < 5; i++)
+            std::memcpy(reinterpret_cast<void*>(row_at(g_ost_rows, i)),
+                        reinterpret_cast<const void*>(row_at(g_canonical_rows, i)), size_t(kRowStride));
+        for (int i = 5; i < kVanillaRowCount; i++)
+            std::memcpy(reinterpret_cast<void*>(row_at(g_ost_rows, i + 1)),
+                        reinterpret_cast<const void*>(row_at(g_canonical_rows, i)), size_t(kRowStride));
+        nx::st<int32_t>(row_at(g_ost_rows, kOstRowIndex) + 0x04, kDefaultOstVolume);
+        set_user_volume(kDefaultOstVolume, true);
+        nx::st<uint32_t>(screen + 0x15c, cursor);
+        nx::st<uint64_t>(screen + 0x150, rows);
+        return;
+    }
+    if (cursor == 12) {  // native Exit row
+        nx::st<uint32_t>(screen + 0x15c, 11);
+        if (g_orig_screen_confirm) call(c, g_orig_screen_confirm);
+        nx::st<uint32_t>(screen + 0x15c, cursor);
+        return;
+    }
+    if (g_orig_screen_confirm) call(c, g_orig_screen_confirm);
+}
+
 }  // namespace
 
 bool enabled() {
@@ -1071,11 +1377,32 @@ void init() {
     ensure_started(p);
 }
 
+void install_game_hooks(uint64_t main_base) {
+    if (!main_base) return;
+    g_main_base = main_base;
+    static std::once_flag once;
+    std::call_once(once, [main_base] {
+        // P4AU 1.0.0 vtable methods of the Sound & Language option screen: entry/refresh (slot 0), option value
+        // changed (slot 14, called after slider edits) and confirm/reset (slot 2). Hooking the vtable entries works
+        // in both recompiled builds and native NCE (Android).
+        g_orig_screen_enter = nx::hook_function(main_base + 0x27aa84ull, hook_sound_enter);
+        g_orig_screen_changed = nx::hook_function(main_base + 0x27ac64ull, hook_option_changed);
+        g_orig_screen_confirm = nx::hook_function(main_base + 0x27ae48ull, hook_confirm);
+        if (!g_orig_screen_enter || !g_orig_screen_changed || !g_orig_screen_confirm)
+            ::nx::log("ost: Sound & Language menu hooks incomplete (%llx/%llx/%llx)",
+                      (unsigned long long)g_orig_screen_enter, (unsigned long long)g_orig_screen_changed,
+                      (unsigned long long)g_orig_screen_confirm);
+    });
+}
+
 bool mix_into(int32_t* stereo, int frames) {
     if (!playback_wanted() || !stereo || frames <= 0) return false;
     const uint64_t now = now_ns();
     const uint64_t last = g_music_last_ns.load(std::memory_order_relaxed);
-    const bool active = last && now - last < 350'000'000ull && g_player_ready.load(std::memory_order_relaxed);
+    const uint64_t jingle_last = g_jingle_last_ns.load(std::memory_order_relaxed);
+    const bool jingle = jingle_last && now - jingle_last < 350'000'000ull;
+    const bool active = !jingle && last && now - last < 350'000'000ull &&
+                        g_player_ready.load(std::memory_order_relaxed);
     Player& p = player();
     bool mixed = false;
     {
@@ -1083,8 +1410,8 @@ bool mix_into(int32_t* stereo, int frames) {
         ensure_started(p);
         if (!active || !p.ready() || !g_player_ready.load(std::memory_order_relaxed)) {
             if (p.was_active) {
-                // Music stopped or decoder paused: restart the playlist from where it is (or start fresh on the
-                // next track start) and fade in again next time.
+                // Music stopped, decoder paused or the instant-kill jingle took over: pause the track and fade in
+                // again from where it stopped if the custom music comes back.
                 p.fade = 0.0f;
                 p.was_active = false;
             }
@@ -1093,14 +1420,11 @@ bool mix_into(int32_t* stereo, int frames) {
         if (!p.was_active) {
             p.was_active = true;
             p.fade = 0.0f;
-            ::nx::log("ost: music decoder %lld -> custom OST '%s'", (long long)g_music_decoder.load(),
-                      p.current ? p.current->name.c_str() : "?");
+            ::nx::log("ost: music decoder %lld -> custom OST '%s' (vol %d%%, gain %.3f)",
+                      (long long)g_music_decoder.load(), p.current ? p.current->name.c_str() : "?", current_volume(),
+                      current_gain());
         }
-        static float volume = [] {
-            const char* e = std::getenv("NX_OST_VOLUME");
-            int v = e && *e ? std::atoi(e) : 80;
-            return float(std::clamp(v, 0, 100)) / 100.0f;
-        }();
+        const float volume = current_gain();
         static bool dbg_once = std::getenv("NX_OST_LOG") != nullptr;
         if (dbg_once) {
             dbg_once = false;
@@ -1176,6 +1500,15 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
     bool is_selected = false;
     int64_t selected = -1;
     int64_t changed_to = -1;
+    std::set<uint64_t> jingle_decs;
+    {
+        std::lock_guard lk(g_bgm_m);
+        for (const auto& [did, info] : g_decoder_bgm)
+            if (info.jingle) {
+                jingle_decs.insert(did);
+                if (did == id) g_jingle_last_ns.store(now, std::memory_order_relaxed);
+            }
+    }
     {
         std::lock_guard lk(g_dec_m);
         DecState& d = g_decs[id];
@@ -1193,6 +1526,7 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
         const uint32_t need_packets = recent_bgm ? 4 : 12;
         uint64_t best_since = UINT64_MAX;
         for (auto& [did, st] : g_decs) {
+            if (jingle_decs.count(did)) continue;  // short cut-in jingles never replace the music stream
             if (now - st.last > 150'000'000ull) continue;
             if (st.active_packets >= need_packets && now - st.active_since >= need_age) {
                 if (st.active_since < best_since) {
@@ -1233,6 +1567,7 @@ void note_bgm_file(const char* path) {
         g_last_bgm.pac = base;
         g_last_bgm.slot = slot;
         g_last_bgm.matched = pit != g_bgm_pacs.end() && pit->second.matched;
+        g_last_bgm.jingle = pit != g_bgm_pacs.end() ? pit->second.jingle : is_jingle_bgm(lower_ascii(base));
     }
     ::nx::log("ost: game opened BGM %s", base.c_str());
     if (playback_wanted()) init();
@@ -1329,7 +1664,6 @@ void prepare_fs_mods() {
     if (!enabled()) return;
     const std::string folder = data + "/custom_ost";
     const std::vector<std::string> tracks = list_tracks_in(folder);
-    if (tracks.empty()) return;
     std::vector<std::pair<std::string, std::string>> replacements;
     const size_t n = std::min(tracks.size(), kSlotCount);
     for (size_t i = 0; i < n; i++) {
@@ -1345,7 +1679,7 @@ void prepare_fs_mods() {
         const std::string rel = std::string("data/localize/") + lang + "_idlist.idlist";
         const std::string raw = read_game_file(rel);
         if (raw.empty()) continue;
-        const std::string patched = patch_idlist_utf16(raw, replacements);
+        const std::string patched = append_ost_labels_idlist(patch_idlist_utf16(raw, replacements), lang);
         if (patched.empty() || patched == raw) continue;
         const std::string out = mod_dir + "/" + lang + "_idlist.idlist";
         FILE* f = nx::plat::fopen_utf8(out, "wb");
