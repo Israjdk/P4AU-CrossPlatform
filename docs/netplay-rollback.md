@@ -1,116 +1,89 @@
-# Rollback netplay (beta, Linux/PC)
+# Rollback netcode integrado en RED (nn::nex)
 
-Modo de netplay **opt-in** con rollback real sobre el motor determinista de P4AU, pensado para jugar 1 contra 1 en
-local o a través del relay UDP del servidor privado. Convive con el online RED/nn::nex (no lo sustituye ni se mete en
-sus partidas): se activa solo al lanzar el juego con las variables `NX_NET_*` (o desde el launcher).
+El rollback de P4AU funciona **dentro de las partidas online RED del propio juego**, en Linux/PC y Android:
+no hay una sesión aparte ni que configurar un relay o una sala en el launcher. El servidor privado NEX sigue
+haciendo login, salas, matchmaking, NAT, transición y resultados; en el combate, cada cliente intercambia sus
+inputs por UDP P2P con el rival y el runtime añade predicción + rebobinado sobre ese intercambio.
 
-> Estado: **beta Linux/PC**. En combate el audio se silencia (los hilos de audio se aparcan para poder rebobinar; en
-> menús suenan normal). Android/Windows conservan el build con un modo lockstep sin rollback. No hay espectadores,
-> reconexión ni integración todavía con el matchmaking RED.
+> Estado: **pruebas de estabilidad (v1.2.4)**. Linux/PC y Android reciben el rollback integrado. En combate el
+> audio se aparca mientras el motor rebobina (en menús y fuera del combate suena normal). Windows queda pausado
+> principalmente por la investigación del bajo rendimiento; su código sigue en el repositorio pero no se publica
+> paquete en esta versión. No hay espectadores, reconexión ni sincronización de resultados más allá de la que ya
+> hace el servidor NEX.
 
-## Cómo juega la gente
+## Uso
 
-1. En el servidor privado, el servidor dedicado (`tools/p4au_dedicated_server.py`) abre también el **relay UDP**
-   (por defecto `0.0.0.0:27016`, `relay_enabled: true`). Permite `UDP 27016` en el firewall/VPS.
-2. Cada jugador abre el launcher (`launcher.sh` o `launcher_gui.sh`) → pestaña **Online** → tarjeta **Rollback
-   netplay (beta)**:
-   - **Relay rollback**: `IP_DEL_SERVIDOR:27016` (por defecto se deriva del servidor NEX guardado).
-   - **Sala**: el mismo nombre en ambos jugadores (p. ej. `sala1`).
-   - **Mando local**: `teclado J1 / mando 1` (por defecto) o `mando 2 / teclado P2` si en el mismo PC juegas con el
-     segundo mando.
-   - Un jugador pulsa **Crear sala (host)** y el otro **Unirse (cliente)**.
-3. Ambos arrancan P4AU en modo determinista. **Los menús los navega el host** (el cliente ve los mismos menús); el
-   host entra a Versus / combate local, se eligen personajes y el combate se juega con rollback. En el terminal
-   también está la opción «Rollback netplay (host/cliente) [beta]».
+1. Ambos jugadores usan la misma versión (v1.2.4 o superior) y entran al online RED con normalidad desde el
+   launcher (`Jugar` → menú RED del juego).
+2. Lobby, matchmaking, selección y transición los gestiona el servidor NEX privado como siempre.
+3. Al empezar el combate, el runtime detecta los paquetes de inputs del juego y activa el rollback automáticamente.
+   En la parte inferior central de la imagen aparece el HUD azul `PING NNMS ROLLBACK NF`, solo durante los combates
+   online RED:
+   - `NN` = RTT medido con el canal de ping del OST (ms; `--MS` mientras llega la primera medida).
+   - `NF` = frames de rollback pendientes (0 con conexión perfecta, hasta 12).
+4. El HUD se oculta con `NX_PING_OVERLAY=0`. **F1** (Linux/Windows) sigue siendo solo diagnóstico y muestra la
+   latencia de la sesión RED.
 
-Usad **perfiles locales distintos** (usuarios del launcher) en dos PCs, o el mismo perfil si os da igual el guardado;
-si los guardados (`user/save*`) difieren, el log avisa (`netplay: AVISO: los guardados difieren...`) porque los menús
-podrían no coincidir. Cada peer verifica al empezar el hash de su guardado.
+No hace falta abrir ni configurar `UDP 27016`: el relay del rollback separado era un prototipo y ya no se usa
+desde el launcher (las variables antiguas `NX_NET_*` se limpian al lanzar el juego). El servidor dedicado conserva
+el relay como opción heredada, pero RED no lo necesita.
 
-### Variables de entorno (arranque directo)
+## Cómo funciona por dentro
 
-| Variable | Quién | Qué es |
-| --- | --- | --- |
-| `NX_NET_RELAY=ip:puerto` | ambos | relay (empareja por sala; también sirve el relay C++ `tools/netplay_relay` para pruebas) |
-| `NX_NET_ROOM=nombre` | ambos | sala (por defecto `default`; en el launcher `sala1`) |
-| `NX_NET_HOST=1` | host | rol host |
-| `NX_NET_JOIN=1` | cliente | rol cliente (con relay basta `1`; el destino es `NX_NET_RELAY`) |
-| `NX_NET_LOCAL_PAD=0\|1` | ambos | pad local: 0 = teclado J1/mando 1, 1 = mando 2/teclado P2 |
-| `NX_NET_VERBOSE=1` | ambos | log de diagnóstico de netplay (rollbacks, frames de menú, RTT) |
-| `NX_RB_LOG=1` | ambos | log del motor de rollback (snapshots, overflow, inicio/parada) |
-| `NX_PING_OVERLAY=0` | ambos | oculta el HUD de ping + rollback en combate (por defecto se muestra) |
+- **Observación del protocolo RED** (`runtime/src/hle_net.cpp` → `runtime/src/netplay/red.{h,cpp}`):
+  - El juego envía cada frame un datagrama UDP P2P de 92 bytes (cabecera `ea d0 01 00`, tipo `0x23` en el
+    offset 34) con los últimos 20 inputs del emisor (u16, el más reciente primero).
+  - `hle_net.cpp` pasa cada datagrama UDP del juego a `nx::red::on_datagram()`, que mantiene en el host un mapa
+    `frame → input real` del jugador remoto y el `side` local. El protocolo nativo no se modifica.
+  - Los offsets del update 1.0.2 son fijos en el binario de `main` en todas las plataformas: `netmgr =
+    main+0x12a7710`, slot en `+0x18394`, cursor de lectura compartido en `+0x1839c`, contadores de historial por
+    jugador en `+0x18384`, y ring de historial de 9000 entradas u16 por jugador en `+0x6a44 + slot*0x8ca0 +
+    player*0x4650`. El juego consume el input del ring en el cursor cada frame y lo copia a `battle_ctx`.
+- **Predicción e inyección** (`red.cpp`): en cada boundary de present, con combate RED activo, se rellenan los slots
+  del ring del jugador remoto para el frame actual y 12 de lookahead con el input real si ya llegó; si no, se usa
+  la predicción **hold-last** (último input confirmado, o neutral al principio). Se registra qué valor vio la
+  simulación en cada frame (`present_of`).
+- **Reconciliación y rollback** (`rewind.cpp`): el motor existente guarda por frame snapshot de CPU/pila/contexto
+  y un log de pre-imágenes por página invitada protegida (`mprotect(PROT_READ)` + SIGSEGV, ventana de 12 frames).
+  Cuando un input real llega tarde y difiere de lo predicho para un frame ya simulado, `red.cpp` pide
+  `rollback::request_rollback(present_of[frame], frame_actual)`: se restaura el snapshot, se re-simula sin
+  dibujar hasta el frame actual y los hooks de boundary/resume reaplican los inputs reales (los mapas del host no
+  se rebobinan). Si el input llega cuando su snapshot ya está fuera de la ventana, se registra y se sigue.
+- **Determinismo**: al armar el combate RED se llama `det::start_session(0)` (reloj virtual del hilo principal,
+  `GenerateRandomBytes`, calendario y barreras de loaders). En Android NCE `g_counter_svc = true` hace que las
+  lecturas de contador del juego pasen por `system_tick()` y respeten el reloj virtual durante el replay.
+- **Android**: `rewind.cpp` usa contexto ARM64 propio (`nx_ctx_save`/`nx_ctx_restore`/`nx_call_on_stack`, ya que
+  bionic no tiene `getcontext`/`setcontext`/`makecontext`), pila alternativa y `thread_stack_top()` con ancla
+  TLS/TCB para excluir TLS de la pila capturada; el crash handler de Android llama a
+  `nx::rollback::fault_handler()` antes de write_watch.
+- **Audio**: al arrancar tracking se aparcan los hilos de audio para que no escriban memoria durante el rebobinado
+  y el hilo principal ejecuta una iteración del bucle de sonido por frame (`audio_rollback_tick`) para reciclar
+  voces; en combate el audio queda silencioso mientras el tracking está activo y se reanuda al terminar.
+- **HUD** (`runtime/src/nvn/nvn_present.cpp`): usa `nx::red::active()/in_battle()` para mostrarse solo en combate
+  RED, `nx::red::rtt_ns()` (ping del side-channel OST) y `nx::red::rollback_frames()` (0..12). El present pass de
+  Vulkan pinta el texto azul pequeño abajo-centro con sombra, sin caja.
 
-Sin relay también funciona P2P directo: host con `NX_NET_HOST=1 NX_NET_PORT=27015` y cliente con
-`NX_NET_JOIN=IP_DEL_HOST:27015` (el cliente usa `NX_NET_PORT` si no se pone otro puerto).
+## Variables y diagnóstico
 
-## Servidor: relay incluido en el dedicado
+| Variable | Uso |
+| --- | --- |
+| `NX_PING_OVERLAY=0` | oculta el HUD `PING NNMS ROLLBACK NF` |
+| `NX_RED_VERBOSE=1` | log de diagnóstico RED: armado/desarmado, `rc`, contadores, predicciones, conflictos y rollbacks |
+| `NX_RB_LOG=1` | detalle del motor rewind (snapshots, overflow, replay) |
+| `NX_RED_TEST_LATENCY=N` | solo pruebas: retrasa N frames la publicación de inputs remotos al host para forzar rollbacks en loopback (por defecto 0) |
 
-`tools/p4au_dedicated_server.py` lleva integrado el relay en un hilo (`NetplayRelay`), con el mismo protocolo
-(`runtime/src/netplay/relay_proto.h`): `REG_HOST`/`REG_JOIN` emparejan por sala, `LIST_ROOMS` lista salas (para el
-lobby/consultas) y el tráfico de juego se reenvía sin interpretarlo. Opciones en `private/p4au/dedicated_server.json`:
+El log del juego muestra líneas `red: rollback armed ...`, `red: present ... rc ... real_max ... pending ...
+rollbacks ...`, `red: rollback #N ...` y `red: rollback disarmed ...`. Con `NX_RB_LOG=1` aparecen las líneas
+`rb: ...` del motor.
 
-```json
-{
-  "relay_enabled": true,
-  "relay_bind": "0.0.0.0",
-  "relay_port": 27016,
-  "relay_latency_ms": 0,
-  "relay_jitter_ms": 0
-}
-```
+## Límites conocidos
 
-`relay_latency_ms`/`relay_jitter_ms` déjalos a 0 en el servidor real (sirven para probar jitter en local). El relay
-está disponible también como binario independiente (`ninja -C private/p4au/build netplay_relay` o build del juego):
-
-```bash
-private/p4au/build/netplay_relay --bind 0.0.0.0 --port 27016
-```
-
-`--print-firewall` del dedicado ya lista `UDP 27016`; añádelo a las reglas del VPS/Docker. El estado del relay
-(habilitado, puerto, dirección) aparece en `/api/overview` (bloque `server.relay`) y `/api/community`
-(`relay_address`).
-
-## Qué hace por dentro
-
-- **Determinismo** (`runtime/src/netplay/determinism.cpp`): reloj virtual del hilo principal (1/60 s por frame),
-  `GenerateRandomBytes`, reloj de calendario fijo, sincronización de hilos loaders y semilla compartida en el
-  handshake. Los menús usan lockstep con delay de 4 frames.
-- **Rollback** (`runtime/src/netplay/rewind.cpp`): en combate se activa el tracking al detectar ambos personajes
-  (`battle_running()`); cada frame se guarda un snapshot de CPU/pila/contexto y un log de pre-imágenes de las páginas
-  invitadas protegidas con `mprotect` + SIGSEGV (hasta 12 frames de ventana, el tope del juego de PC). Si llega un
-  input remoto distinto del predicho (hold-last), se restaura el snapshot objetivo, se rebobina memoria/contadores y
-  se re-simula sin dibujar hasta el frame actual con `setcontext` sobre pila alternativa. El rango de pila capturado
-  excluye TLS/TCB (`plat::thread_stack_top`). Si una página supera el límite del log se resetea la ventana de forma
-  segura.
-- **Inputs** (`runtime/src/netplay/netplay.cpp` + `hle_hid.cpp`): cada `InputMsg` repite los últimos 8 frames de
-  entradas para cubrir pérdidas/jitter; en combate se predice el input remoto y al llegar el real se reconcilia.
-  `max_lead=12` deja que el juego se adelante hasta 12 frames al último input remoto recibido (el máximo del overlay
-  de PC para evitar lag injugable); por encima espera al rival.
-- **Desync**: cada peer envía un hash del estado de combate (`games/p4au/game.cpp::battle_state`, offsets de
-  update 1.0.2) con 16 frames de retraso (> ventana de rollback); si difiere se registra `DESYNC`.
-- **Audio en combate**: los hilos de audio (render, sonido, PopNotification) se aparcan al empezar el combate para
-  que no escriban memoria mientras se rebobina; para que el gestor de sonido del juego siga reciclando sus voces,
-  el hilo principal ejecuta una iteración de su bucle (`main+0x3877c`) por frame. Al terminar el combate (30 frames
-  sin ambos personajes) se detiene el tracking, se desprotege la memoria y se reanuda el audio; al empezar otro
-  combate se vuelve a activar.
-- **Fin de sesión**: 5 s sin paquetes o un `Disconnect` cierran la sesión (`netplay: session over (...)`), se
-  desinstala el proveedor de inputs y el juego sigue en local.
-- **HUD de ping + rollback** (`runtime/src/nvn/nvn_present.cpp` + `tools/shaders/present/overlay.glsl`): al estilo
-  del overlay del parche de rollback de PC/PS4, solo durante los combates online de rollback (no en menús, salas ni
-  offline; `netplay::in_battle()`), se dibuja abajo en el centro de la imagen un texto azul pequeño
-  `PING NNMS ROLLBACK NF` (`--MS` mientras llega el primer PONG), con sombra suave y anclado al cuadro de imagen
-  (`p.box`). El ping es el RTT de `nx::netplay::rtt_ns()`; el rollback son los frames pendientes de input remoto
-  (`netplay::rollback_frames()`, de 0 con conexión perfecta hasta el máximo de 12 de PC). Lo pinta el present pass
-  de Vulkan (el mismo del HUD táctil y del contador de FPS): en escritorio el pass se activa solo al iniciar la
-  sesión y el HUD se oculta con `NX_PING_OVERLAY=0`. En combate no se presenta durante los frames rebobinados
-  (re-simulación rápida).
-
-## Diagnóstico
-
-- El log del juego (`private/p4au/nx.log`) muestra `netplay: frame N rollbacks R hashes_ok H desync D rtt X ms`,
-  `rb: tracking started/stopped`, `rb: OVERFLOW ... rolling window reset`, `audio: parked/resumed`.
-- Con `NX_NET_VERBOSE=1` se ve cada rollback y cada frame de menú; con `NX_RB_LOG=1` el detalle de snapshots.
-- **F1** (Linux/Windows) muestra la misma latencia de la sesión rollback (o la del canal OST en RED) y la copia al
-  diagnóstico; el HUD de ping + rollback en pantalla se puede ocultar con `NX_PING_OVERLAY=0`.
-- Pruebas locales de dos instancias: `private/p4au/det_runs/run_net_pair.sh` (scripts privados de la máquina de
-  desarrollo; no forman parte del producto).
+- El rollback cubre el intercambio de inputs del combate P2P de RED; no cambia lobby, matchmaking, NAT ni la
+  gestión de resultados de NEX.
+- La predicción es hold-last; no hay predicción de botones ni ajuste de delay.
+- En combate el audio queda silencioso mientras el tracking está activo.
+- Sin espectadores ni reconexión.
+- Windows no tiene paquete publicado en v1.2.4 (pausado por la investigación del mal rendimiento); Linux y Android
+  son las plataformas de prueba actuales.
+- Las pruebas locales automáticas usan dos instancias en loopback (`private/run_red_callers.sh` en la máquina de
+  desarrollo, fuera del producto); las pruebas entre dos redes reales requieren dos máquinas/redes.

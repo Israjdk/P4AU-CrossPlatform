@@ -46,6 +46,7 @@
 #include <nx/runtime.h>
 
 #include "kernel.h"
+#include "netplay/rewind.h"
 #include "platform.h"
 #include "platform_android.h"
 #if NX_NCE
@@ -101,7 +102,13 @@ struct ThreadStart {
     void* arg;
 };
 
+namespace {
+thread_local uint64_t t_stack_ceiling = 0;  // a local of thread_entry: below this thread's TLS/TCB
+}
+
 static void* thread_entry(void* p) {
+    volatile char anchor;
+    t_stack_ceiling = reinterpret_cast<uint64_t>(&anchor) & ~uint64_t(15);
     // Only the frame-critical threads are pinned (frame_stats.cpp: the game main thread and the replay/present thread,
     // plus the display tick in hle_vi.cpp). Audio, movie, network and worker threads stay under the scheduler: on a
     // 2-big-core phone pinning every guest thread there made them contend with the frame threads themselves.
@@ -121,7 +128,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
     pthread_attr_destroy(&a);
 }
 
-uint64_t thread_stack_top() { return 0; }
+uint64_t thread_stack_top() { return t_stack_ceiling; }
 void exit_thread() { pthread_exit(nullptr); }
 void exit_process(int code) { _exit(code); }
 
@@ -510,7 +517,11 @@ namespace {
 struct sigaction g_previous[32];  // the handlers before ours (debuggerd's)
 
 void crash(int sig, siginfo_t* info, void* uc) {
-    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
+    if (sig == SIGSEGV || sig == SIGBUS) {
+        bool handled = nx::rollback::fault_handler(info->si_addr);          // rollback dirty-page traps
+        handled = nx::plat::write_watch_fault(info->si_addr) || handled;    // write_watch.cpp
+        if (handled) return;
+    }
     nx::log("CRASH: signal %d, fault address %p", sig, info->si_addr);
 #if NX_NCE
     // In the game's own code: its registers are in the signal's context, not in the thread's CPU.

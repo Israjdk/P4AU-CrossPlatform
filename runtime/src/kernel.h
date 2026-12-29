@@ -32,6 +32,8 @@ struct KThread : KObject {
     int prio = 44, core = 0;
     std::atomic<const char*> hle{nullptr};  // the HLE function it is in (for the stall report), null in guest code
     bool started = false, exited = false, cancel = false;
+    bool is_main = false;   // the first guest thread (nnMain): runs the game, never parked by the rollback gate
+    bool in_guest = false;  // non-main thread is currently executing guest code (between HLE calls)
     // wait state (under the kernel lock)
     bool wake = false;
     uint32_t wait_result = 0;
@@ -81,5 +83,13 @@ void init_tls_block(uint64_t block);
 uint32_t ipc_connect(const char* port, uint64_t* out_handle);
 uint32_t ipc_request(CPU& c, uint32_t handle, uint64_t buf, uint64_t size);
 uint32_t map_shared_memory(KSharedMemory& s, uint64_t addr, uint64_t size);
+
+// Rollback replay gate: parks every non-main guest thread at an HLE boundary so restoring guest memory cannot
+// race guest code running on another host thread (network thread, SDK workers...). Called by loader.cpp's HLE
+// thunk dispatch and by rewind.cpp around restore/replay.
+void hle_guest_gate_enter(KThread* t);
+void hle_guest_gate_leave(KThread* t);
+void guest_quiesce_begin();
+void guest_quiesce_end();
 
 }  // namespace nx

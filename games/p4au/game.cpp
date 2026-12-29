@@ -79,6 +79,76 @@ void hook_563c(CPU& c) {
     g_orig_563c(c);
 }
 
+bool readable(uint64_t p, uint64_t size);
+
+// NX_NET_TRACE=1: log who calls the game's UDP wrapper functions (main+3b4cf4 recvfrom, main+3b4e4c sendto).
+Fn g_net_recv_orig = nullptr, g_net_send_orig = nullptr;
+void trace_net_call(const char* op, CPU& c) {
+    static std::mutex m;
+    static std::map<std::tuple<uint64_t, uint64_t, uint64_t>, int> seen;
+    std::lock_guard lk(m);
+    const uint64_t lr = c.x[30];
+    int& n = seen[{lr, c.x[2], c.x[0]}];
+    if (n++ >= 3) return;
+    uint64_t fp = c.x[29];
+    std::string chain;
+    for (int k = 0; k < 4 && fp && (fp & 7) == 0 && readable(fp, 16); k++) {
+        chain += " < " + describe(ld<uint64_t>(fp + 8));
+        fp = ld<uint64_t>(fp);
+    }
+    log("p4au net %s: this %llx len %llu arg3 %llx lr %s%s", op, (unsigned long long)c.x[0],
+        (unsigned long long)c.x[2], (unsigned long long)c.x[3], describe(lr).c_str(), chain.c_str());
+}
+void hook_net_recv(CPU& c) { trace_net_call("recv", c); g_net_recv_orig(c); }
+void hook_net_send(CPU& c) { trace_net_call("send", c); g_net_send_orig(c); }
+
+Fn g_t_send = nullptr, g_t_adapt_send = nullptr, g_t_recv = nullptr;
+std::mutex g_trace_m;
+void trace_t_send(CPU& c) {
+    const uint64_t lr = c.x[30], obj = c.x[0], buf = c.x[1], len = c.x[2];
+    {
+        std::lock_guard lk(g_trace_m);
+        static std::map<std::tuple<uint64_t, uint64_t>, int> seen;
+        int& n = seen[{lr, len}];
+        if (n++ < 4) {
+            std::string hex;
+            if (buf && len && len <= 128 && readable(buf, len)) {
+                const uint8_t* p = reinterpret_cast<const uint8_t*>(buf);
+                char t[4];
+                for (uint64_t i = 0; i < len; i++) {
+                    std::snprintf(t, sizeof t, "%02x ", p[i]);
+                    hex += t;
+                }
+            }
+            log("p4au t send: obj %llx len %llu lr %s data %s", (unsigned long long)obj, (unsigned long long)len,
+                describe(lr).c_str(), hex.c_str());
+        }
+    }
+    g_t_send(c);
+}
+void trace_t_adapt(CPU& c) {
+    {
+        std::lock_guard lk(g_trace_m);
+        static std::map<uint64_t, int> seen;
+        int& n = seen[c.x[30]];
+        if (n++ < 4)
+            log("p4au t adapt_send: obj %llx arg1 %llx lr %s", (unsigned long long)c.x[0], (unsigned long long)c.x[1],
+                describe(c.x[30]).c_str());
+    }
+    g_t_adapt_send(c);
+}
+void trace_t_recv(CPU& c) {
+    {
+        std::lock_guard lk(g_trace_m);
+        static std::map<uint64_t, int> seen;
+        int& n = seen[c.x[30]];
+        if (n++ < 4)
+            log("p4au t recv: obj %llx buf %llx len %llu lr %s", (unsigned long long)c.x[0], (unsigned long long)c.x[1],
+                (unsigned long long)c.x[2], describe(c.x[30]).c_str());
+    }
+    g_t_recv(c);
+}
+
 void hook(const LoadedModule* m, uint32_t off, Fn& orig, Fn fn) {
     // Native execution (NX_NCE, Android) has no recompiled function table: these debugging hooks are for the
     // recompiler builds only. Do not dereference m->table there (a stale NX_P4AU_FOCUS=1 in config.txt crashed boot).
@@ -313,6 +383,13 @@ void game::after_init() {
         hook(m, 0x563c, g_orig_563c, hook_563c);
     }
     if (const char* list = std::getenv("NX_P4AU_HOOKS")) hook_counted(m, list);
+    if (std::getenv("NX_NET_TRACE")) {
+        hook(m, 0x3b4cf4, g_net_recv_orig, hook_net_recv);
+        hook(m, 0x3b4e4c, g_net_send_orig, hook_net_send);
+        hook(m, 0x3bb218, g_t_send, trace_t_send);
+        hook(m, 0x3bb7d4, g_t_adapt_send, trace_t_adapt);
+        hook(m, 0x3bb858, g_t_recv, trace_t_recv);
+    }
     if (std::getenv("NX_P4AU_FOCUS")) hook(m, 0x29418, g_focus_orig, focus_check);
 }
 void game::renderer_start() {}

@@ -26,14 +26,40 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.3.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.2.4.apk` |
 
-Los paquetes de esta versión están en **[Releases v1.2.3](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.3)**:
+Los paquetes de esta versión están en **[Releases v1.2.4](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.2.4)**:
 APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
 compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
-firmware ni datos del juego.** El paquete de Windows continúa disponible en la release v1.2.2 (en v1.2.3 el rollback
-se probó primero en Linux/PC). Los launchers detectan automáticamente nuevas releases en GitHub y ofrecen descargar e
-instalar la actualización desde la propia aplicación.
+firmware ni datos del juego.** **Windows queda pausado** en v1.2.4 principalmente por la investigación del bajo
+rendimiento; su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los
+launchers detectan automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde
+la propia aplicación.
+
+## Novedades de v1.2.4
+
+- **Rollback integrado en el online RED (`nn::nex`) en Linux/PC y Android:** ya no es una sesión aparte ni usa el
+  relay UDP 27016. En cada combate RED del propio juego el runtime lee los datagramas de inputs del juego (paquetes
+  UDP P2P tipo `0x23`, últimos 20 frames), predice el input del rival con hold-last, inyecta los inputs reales en el
+  ring de historial del juego y, si llegan tarde y contradicen lo predicho, rebobina hasta 12 frames con el motor
+  determinista (`mprotect` + SIGSEGV, snapshots de CPU/pila/contexto, re-simulación rápida). El servidor NEX sigue
+  gestionando login, salas, matchmaking, NAT y resultados.
+- **Android con rollback real:** el motor rewind se porta a Android arm64 con contexto ARM64 propio, pila
+  alternativa y exclusión de TLS/TCB; el crash handler llama al manejador de fallos del rollback. El NCE usa el reloj
+  virtual determinista también para las lecturas de contador del juego.
+- **HUD `PING NNMS ROLLBACK NF` en combate RED:** texto azul pequeño abajo-centro, solo durante combates online (no en
+  menús ni offline), ping RTT del canal P2P del OST y frames de rollback 0..12; se oculta con `NX_PING_OVERLAY=0`.
+  **F1** sigue siendo solo diagnóstico y muestra la latencia de la sesión RED.
+- **Launcher limpio:** se retira la tarjeta y el flujo de rollback netplay separado (relay/sala/mando local); las
+  variables `NX_NET_*` antiguas se limpian al lanzar el juego. El relay del servidor dedicado queda como opción
+  heredada y ya no hace falta para RED.
+- **Verificación y pruebas:** builds Linux compilados y probados con dos instancias en loopback alcanzando combate RED
+  (inputs reales, cursor y contadores del ring avanzando, rollback forzado con latencia simulada); APK Android NCE
+  compilada; `ctest` y tests Python actualizados a la versión 1.2.4.
+- **Estado de plataformas:** Linux/PC y Android reciben el rollback integrado para pruebas de estabilidad y
+  feedback. **Windows queda pausado en esta versión principalmente por la investigación del mal rendimiento** (sin
+  paquete Windows en la release v1.2.4). El combate RED de PC/Android puede quedar silencioso mientras el motor
+  rebobina.
 
 ## Novedades de v1.2.3
 
@@ -169,7 +195,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.2.3.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.2.4.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
@@ -409,7 +435,7 @@ CMakeLists.txt            build de P4AU (PC Linux / Windows / Android)
 docs/
   online-privado.md       protocolo del menú RED: NEX/PRUDPLite/RMC, NAT, cuentas, límites
   servidor-dedicado.md    despliegue, panel, API, SQLite, firewall, WAN/VPS y Docker/systemd
-  netplay-rollback.md     rollback netplay beta: launcher, relay UDP del servidor, variables, límites
+  netplay-rollback.md     rollback integrado en RED (nn::nex): funcionamiento, HUD, Android, variables, límites
   media/                  capturas de los launchers y del juego
 games/p4au/               código propio de P4AU (game.cpp), launcher PC/Windows/Android, import Android, iconos y tools
 runtime/                  runtime compartido SwitchGamesRecomp (servicios HLE, NVN→Vulkan, audio, red, etc.)
@@ -423,11 +449,12 @@ private/                  datos derivados del dump, venv, build y configuración
 
 ## Servidores: cómo funciona el online
 
-El modo online principal es el **menú RED del propio juego** (`nn::nex`) apuntando a un servidor privado. Además hay
-un modo **rollback netplay (beta, Linux/PC)** opt-in con relay UDP privado, pensado para combates 1v1 con rollback
-real; no sustituye al menú RED ni se mete en sus partidas. Durante los combates online muestra abajo en el centro un
-HUD azul pequeño con el ping y los frames de rollback (0 a 12), como el overlay del parche de rollback de PC (ver
-[docs/netplay-rollback.md](docs/netplay-rollback.md)).
+El modo online principal es el **menú RED del propio juego** (`nn::nex`) apuntando a un servidor privado. El
+**rollback netcode va integrado dentro de sus combates** (Linux/PC y Android): el servidor sigue gestionando login,
+salas, matchmaking, NAT y resultados, y en la pelea P2P cada cliente predice los inputs del rival y rebobina hasta
+12 frames cuando llegan los reales. No hay que configurar relay ni sala aparte. Durante los combates RED se muestra
+abajo en el centro un HUD azul pequeño `PING NNMS ROLLBACK NF` (ping y frames de rollback 0 a 12), ocultable con
+`NX_PING_OVERLAY=0` (ver [docs/netplay-rollback.md](docs/netplay-rollback.md)).
 
 ```text
 Cliente (juego) ──TCP 8080──► online_server.py (NEX: auth, salas, ranking, datastore, cuentas)
@@ -445,7 +472,7 @@ Panel/admin ──TCP 8081 local──► p4au_dedicated_server.py + dedicated_u
 | --- | --- | --- |
 | Backend NEX | `tools/online_server.py` | WebSocket + PRUDPLite + RMC, auth Kerberos, Secure Connection, MatchmakeExtension/MatchMaking, Ranking2, MatchmakeReferee, Friends V2 básico, DataStore + HTTP, NNCS/NAT traversal, API de cuentas/comunidad/health/metrics y notificaciones (incluida `109000` al disolver salas) |
 | Persistencia | `tools/p4au_store.py` | SQLite: cuentas, sesiones/tokens, baneos, DataStore, rankings, referee y auditoría; contraseñas PBKDF2, tokens guardados como SHA-256 |
-| Servidor dedicado | `tools/p4au_dedicated_server.py` | Arranca NEX + panel web + relay UDP de rollback netplay (puerto `relay_port`, 27016 por defecto), configuración JSON, auth admin (hash PBKDF2 + HTTP Basic), límites, kick/ban, backups de SQLite y CLI `--check-config` / `--print-firewall` |
+| Servidor dedicado | `tools/p4au_dedicated_server.py` | Arranca NEX + panel web (+ relay UDP heredado opcional en `relay_port`, 27016), configuración JSON, auth admin (hash PBKDF2 + HTTP Basic), límites, kick/ban, backups de SQLite y CLI `--check-config` / `--print-firewall` |
 | Panel y estado | `tools/dedicated_ui.html`, `tools/public_status.html` | Panel administrativo (jugadores, salas, cuentas, rankings, DataStore, auditoría, logs, configuración) y página pública `/status` sin CDN |
 | Despliegue | `tools/install_dedicated_server.sh`, `tools/p4au-dedicated.service`, `tools/Dockerfile.dedicated`, `tools/docker-compose.yml` | Instalación en Linux con venv, systemd o Docker (host networking) |
 | CLI de cuentas | `tools/p4au_account.py` | `register`, `login`, `me`, `logout` contra la API HTTP del servidor |
@@ -524,8 +551,8 @@ private/venv/bin/python tools/p4au_account.py --server 127.0.0.1:8080 login usua
 
 ### Desplegar en un VPS (WAN)
 
-Requisitos: host Linux con IP pública, TCP `8080`, UDP `10025/10125/33334/33335` y UDP `27016` (relay del rollback
-netplay beta) abiertos. Lo ideal son **dos IPs
+Requisitos: host Linux con IP pública y TCP `8080` + UDP `10025/10125/33334/33335` abiertos (el relay UDP `27016`
+es opcional/heredado y el rollback integrado de RED no lo usa). Lo ideal son **dos IPs
 públicas** para NNCS; con **una sola IPv4** (por ejemplo un VPS KVM 1) se repite la misma IP en `nncs_ips` y se pone
 `"udp_bind_address": "0.0.0.0"`. Ese modo funciona en LAN, pero en WAN conviene probarlo con dos clientes en redes
 distintas; si algún jugador tiene NAT simétrico/CGNAT y el P2P falla, harán falta dos IPs o un relay propio.
@@ -554,8 +581,9 @@ Cloudflare Access. Para una comunidad pública conviene activar `require_account
 - **TLS real pendiente:** el runtime usa TLS en claro simulado (`runtime/src/svc_ssl.cpp`) y el servidor NEX habla
   HTTP/WebSocket sin TLS. Cloudflare Tunnel sirve para web/panel/estado, pero no sustituye NEX/UDP; no asumir
   confidencialidad del canal de control en Internet hasta añadirlo.
-- **NAT simétrico/CGNAT:** el combate del menú RED es P2P directo del juego; para redes difíciles está el relay UDP
-  del modo rollback beta (UDP 27016), separado del online RED.
+- **NAT simétrico/CGNAT:** el combate del menú RED es P2P directo del juego; el rollback integrado actúa sobre ese
+  P2P y no cambia el NAT traversal de NEX. El relay UDP 27016 del prototipo separado sigue en el dedicado como opción
+  heredada, pero no se usa desde RED.
 - **Cobertura RMC:** los métodos no implementados se cuentan en el panel y `/api/metrics` (`rmc_unhandled`).
 - **Pruebas WAN reales:** falta validar entre dos redes distintas con IPs públicas.
 

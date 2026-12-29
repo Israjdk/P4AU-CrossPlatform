@@ -181,6 +181,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/netplay/snapshot.cpp
     runtime/src/netplay/rewind.cpp
     runtime/src/netplay/netplay.cpp
+    runtime/src/netplay/red.cpp
     runtime/src/nvn/nvn_caps.cpp
     runtime/src/nvn/nvn_renderpass.cpp
     runtime/src/nvn/nvn_gpu_busy.cpp

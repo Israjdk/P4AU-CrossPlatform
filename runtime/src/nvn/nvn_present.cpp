@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "netplay/netplay.h"
+#include "netplay/red.h"
 #include "nvn_vk.h"
 #include "platform.h"
 #include "touch_layout.h"
@@ -397,15 +398,19 @@ bool ping_overlay_enabled() {
 }
 
 bool ping_overlay_session() {  // the pass is enabled for the whole rollback session
-    return ping_overlay_enabled() && nx::netplay::active() && !nx::netplay::session_over();
+    return ping_overlay_enabled() &&
+           (nx::red::active() || (nx::netplay::active() && !nx::netplay::session_over()));
 }
 
 bool ping_hud_value(PingHud& v) {
     // Like the PC overlay: only during rollback online fights (not in menus, lobbies or offline).
-    if (!ping_overlay_session() || !nx::netplay::in_battle()) return false;
-    const uint64_t rtt = nx::netplay::rtt_ns();
+    if (!ping_overlay_enabled()) return false;
+    const bool is_red = nx::red::active() && nx::red::in_battle();
+    const bool is_netplay = nx::netplay::active() && !nx::netplay::session_over() && nx::netplay::in_battle();
+    if (!is_red && !is_netplay) return false;
+    const uint64_t rtt = is_red ? nx::red::rtt_ns() : nx::netplay::rtt_ns();
     v.ms = rtt ? std::min(999, int((rtt + 500'000ull) / 1'000'000ull)) : -1;
-    v.rollback = std::clamp(nx::netplay::rollback_frames(), 0, 12);  // PC overlay: 0 (perfect) .. 12 max
+    v.rollback = std::clamp(is_red ? nx::red::rollback_frames() : nx::netplay::rollback_frames(), 0, 12);
     v.has_rollback = true;
     return true;
 }

@@ -221,9 +221,9 @@ void hle_invoke(CPU& c, size_t index) {
     if (index >= g_thunks.size()) fatal("call to an HLE thunk never handed out (%zu), lr %s", index, describe(c.x[30]).c_str());
     const Thunk& th = g_thunks[index];
     if (g_trace) log("hle %s", th.name.c_str());
+    KThread* kt = self_thread();
     const char* prev = t_missing_name;
     t_missing_name = th.name.c_str();
-    KThread* kt = self_thread();
     if (kt) kt->hle.store(t_missing_name, std::memory_order_relaxed);
     th.fn(c);
     t_missing_name = prev;

@@ -86,7 +86,7 @@ class LauncherUpdateTests(unittest.TestCase):
                 self.assertTrue(launcher.check_for_update(UI()))
                 self.assertTrue(any(c[0] == "extract" for c in calls))
                 self.assertTrue(any(c[0] == "execv" for c in calls))
-                self.assertEqual(launcher.APP_VERSION, "1.2.3")
+                self.assertEqual(launcher.APP_VERSION, "1.2.4")
         finally:
             launcher.DATA_ROOT, launcher.CONFIG_PATH, launcher.LOG_PATH = old_data
             launcher.github_latest_release = old_github

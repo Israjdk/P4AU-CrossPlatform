@@ -24,6 +24,7 @@
 
 #include "diagnostics.h"
 #include "netplay/determinism.h"
+#include "netplay/red.h"
 #include "netplay/rewind.h"
 #include "nvn.h"
 #include "nvn_ultrawide.h"
@@ -705,6 +706,7 @@ void QueuePresentTexture(CPU& c) {
             g_frames_skipped = 0;
     g_frame++;
     det::on_present();
+    red::pre_present(c);
     rollback::on_present(c);
 }
 

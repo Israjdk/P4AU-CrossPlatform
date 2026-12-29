@@ -19,24 +19,31 @@
 #include "audio_control.h"
 #include "determinism.h"
 #include "hid_input.h"
+#include "kernel.h"
 #include "platform.h"
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__ANDROID__)
+#define NX_RB_IMPL 1
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
-#include <ucontext.h>
 #include <unistd.h>
+#if !defined(__ANDROID__)
+#include <ucontext.h>
+#endif
 #else
+#define NX_RB_IMPL 0
 // Non-Linux/Android hosts have no ucontext/guest-page-protection rewind yet: keep netplay's lockstep boundary
 // hook working (no rollback, inputs delayed by the netplay menu delay) and return safe defaults everywhere else.
 namespace nx::rollback {
 namespace {
 BoundaryHook g_stub_hook = nullptr;
+ResumeHook g_stub_resume = nullptr;
 std::atomic<bool> g_stub_enabled{false};
 }  // namespace
 void set_boundary_hook(BoundaryHook fn) { g_stub_hook = fn; }
+void set_resume_hook(ResumeHook fn) { g_stub_resume = fn; }
 void set_enabled(bool on) { g_stub_enabled.store(on, std::memory_order_relaxed); }
 bool enabled() { return g_stub_enabled.load(std::memory_order_relaxed); }
 void on_present(CPU& c) {
@@ -56,7 +63,83 @@ void quiesce_end() {}
 }  // namespace nx::rollback
 #endif
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
+
+#if defined(__ANDROID__)
+// Host context switch on AArch64: callee-saved GPRs, SP and FP/SIMD registers. Bionic has no getcontext/setcontext.
+struct RbCtx {
+    uint64_t x[12];  // x19..x30
+    uint64_t sp;
+    uint64_t d[8];   // d8..d15
+};
+extern "C" int nx_ctx_save(RbCtx*);
+extern "C" void nx_ctx_restore(RbCtx*, int);
+extern "C" void nx_call_on_stack(void (*)(), void*, size_t);
+__asm__(R"(
+.text
+.p2align 2
+.globl nx_ctx_save
+.type nx_ctx_save,%function
+nx_ctx_save:
+    stp x19, x20, [x0, #0]
+    stp x21, x22, [x0, #16]
+    stp x23, x24, [x0, #32]
+    stp x25, x26, [x0, #48]
+    stp x27, x28, [x0, #64]
+    stp x29, x30, [x0, #80]
+    mov x1, sp
+    str x1, [x0, #96]
+    stp d8, d9, [x0, #104]
+    stp d10, d11, [x0, #120]
+    stp d12, d13, [x0, #136]
+    stp d14, d15, [x0, #152]
+    mov w0, #0
+    ret
+
+.p2align 2
+.globl nx_ctx_restore
+.type nx_ctx_restore,%function
+nx_ctx_restore:
+    mov x16, x0
+    mov w0, w1
+    ldp d8, d9, [x16, #104]
+    ldp d10, d11, [x16, #120]
+    ldp d12, d13, [x16, #136]
+    ldp d14, d15, [x16, #152]
+    ldp x19, x20, [x16, #0]
+    ldp x21, x22, [x16, #16]
+    ldp x23, x24, [x16, #32]
+    ldp x25, x26, [x16, #48]
+    ldp x27, x28, [x16, #64]
+    ldp x29, x30, [x16, #80]
+    ldr x17, [x16, #96]
+    mov sp, x17
+    ret
+
+.p2align 2
+.globl nx_call_on_stack
+.type nx_call_on_stack,%function
+nx_call_on_stack:
+    add x1, x1, x2
+    and x1, x1, #-16
+    mov sp, x1
+    blr x0
+    brk #0
+)");
+using RbCtxType = RbCtx;
+inline void rb_ctx_save(RbCtx& c) { nx_ctx_save(&c); }
+inline uint64_t rb_ctx_sp(const RbCtx& c) { return c.sp; }
+inline void rb_ctx_restore(RbCtx& c) {
+    nx_ctx_restore(&c, 1);
+    _exit(6);
+}
+#else
+using RbCtxType = ucontext_t;
+inline void rb_ctx_save(RbCtxType& c) { getcontext(&c); }
+inline uint64_t rb_ctx_sp(const RbCtxType& c) { return static_cast<uint64_t>(c.uc_mcontext.gregs[REG_RSP]); }
+inline void rb_ctx_restore(RbCtxType& c) { setcontext(&c); }
+#endif
+
 namespace nx::rollback {
 
 namespace {
@@ -155,7 +238,7 @@ struct Log {
 struct Snapshot {
     uint64_t frame = 0;
     CPU cpu{};
-    ucontext_t* uc = nullptr;
+    RbCtxType* uc = nullptr;
     uint64_t stack_low = 0;
     std::vector<uint8_t> stack;
     uint64_t virt = 0, reads = 0, rng = 0;
@@ -171,8 +254,8 @@ std::atomic<bool> g_overflow{false};
 
 std::vector<std::unique_ptr<Snapshot>> g_snap_pool;
 std::vector<Snapshot*> g_free_snaps;
-std::vector<std::unique_ptr<ucontext_t>> g_uc_pool;
-std::vector<ucontext_t*> g_free_ucs;
+std::vector<std::unique_ptr<RbCtxType>> g_uc_pool;
+std::vector<RbCtxType*> g_free_ucs;
 std::deque<Snapshot*> g_snaps;  // S_base .. S_current, ascending
 std::deque<int> g_ring_logs;    // L_base .. L_current-1, ascending (indices in g_logs)
 
@@ -205,15 +288,15 @@ void ensure_logs() {
     for (int i = kMaxLogs - 1; i >= 0; i--) g_free_log_ids.push_back(i);
 }
 
-ucontext_t* get_uc() {
+RbCtxType* get_uc() {
     if (!g_free_ucs.empty()) {
-        ucontext_t* u = g_free_ucs.back();
+        RbCtxType* u = g_free_ucs.back();
         g_free_ucs.pop_back();
         std::memset(u, 0, sizeof(*u));
         return u;
     }
-    g_uc_pool.push_back(std::make_unique<ucontext_t>());
-    std::memset(g_uc_pool.back().get(), 0, sizeof(ucontext_t));
+    g_uc_pool.push_back(std::make_unique<RbCtxType>());
+    std::memset(g_uc_pool.back().get(), 0, sizeof(RbCtxType));
     return g_uc_pool.back().get();
 }
 
@@ -250,6 +333,7 @@ void recycle_snapshot(Snapshot* s) {
 
 bool g_boundary_active = false;
 BoundaryHook g_boundary_hook = nullptr;
+ResumeHook g_resume_hook = nullptr;
 
 bool g_replay_active = false;
 uint32_t g_battle_idle_frames = 0;
@@ -376,7 +460,7 @@ void record_page_fault(uint64_t page) {
     lg.entries[pos] = {page, slot, 0};
 }
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
 inline void unprotect_page(uint64_t page) {
     void* p = reinterpret_cast<void*>(page & ~uint64_t(kPage - 1));
     mprotect(p, kPage, PROT_READ | PROT_WRITE);
@@ -391,12 +475,12 @@ __attribute__((noinline)) bool capture_ctx(Snapshot& s) {
     s.frame = g_frame.load();
     s.cpu = *g_current_cpu;  // set in on_present
     det::capture_counters(s.virt, s.reads, s.rng);
-    getcontext(s.uc);
+    rb_ctx_save(*s.uc);
     if (g_resuming) {
         g_resuming = false;
         return true;
     }
-    uint64_t sp = static_cast<uint64_t>(s.uc->uc_mcontext.gregs[REG_RSP]);
+    uint64_t sp = rb_ctx_sp(*s.uc);
     uint64_t low = sp > kStackMargin ? sp - kStackMargin : sp;
     low &= ~uint64_t(15);
     if (low < g_stack_base) low = g_stack_base;
@@ -409,7 +493,7 @@ __attribute__((noinline)) bool capture_ctx(Snapshot& s) {
 
 // ---- restore -------------------------------------------------------------------------------------------------
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
 void prot_range(uint64_t start, uint64_t end, int prot) {
     if (end <= start) return;
     mprotect(reinterpret_cast<void*>(start), size_t(end - start), prot);
@@ -498,7 +582,7 @@ static void dbg(const char* s) {
     std::memcpy(reinterpret_cast<void*>(t->stack_low), t->stack.data(), t->stack.size());
     dbg("rb-restore: stack copied\n");
     g_resuming = true;
-    setcontext(t->uc);
+    rb_ctx_restore(*t->uc);
     _exit(4);
 }
 
@@ -519,6 +603,10 @@ bool restore_to(uint64_t frame) {
     }
     g_restore_snap = target;
     g_restore_frame = frame;
+#if defined(__ANDROID__)
+    nx_call_on_stack(restore_alt_trampoline, g_alt_stack, g_alt_size);
+    _exit(5);
+#else
     ucontext_t alt;
     getcontext(&alt);
     alt.uc_stack.ss_sp = g_alt_stack;
@@ -527,6 +615,7 @@ bool restore_to(uint64_t frame) {
     makecontext(&alt, restore_alt_trampoline, 0);
     setcontext(&alt);
     _exit(5);
+#endif
 }
 #else
 bool restore_to(uint64_t) { return false; }
@@ -546,7 +635,7 @@ void finalize_log(int lid, uint64_t step_frame) {
     for (uint32_t i = 0; i < n; i++)
         if (m == 0 || lg.entries[i].addr != lg.entries[m - 1].addr) lg.entries[m++] = lg.entries[i];
     lg.count.store(m, std::memory_order_relaxed);
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
     uint32_t i = 0;
     while (i < m) {
         uint64_t start = lg.entries[i].addr;
@@ -622,7 +711,7 @@ bool battle_running() {
 }
 
 void stop_tracking(uint64_t frame) {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
     if (!g_tracking) return;
     g_tracking = false;
     int oldcur = g_current_log.exchange(-1, std::memory_order_acq_rel);
@@ -646,7 +735,7 @@ void stop_tracking(uint64_t frame) {
 }
 
 bool start_tracking(CPU& c) {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
     g_current_cpu = &c;
     g_battle_idle_frames = 0;
     ensure_logs();
@@ -703,6 +792,7 @@ bool start_tracking(CPU& c) {
 void set_enabled(bool on) { g_session_enabled.store(on, std::memory_order_relaxed); }
 bool enabled() { return g_session_enabled.load(std::memory_order_relaxed); }
 void set_boundary_hook(BoundaryHook fn) { g_boundary_hook = fn; }
+void set_resume_hook(ResumeHook fn) { g_resume_hook = fn; }
 bool in_replay() { return g_replay_active; }
 uint64_t replay_until() { return g_replay_until_frame; }
 bool tracking_active() { return g_tracking; }
@@ -728,15 +818,19 @@ void quiesce_leave() {
 }
 
 void quiesce_begin() {
-    std::unique_lock lk(g_q_m);
-    if (!g_q_held) {
-        g_q_paused = true;
-        g_q_held = true;
-        g_q_cv.wait(lk, [] { return g_q_active == 0; });
+    {
+        std::unique_lock lk(g_q_m);
+        if (!g_q_held) {
+            g_q_paused = true;
+            g_q_held = true;
+            g_q_cv.wait(lk, [] { return g_q_active == 0; });
+        }
     }
+    guest_quiesce_begin();
 }
 
 void quiesce_end() {
+    guest_quiesce_end();
     std::lock_guard lk(g_q_m);
     if (g_q_held) {
         g_q_held = false;
@@ -759,7 +853,7 @@ bool request_rollback(uint64_t frame, uint64_t until) {
 }
 
 bool fault_handler(void* addr) {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
     if (!g_tracking) return false;
     uint64_t page = reinterpret_cast<uint64_t>(addr) & ~uint64_t(kPage - 1);
     if (!in_tracked_range(page)) return false;
@@ -773,7 +867,7 @@ bool fault_handler(void* addr) {
 }
 
 void prepare_host_write(uint64_t addr, size_t size) {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if NX_RB_IMPL
     if (!g_tracking || g_restoring || !size) return;
     uint64_t p = addr & ~uint64_t(kPage - 1);
     uint64_t end = (addr + size + kPage - 1) & ~uint64_t(kPage - 1);
@@ -816,7 +910,10 @@ void on_present(CPU& c) {
     uint64_t f = g_frame.load();
     if (!g_tracking) {
         if (g_debug_start_frame ? f >= g_debug_start_frame : battle_running()) {
-            if (start_tracking(c)) return;  // resumed into the base snapshot
+            if (start_tracking(c)) {  // resumed into the base snapshot
+                if (g_resume_hook) g_resume_hook(c, f);
+                return;
+            }
             if (g_tracking && g_boundary_hook) g_boundary_hook(c, f);
             if (g_tracking && g_test_frame && f == g_test_frame && !g_test_done && !g_replay_active) {
                 g_test_done = true;
@@ -856,7 +953,10 @@ void on_present(CPU& c) {
     Snapshot* s = alloc_snapshot();
     s->frame = f;
     g_snaps.push_back(s);
-    if (capture_ctx(*s)) return;
+    if (capture_ctx(*s)) {
+        if (g_resume_hook) g_resume_hook(c, f);
+        return;
+    }
 
     bool replay_done = false;
     if (g_replay_active && f == g_replay_until_frame) {

@@ -560,7 +560,9 @@ void init() {
     if (!freq) freq = 19200000;
     g_tick_mul = uint64_t(((unsigned __int128)19200000 << 32) / freq);
     g_tick_off = scaled(cntvct()) - plat::monotonic_ns() * 192 / 10000;
-    g_counter_svc = false;
+    // Route counter reads through system_tick(): with deterministic mode off it returns the same scaled host
+    // counter, and with it on (RED online rollback) the main thread's clock follows the presented frames.
+    g_counter_svc = true;
 
     // The thunks: kThunkBase + 16 * i runs HLE function i; the common code right after them.
     if (!commit(kThunkBase, kThunkSize + kThunkExtra))

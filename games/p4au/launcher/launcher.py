@@ -44,7 +44,7 @@ DEFAULT_SERVER = "189.49.111.202:8080"
 DEFAULT_NNCS1 = "189.49.111.202:10025"
 DEFAULT_NNCS2 = "189.49.111.202:10025"
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 GITHUB_REPO = "Israjdk/P4AU-CrossPlatform"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -206,10 +206,6 @@ DEFAULT_CONFIG = {
     "fullscreen": False,
     "opt_mode": False,
     "ost_enabled": False,
-    # Rollback netplay (beta): private UDP relay pairing host/client by room (see docs/netplay-rollback.md).
-    "rb_relay": "",
-    "rb_room": "sala1",
-    "rb_local_pad": 0,
 }
 
 GENERIC_PID_PREFIX = 0x4000000000000000  # 2^62; PID stays positive (< 2^63) and far from account/legacy ranges
@@ -237,12 +233,6 @@ def data_root():
     return DATA_ROOT
 
 
-def default_relay_for(cfg):
-    server = str(cfg.get("server") or DEFAULT_SERVER).strip()
-    host = server.rsplit(":", 1)[0] if ":" in server else server
-    return f"{host}:27016"
-
-
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
     try:
@@ -263,14 +253,8 @@ def load_config():
     cfg["fullscreen"] = bool(cfg.get("fullscreen", False))
     cfg["opt_mode"] = bool(cfg.get("opt_mode", False))
     cfg["ost_enabled"] = bool(cfg.get("ost_enabled", False))
-    cfg["rb_relay"] = str(cfg.get("rb_relay") or "").strip() or default_relay_for(cfg)
-    room = str(cfg.get("rb_room") or "sala1").strip() or "sala1"
-    cfg["rb_room"] = room.encode("utf-8")[:31].decode("utf-8", "ignore") or "sala1"
-    try:
-        pad = int(cfg.get("rb_local_pad", 0))
-    except (TypeError, ValueError):
-        pad = 0
-    cfg["rb_local_pad"] = 1 if pad == 1 else 0
+    for key in ("rb_relay", "rb_room", "rb_local_pad"):
+        cfg.pop(key, None)
     old_pid = cfg.get("local_pid")
     ensure_local_pid(cfg)
     if cfg.get("local_pid") != old_pid:
@@ -1102,8 +1086,8 @@ def cloud_save_sync_after(cfg):
         log_line(f"cloud save: no se pudo subir el progreso (HTTP {st})")
 
 
-def play_game(ui, cfg, rollback=None):
-    """Launch P4AU. rollback is None for the normal game/RED online, 'host' or 'client' for rollback netplay."""
+def play_game(ui, cfg):
+    """Launch P4AU with the normal online RED (rollback netcode is automatic inside its fights)."""
     last_rom = str(cfg.get("last_rom") or "")
     last_update = str(cfg.get("last_update") or "")
     last_keys = str(cfg.get("last_keys") or "")
@@ -1178,26 +1162,13 @@ def play_game(ui, cfg, rollback=None):
     else:
         env["NX_NEX_PID"] = local_pid
         env.pop("NX_NEX_TOKEN", None)
-    # Rollback netplay is strictly opt-in: strip any NX_NET_* inherited from the shell unless this launch chose it.
+    # The old standalone rollback prototype is gone: strip any NX_NET_* inherited from the shell so P4AU always
+    # uses its own RED online (rollback is layered inside RED fights by the runtime).
     for key in ("NX_NET_HOST", "NX_NET_JOIN", "NX_NET_RELAY", "NX_NET_ROOM", "NX_NET_LOCAL_PAD", "NX_NET_PORT",
                 "NX_NET_DELAY", "NX_NET_VERBOSE", "NX_ROLLBACK"):
         env.pop(key, None)
-    if rollback in ("host", "client"):
-        relay = str(cfg.get("rb_relay") or default_relay_for(cfg)).strip()
-        room = str(cfg.get("rb_room") or "sala1").strip() or "sala1"
-        if ":" not in relay:
-            ui.error("Rollback", "El relay debe tener el formato ip:puerto (configúralo en la pestaña Online).")
-            return
-        env["NX_NET_RELAY"] = relay
-        env["NX_NET_ROOM"] = room
-        env["NX_NET_LOCAL_PAD"] = str(1 if int(cfg.get("rb_local_pad", 0) or 0) == 1 else 0)
-        if rollback == "host":
-            env["NX_NET_HOST"] = "1"
-        else:
-            env["NX_NET_JOIN"] = "1"
-        log_line(f"rollback: {rollback} room='{room}' relay={relay} local_pad={env['NX_NET_LOCAL_PAD']}")
     log_line(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} launch game user={nick} server={server} "
-             f"pid={env.get('NX_NEX_PID', '')} rollback={rollback or 'no'} ===")
+             f"pid={env.get('NX_NEX_PID', '')} ===")
     cloud_save_sync_before(cfg)
     try:
         proc = subprocess.Popen([str(GAME_EXE)], env=env)
@@ -1471,9 +1442,6 @@ def dashboard_state(cfg):
         "opt_mode": bool(cfg.get("opt_mode", False)),
         "ost_enabled": bool(cfg.get("ost_enabled", False)),
         "ost_folder": str(DATA_ROOT / "custom_ost"),
-        "rb_relay": str(cfg.get("rb_relay") or default_relay_for(cfg)),
-        "rb_room": str(cfg.get("rb_room") or "sala1"),
-        "rb_local_pad": int(cfg.get("rb_local_pad", 0) or 0) if int(cfg.get("rb_local_pad", 0) or 0) in (0, 1) else 0,
         "log_path": str(LOG_PATH),
     }
 
@@ -1486,32 +1454,9 @@ def dashboard_save_settings(cfg, data):
     nncs2 = str(data.get("nncs2", cfg.get("nncs2", DEFAULT_NNCS2))).strip()
     if not server or not nncs1 or not nncs2:
         raise ValueError("Los tres campos (servidor NEX, NNCS 1 y NNCS 2) son obligatorios.")
-    old_relay_default = default_relay_for(cfg)
-    keys = ("server", "nncs1", "nncs2", "scene_scale", "graphics", "show_fps", "fullscreen", "opt_mode", "ost_enabled",
-            "rb_relay", "rb_room", "rb_local_pad")
+    keys = ("server", "nncs1", "nncs2", "scene_scale", "graphics", "show_fps", "fullscreen", "opt_mode", "ost_enabled")
     old = {k: cfg.get(k) for k in keys}
     cfg["server"], cfg["nncs1"], cfg["nncs2"] = server, nncs1, nncs2
-    if "rb_relay" in data:
-        relay = str(data.get("rb_relay") or "").strip()
-        if not relay:
-            raise ValueError("La dirección del relay rollback (ip:puerto) es obligatoria.")
-        if ":" not in relay:
-            raise ValueError("El relay rollback debe tener el formato ip:puerto.")
-        cfg["rb_relay"] = relay
-    elif str(cfg.get("rb_relay") or "") in ("", old_relay_default):
-        cfg["rb_relay"] = default_relay_for(cfg)
-    if "rb_room" in data:
-        room = str(data.get("rb_room") or "").strip() or "sala1"
-        room = room.encode("utf-8")[:31].decode("utf-8", "ignore")
-        if not room:
-            raise ValueError("El nombre de sala no puede estar vacío.")
-        cfg["rb_room"] = room
-    if "rb_local_pad" in data:
-        try:
-            pad = int(data.get("rb_local_pad", 0))
-        except (TypeError, ValueError):
-            pad = 0
-        cfg["rb_local_pad"] = 1 if pad == 1 else 0
     if "scene_scale" in data:
         cfg["scene_scale"] = data["scene_scale"] if data["scene_scale"] in ("0.75", "0.5") else "1.0"
     if "graphics" in data:
@@ -1672,9 +1617,6 @@ def run_web_menu(ui, cfg):
         if action == "play":
             play_game(ui, cfg)
             return True
-        if action in ("play_rollback_host", "play_rollback_client"):
-            play_game(ui, cfg, "host" if action.endswith("_host") else "client")
-            return True
         if action == "install":
             install_game(ui, cfg)
         elif action == "build":
@@ -1683,47 +1625,6 @@ def run_web_menu(ui, cfg):
             install_system_dependencies(ui)
         elif action == "update":
             check_for_update(ui, announce_none=True)
-
-
-def rollback_menu(ui, cfg):
-    while True:
-        text = (f"Relay rollback: {cfg.get('rb_relay') or default_relay_for(cfg)}\n"
-                f"Sala: {cfg.get('rb_room') or 'sala1'}\n"
-                f"Mando local: {'mando 2 / teclado P2' if int(cfg.get('rb_local_pad', 0) or 0) == 1 else 'teclado J1 / mando 1'}\n\n"
-                "Un jugador crea la sala (host) y el otro se une (cliente) con el mismo relay y sala.")
-        options = [
-            ("Crear sala (host) y jugar", "host"),
-            ("Unirse como cliente y jugar", "client"),
-            ("Configurar relay, sala y mando local", "config"),
-            ("Volver", "back"),
-        ]
-        choice = ui.choose("Rollback netplay (beta)", text, options)
-        if choice in (None, "back"):
-            return
-        if choice == "config":
-            relay = ui.entry("Relay rollback", "Dirección del relay (ip:puerto):",
-                             cfg.get("rb_relay") or default_relay_for(cfg))
-            if relay is None:
-                continue
-            room = ui.entry("Sala", "Nombre de sala (ambos jugadores el mismo):", cfg.get("rb_room") or "sala1")
-            if room is None:
-                continue
-            pad = ui.choose("Mando local", "¿Qué pad controla tu jugador?",
-                            [("Teclado J1 / mando 1", "0"), ("Mando 2 / teclado P2", "1")])
-            if pad is None:
-                continue
-            relay = relay.strip()
-            room = room.strip() or "sala1"
-            if ":" not in relay:
-                ui.error("Rollback", "El relay debe tener el formato ip:puerto.")
-                continue
-            cfg["rb_relay"] = relay
-            cfg["rb_room"] = room.encode("utf-8")[:31].decode("utf-8", "ignore") or "sala1"
-            cfg["rb_local_pad"] = 1 if str(pad) == "1" else 0
-            save_config(cfg)
-            continue
-        play_game(ui, cfg, choice)
-        return
 
 
 def main_menu(ui, cfg):
@@ -1744,7 +1645,6 @@ def main_menu(ui, cfg):
             text += f"\nMOTD: {motd[:180]}"
         options = [
             ("Jugar", "play"),
-            ("Rollback netplay (host/cliente) [beta]", "rollback"),
             ("Instalar juego (ROM + update 1.0.2 + prod.keys) / Reinstalar", "install"),
             ("Compilar de nuevo", "build"),
             ("Instalar dependencias de compilación (sudo)", "deps"),
@@ -1761,9 +1661,6 @@ def main_menu(ui, cfg):
             return
         if choice == "play":
             play_game(ui, cfg)
-            return
-        if choice == "rollback":
-            rollback_menu(ui, cfg)
             return
         if choice == "install":
             install_game(ui, cfg)

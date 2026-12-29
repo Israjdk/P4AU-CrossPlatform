@@ -4,13 +4,17 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sys/syscall.h>
 #include <tuple>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -400,6 +404,62 @@ static void thread_main(void* p) {
     notify_all();
 }
 
+namespace {
+std::atomic<bool> g_stop_hold{false};
+std::atomic<int> g_stop_parked{0};
+std::atomic<bool> g_stop_installed{false};
+
+void stop_handler(int) {
+    g_stop_parked.fetch_add(1, std::memory_order_acq_rel);
+    const struct timespec ts{0, 100'000};
+    while (g_stop_hold.load(std::memory_order_acquire)) nanosleep(&ts, nullptr);
+    g_stop_parked.fetch_sub(1, std::memory_order_acq_rel);
+}
+}  // namespace
+
+void guest_quiesce_begin() {
+    if (!g_stop_installed.exchange(true, std::memory_order_acq_rel)) {
+        struct sigaction sa{};
+        sa.sa_handler = stop_handler;
+        sa.sa_flags = SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGUSR2, &sa, nullptr);
+    }
+    int64_t tids[256];
+    int n = 0;
+    const int64_t self_tid = plat::current_thread_id();
+    {
+        std::lock_guard al(g_all_lock);
+        for (auto& w : g_all) {
+            auto p = w.lock();
+            if (!p || p->is_main || p->exited || p->host_tid == 0 || p->host_tid == self_tid) continue;
+            if (n < 256) tids[n++] = p->host_tid;
+        }
+    }
+    g_stop_parked.store(0, std::memory_order_release);
+    g_stop_hold.store(true, std::memory_order_release);
+    int sent = 0;
+    const int pid = getpid();
+    for (int i = 0; i < n; i++)
+        if (syscall(SYS_tgkill, pid, int(tids[i]), SIGUSR2) == 0) sent++;
+    const struct timespec ts{0, 50'000};
+    const auto t0 = std::chrono::steady_clock::now();
+    while (g_stop_parked.load(std::memory_order_acquire) < sent &&
+           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(20))
+        nanosleep(&ts, nullptr);
+    if (g_stop_parked.load(std::memory_order_acquire) < sent)
+        log("rb: thread stop parked %d of %d guest threads", g_stop_parked.load(), sent);
+}
+
+void guest_quiesce_end() {
+    g_stop_hold.store(false, std::memory_order_release);
+    const struct timespec ts{0, 50'000};
+    const auto t0 = std::chrono::steady_clock::now();
+    while (g_stop_parked.load(std::memory_order_acquire) > 0 &&
+           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(20))
+        nanosleep(&ts, nullptr);
+}
+
 static std::shared_ptr<KThread> new_thread(uint64_t entry, uint64_t arg, uint64_t sp, int prio, int core) {
     auto t = std::make_shared<KThread>();
     t->self = t;
@@ -432,6 +492,7 @@ uint32_t create_main_thread(uint64_t stack_size) {
     t->started = true;
     t_self = t.get();
     t->host_tid = plat::current_thread_id();
+    t->is_main = true;
     g_main_thread = t.get();
     det::set_main_thread(t.get());
     return t->handle;

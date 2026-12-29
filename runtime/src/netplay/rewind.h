@@ -18,6 +18,10 @@ namespace nx::rollback {
 // resuming into a snapshot (the boundary work for that frame already happened before the rollback).
 using BoundaryHook = void (*)(CPU& c, uint64_t frame);
 void set_boundary_hook(BoundaryHook fn);
+// Called when execution resumes at the target snapshot of a rollback (before the game continues from that boundary):
+// lets the owner re-apply inputs that the restored memory no longer contains.
+using ResumeHook = void (*)(CPU& c, uint64_t frame);
+void set_resume_hook(ResumeHook fn);
 void set_enabled(bool on);  // rollback session (netplay) enabled before the guest starts
 bool enabled();
 

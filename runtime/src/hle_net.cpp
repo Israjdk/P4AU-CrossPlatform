@@ -32,6 +32,8 @@
 
 #include "audio_control.h"
 #include "custom_ost_net.h"
+#include "netplay/red.h"
+#include "netplay/rewind.h"
 #include "kernel.h"  // KEvent/EventState/handle_add: the pre-signaled event for the account flow below
 #include "net_bridge.h"
 
@@ -46,15 +48,21 @@
 #endif
 #include <atomic>
 #include <cctype>
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#include <sys/mman.h>
+#endif
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <string>
 #include <thread>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <tuple>
 #include <vector>
 
 namespace nx {
@@ -524,8 +532,10 @@ void socket_send(CPU& c) {
     } else {
         log_traffic("TX", gfd, buf, size_t(r));
         GuestSock si{};
-        if (sock_info(gfd, si) && si.dgram)
+        if (sock_info(gfd, si) && si.dgram) {
+            nx::red::on_datagram(gfd, true, static_cast<const uint8_t*>(buf), size_t(r));
             nx::ost::net_tx_datagram(gfd, si.peer_ip, si.peer_port, si.connected, (const uint8_t*)buf, size_t(r));
+        }
     }
     ret_i32(c, r);
 }
@@ -541,6 +551,7 @@ void socket_recv(CPU& c) {
     }
     void* buf = reinterpret_cast<void*>(c.x[1]);
     size_t len = c.x[2];
+    nx::rollback::prepare_host_write(c.x[1], len);  // syscall writes straight into guest pages (rollback RO pages)
     GuestSock si{};
     const bool known = sock_info(gfd, si);
     int r = -1;
@@ -550,6 +561,7 @@ void socket_recv(CPU& c) {
         if (known && si.dgram &&
             nx::ost::net_rx_datagram(gfd, si.peer_ip, si.peer_port, si.connected, (const uint8_t*)buf, size_t(r)))
             continue;  // consumed an OST side-channel packet; wait for the game's real datagram
+        if (known && si.dgram) nx::red::on_datagram(gfd, false, static_cast<const uint8_t*>(buf), size_t(r));
         log_traffic("RX", gfd, buf, size_t(r));
         break;
     }
@@ -725,6 +737,7 @@ void socket_recvfrom(CPU& c) {
     }
     void* buf = reinterpret_cast<void*>(c.x[1]);
     size_t len = c.x[2];
+    nx::rollback::prepare_host_write(c.x[1], len);  // syscall writes straight into guest pages (rollback RO pages)
     GuestSock si{};
     const bool known = sock_info(gfd, si);
     sockaddr_in from{};
@@ -739,6 +752,7 @@ void socket_recvfrom(CPU& c) {
             const bool consumed = nx::ost::net_rx_datagram(
                 gfd, from.sin_addr.s_addr, from.sin_port, si.connected, (const uint8_t*)buf, size_t(r));
             if (consumed) continue;  // OST side-channel packet: swallow it and read the game's next datagram
+            nx::red::on_datagram(gfd, false, static_cast<const uint8_t*>(buf), size_t(r));
         }
         // NAT-check probes: the game drains the UDP socket until the first EAGAIN. On a real network the NNCS
         // replies arrive spaced by RTT; on loopback our server's three reply sources (same port, other port, other
@@ -785,6 +799,7 @@ void socket_sendto(CPU& c) {
         log_traffic("TX", gfd, buf, size_t(r));
         GuestSock si{};
         if (sock_info(gfd, si) && si.dgram) {
+            nx::red::on_datagram(gfd, true, static_cast<const uint8_t*>(buf), size_t(r));
             const bool conn = si.connected && si.peer_ip == to.sin_addr.s_addr && si.peer_port == to.sin_port;
             nx::ost::net_tx_datagram(gfd, to.sin_addr.s_addr, to.sin_port, conn, (const uint8_t*)buf, size_t(r));
         }

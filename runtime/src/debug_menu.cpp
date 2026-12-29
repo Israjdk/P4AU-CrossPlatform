@@ -17,6 +17,7 @@
 #include "debug_font.h"
 #include "keymap.h"
 #include "netplay/netplay.h"
+#include "netplay/red.h"
 #include "nvn/nvn_vk.h"
 #include "platform.h"
 #include "users.h"
@@ -203,6 +204,17 @@ void draw_performance(int x, int y, int w, int h) {
 }
 
 nx::ost::PingSnapshot current_ping() {
+    if (nx::red::active()) {
+        nx::ost::PingSnapshot p;
+        p.peer = true;
+        const uint64_t rtt = nx::red::rtt_ns();
+        if (rtt) {
+            p.has_rtt = true;
+            p.rtt_ms = int((rtt + 500'000ull) / 1'000'000ull);
+            p.last_rtt_ns = nx::plat::monotonic_ns();
+        }
+        return p;
+    }
     if (nx::netplay::active() && !nx::netplay::session_over()) {
         nx::ost::PingSnapshot p;
         p.peer = true;
