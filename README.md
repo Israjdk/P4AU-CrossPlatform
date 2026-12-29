@@ -26,15 +26,30 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.1.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.2.apk` |
 
-Los paquetes de esta versión están en **[Releases v1.3.1](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.1)**:
+Los paquetes de esta versión están en **[Releases v1.3.2](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.2)**:
 APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
 compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
 firmware ni datos del juego.** **Windows queda pausado** principalmente por la investigación del bajo rendimiento;
 su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los launchers detectan
 automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde la propia
 aplicación.
+
+## Novedades de v1.3.2
+
+- **Configurar teclado desde el menú F1 (Linux/PC):** vuelve el botón **CONFIGURAR TECLADO** en el panel F1.
+  Permite reasignar cada acción (botones, cruceta y sticks) pulsando **CAMBIAR** y luego la nueva tecla; **ESC**
+  cancela, **RESTAURAR POR DEFECTO** devuelve el mapa original y los cambios se guardan en `keymap.txt`. La pantalla
+  **Ajustes de botones** del juego sigue siendo la nativa original.
+- **Android:** las teclas de volumen del sistema (`VOLUME_UP` / `VOLUME_DOWN`) ajustan el volumen multimedia
+  (`STREAM_MUSIC`) dentro del juego, también con el overlay del chat abierto.
+- Mantiene todo lo de v1.3.1/v1.3.0: chat libre en overlay, guardado en la nube manual/automático, amigos y ranking
+  de amigos, rediseño del launcher Android, vídeo Android sin parpadeo verde, OST personalizado y HUD RED de solo
+  lectura (`NX_RED_ROLLBACK=1` sigue siendo opt-in).
+- **Servidor:** para amigos y nube hace falta actualizar y reiniciar `p4au-dedicated` con el `main` actual.
+- **Linux:** `P4AU-Linux-x64.zip` actualizado a 1.3.2. **Windows** sigue pausado por la investigación del mal
+  rendimiento.
 
 ## Novedades de v1.3.1
 
@@ -44,29 +59,6 @@ aplicación.
 - **Aviso importante:** se agregaron bugs nuevos para trabajarlos más adelante, y además se nos pasó
   el bug del volumen en la primera pasada.
 - Windows sigue pausado por la investigación del mal rendimiento.
-
-## Novedades de v1.3.0
-
-- **Chat libre dentro del juego (Linux/PC y Android):** el prompt de `nn::swkbd` se dibuja en un overlay propio del
-  juego, sin ventanas externas. Respeta mayúsculas/minúsculas, permite borrar/corregir, aceptar con **A** del mando
-  y cancelar con **B/Atrás**, y en Android usa el teclado del sistema sin cerrarse ni tragarse teclas (se desactivó
-  el mapeo de teclado PC en Android). El límite de caracteres lo sigue poniendo el juego (~30).
-- **Guardado en la nube manual + restauración:** en el launcher de PC (pestaña **Jugar**) y en Android se puede
-  consultar el estado de la copia en la nube, **subir la partida** y **restaurar** la última copia del servidor para
-  el usuario local seleccionado, además de la sincronización automática al abrir/cerrar el juego.
-- **Amigos:** grafo persistente en SQLite, endpoint `/api/friends`, tarjeta **Amigos** en **Jugar** del launcher PC y
-  sección **Amigos** arriba del launcher Android: añadir por usuario/PID, solicitudes recibidas/enviadas,
-  aceptar/rechazar/cancelar/quitar y estado online. El ranking de amigos de Ranking2 usa la lista real.
-- **Rediseño del launcher Android:** más espacio entre tarjetas y secciones, tipografía y botones más cómodos,
-  ancho máximo centrado en pantallas grandes y separación de **Pantalla** y **Controles táctiles**.
-- **Android vídeo:** los buffers de vídeo se inicializan a NV12 negro al arrancar el reproductor, eliminando el
-  parpadeo verde oscuro durante la carga del códec hardware.
-- **OST personalizado:** el BGM original se silencia desde el primer paquete cuando el hueco tiene track
-  personalizado, sin reproducir otra canción durante la carga; el HUD de ping ya no silencia música no personalizada.
-- **Online RED estable:** el cierre al entrar a partida quedó corregido; el HUD `PING NNMS ROLLBACK NF` funciona en
-  modo solo lectura durante los combates RED. El motor de rollback real sigue siendo opt-in (`NX_RED_ROLLBACK=1`)
-  mientras se estabiliza el replay con hilos.
-- **Servidor:** nuevas tablas/API de amigos y guardado en la nube; sin cambios de puertos. Windows sigue pausado.
 
 ## Instalación rápida
 
@@ -112,7 +104,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.3.1.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.3.2.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
@@ -595,8 +587,8 @@ los shaders en el teléfono, cargando el `exefs` del dump del jugador con el run
   los botones Xbox/PlayStation que ya incluye el propio juego. En Linux/Android, si no hay mando (o se usa teclado
   físico en Android) dibuja keycaps de teclado propios según `keymap.txt`; en Windows de momento sigue con el layout
   de mando. `NX_GAMEPAD_LAYOUT=auto|0|1|2|3` (también `nintendo`, `xbox`, `playstation`, `keyboard`) permite forzar
-  el layout. **F1** en Linux abre el panel de diagnóstico (FPS, ping P2P, pantalla completa y copiar diagnóstico),
-  sin edición de controles ni de usuario.
+  el layout. **F1** en Linux abre el panel de diagnóstico (FPS, ping P2P, pantalla completa y copiar diagnóstico) e
+  incluye **CONFIGURAR TECLADO** para reasignar las teclas de `keymap.txt` (no edita usuario ni el mapa del mando).
 
 ## Tests
 

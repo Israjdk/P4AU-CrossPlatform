@@ -5,7 +5,7 @@ no hay una sesión aparte ni que configurar un relay o una sala en el launcher. 
 haciendo login, salas, matchmaking, NAT, transición y resultados; en el combate, cada cliente intercambia sus
 inputs por UDP P2P con el rival y el runtime añade predicción + rebobinado sobre ese intercambio.
 
-> Estado: **pruebas de estabilidad (v1.2.4)**. Linux/PC y Android reciben el rollback integrado. En combate el
+> Estado: **pruebas de estabilidad (v1.3.2)**. Linux/PC y Android reciben el rollback integrado. En combate el
 > audio se aparca mientras el motor rebobina (en menús y fuera del combate suena normal). Windows queda pausado
 > principalmente por la investigación del bajo rendimiento; su código sigue en el repositorio pero no se publica
 > paquete en esta versión. No hay espectadores, reconexión ni sincronización de resultados más allá de la que ya
@@ -13,7 +13,7 @@ inputs por UDP P2P con el rival y el runtime añade predicción + rebobinado sob
 
 ## Uso
 
-1. Ambos jugadores usan la misma versión (v1.2.4 o superior) y entran al online RED con normalidad desde el
+1. Ambos jugadores usan la misma versión (v1.3.2 o superior) y entran al online RED con normalidad desde el
    launcher (`Jugar` → menú RED del juego).
 2. Lobby, matchmaking, selección y transición los gestiona el servidor NEX privado como siempre.
 3. Al empezar el combate, el runtime detecta los paquetes de inputs del juego y activa el rollback automáticamente.
@@ -21,8 +21,8 @@ inputs por UDP P2P con el rival y el runtime añade predicción + rebobinado sob
    online RED:
    - `NN` = RTT medido con el canal de ping del OST (ms; `--MS` mientras llega la primera medida).
    - `NF` = frames de rollback pendientes (0 con conexión perfecta, hasta 12).
-4. El HUD se oculta con `NX_PING_OVERLAY=0`. **F1** (Linux/Windows) sigue siendo solo diagnóstico y muestra la
-   latencia de la sesión RED.
+4. El HUD se oculta con `NX_PING_OVERLAY=0`. **F1** (Linux/Windows) muestra la latencia de la sesión RED en el panel
+   de diagnóstico; en Linux incluye además **CONFIGURAR TECLADO** para editar `keymap.txt`.
 
 No hace falta abrir ni configurar `UDP 27016`: el relay del rollback separado era un prototipo y ya no se usa
 desde el launcher (las variables antiguas `NX_NET_*` se limpian al lanzar el juego). El servidor dedicado conserva
@@ -83,7 +83,7 @@ rollbacks ...`, `red: rollback #N ...` y `red: rollback disarmed ...`. Con `NX_R
 - La predicción es hold-last; no hay predicción de botones ni ajuste de delay.
 - En combate el audio queda silencioso mientras el tracking está activo.
 - Sin espectadores ni reconexión.
-- Windows no tiene paquete publicado en v1.2.4 (pausado por la investigación del mal rendimiento); Linux y Android
+- Windows no tiene paquete publicado en v1.3.2 (pausado por la investigación del mal rendimiento); Linux y Android
   son las plataformas de prueba actuales.
 - Las pruebas locales automáticas usan dos instancias en loopback (`private/run_red_callers.sh` en la máquina de
   desarrollo, fuera del producto); las pruebas entre dos redes reales requieren dos máquinas/redes.

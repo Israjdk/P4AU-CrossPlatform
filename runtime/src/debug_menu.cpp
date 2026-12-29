@@ -40,7 +40,10 @@ constexpr uint32_t kBad = 0xFFEF6B6B;
 constexpr uint32_t kInfo = 0xFF6EC8FF;
 constexpr uint32_t kDark = 0xFF11131A;
 
-enum HitId { kHitFps = 1, kHitFullscreen = 2, kHitCopy = 3, kHitClose = 4 };
+enum HitId {
+    kHitFps = 1, kHitFullscreen = 2, kHitCopy = 3, kHitClose = 4,
+    kHitKeyboard = 5, kHitKbDefaults = 6, kHitKbBack = 7, kHitKbActionBase = 100,
+};
 
 struct Hit {
     float x, y, w, h;
@@ -55,6 +58,8 @@ struct State {
     uint64_t status_until = 0;
     uint64_t last_frame = 0;
     bool dumped = false;
+    int panel = 0;    // 0 main diagnostics, 1 keyboard configuration
+    int capture = -1; // int(KeyAction) waiting for a key, -1 none
     std::vector<Hit> hits;
 };
 
@@ -286,6 +291,7 @@ void draw_tools_card(int x, int y, int w, int h) {
     text(x + 16, y + 42, fs ? "Ventana: pantalla completa" : "Ventana: modo ventana", kText, 1);
     button(x + 16, y + 64, w - 32, 30, fs ? "VOLVER A VENTANA (F11)" : "PANTALLA COMPLETA (F11)", kHitFullscreen);
     button(x + 16, y + 102, w - 32, 30, "COPIAR DIAGNOSTICO", kHitCopy);
+    button(x + 16, y + 140, w - 32, 30, "CONFIGURAR TECLADO", kHitKeyboard, true);
     text(x + 16, y + h - 24, "Copia FPS, ping, ranuras y ventana.", kDim, 1);
 }
 
@@ -330,13 +336,56 @@ void draw_info_card(int x, int y, int w, int h) {
     text(x + 16, y + 148, "Ranura del mando: controls.txt.", kDim, 1);
 }
 
+std::string key_action_keys_text(KeyAction a) {
+    auto keys = keymap_keys(a);
+    std::string s;
+    for (uint32_t sc : keys) {
+        if (!s.empty()) s += " / ";
+        s += key_scancode_display(sc);
+    }
+    return s.empty() ? "(sin asignar)" : s;
+}
+
+void draw_keyboard_panel() {
+    constexpr int colW = 354, rowH = 38, y0 = 78;
+    for (int i = 0; i < int(kKeyActionCount); i++) {
+        const KeyAction a = KeyAction(i);
+        const int col = i / 10, row = i % 10;
+        const int x = 24 + col * (colW + 24);
+        const int y = y0 + row * rowH;
+        const bool cap = g.capture == i;
+        fill(x, y, colW, rowH - 4, cap ? kCardHi : kCard);
+        frame_box(x, y, colW, rowH - 4, cap ? kAccent : kBorder);
+        text(x + 10, y + 11, key_action_display(a), cap ? kAccent : kText, 1);
+        const std::string val = cap ? std::string("Pulsa tecla... (ESC)") : key_action_keys_text(a);
+        text(x + 138, y + 11, fit(val, 108, 1), cap ? kAccent : kDim, 1);
+        button(x + colW - 100, y + 4, 92, rowH - 12, cap ? "CANCELAR" : "CAMBIAR",
+               kHitKbActionBase + i, cap);
+    }
+}
+
 void build_frame() {
     g.hits.clear();
     fill(0, 0, kW, kH, kBg);
     fill(24, 20, 4, 34, kAccent);
-    text(40, 20, "P4AU  /  DIAGNOSTICO", kAccent, 2);
-    text(40, 44, "Panel de pruebas y estado de la sesion", kDim, 1);
+    text(40, 20, g.panel == 1 ? "P4AU  /  TECLADO" : "P4AU  /  DIAGNOSTICO", kAccent, 2);
+    text(40, 44, g.panel == 1 ? "Mapa de teclado del jugador (keymap.txt)" : "Panel de pruebas y estado de la sesion",
+         kDim, 1);
     pill(kW - 100, 24, "F1", kAccent);
+
+    if (g.panel == 1) {
+        draw_keyboard_panel();
+        fill(0, kH - 58, kW, 58, kCard);
+        fill(0, kH - 58, kW, 1, kBorder);
+        if (!g.status.empty() && now_ms() < g.status_until)
+            text(24, kH - 38, g.status, g.status_color, 1);
+        else
+            text(24, kH - 38, "Clic en CAMBIAR y pulsa la nueva tecla. ESC cancela.", kDim, 1);
+        button(24, kH - 86, 210, 28, "RESTAURAR POR DEFECTO", kHitKbDefaults);
+        button(244, kH - 86, 120, 28, "VOLVER", kHitKbBack);
+        button(kW - 124, kH - 46, 100, 28, "CERRAR", kHitClose);
+        return;
+    }
 
     draw_performance(24, 78, 354, 166);
     draw_ping_card(402, 78, 354, 166);
@@ -380,6 +429,32 @@ void activate(int id) {
         hide();
         return;
     }
+    if (id == kHitKeyboard) {
+        g.panel = 1;
+        g.capture = -1;
+        g.dirty = true;
+        return;
+    }
+    if (id == kHitKbBack) {
+        g.panel = 0;
+        g.capture = -1;
+        g.dirty = true;
+        return;
+    }
+    if (id == kHitKbDefaults) {
+        keymap_reset_defaults();
+        controls_save(nx::plat::data_root());
+        g.capture = -1;
+        set_status("Mapa de teclado por defecto restaurado", true);
+        return;
+    }
+    if (id >= kHitKbActionBase && id < kHitKbActionBase + int(kKeyActionCount)) {
+        g.capture = id - kHitKbActionBase;
+        set_status(std::string("Pulsa una tecla para ") + key_action_display(KeyAction(g.capture)) + " (ESC cancela)",
+                   true);
+        g.dirty = true;
+        return;
+    }
     if (id == kHitFps) {
         bool on = !nx::nvn::fps_overlay_wanted();
         nx::nvn::set_fps_overlay(on);
@@ -410,13 +485,38 @@ void click(float mx, float my) {
 }
 
 void key_down(uint32_t scancode) {
-    if (scancode == SDL_SCANCODE_F1 || scancode == SDL_SCANCODE_ESCAPE) {
+    if (g.capture >= 0) {
+        if (scancode == SDL_SCANCODE_ESCAPE) {
+            g.capture = -1;
+            set_status("Cambio cancelado", true);
+            return;
+        }
+        if (scancode == 0) return;
+        const KeyAction a = KeyAction(g.capture);
+        keymap_assign(a, scancode);
+        controls_save(nx::plat::data_root());
+        const std::string msg = std::string(key_action_display(a)) + " = " + key_scancode_display(scancode);
+        g.capture = -1;
+        set_status(msg, true);
+        return;
+    }
+    if (scancode == SDL_SCANCODE_F1) {
         hide();
         return;
     }
-    if (scancode == SDL_SCANCODE_F11) {
+    if (scancode == SDL_SCANCODE_ESCAPE) {
+        if (g.panel == 1) {
+            g.panel = 0;
+            g.capture = -1;
+            g.dirty = true;
+        } else {
+            hide();
+        }
+        return;
+    }
+    if (g.panel == 0 && scancode == SDL_SCANCODE_F11) {
         activate(kHitFullscreen);
-    } else if (scancode == SDL_SCANCODE_F2) {
+    } else if (g.panel == 0 && scancode == SDL_SCANCODE_F2) {
         activate(kHitFps);
     }
 }
@@ -427,6 +527,8 @@ void show() {
     g.dirty = true;
     g.last_frame = 0;
     g.dumped = false;
+    g.panel = 0;
+    g.capture = -1;
     g.status.clear();
 
     if (!nx::plat::headless()) {
