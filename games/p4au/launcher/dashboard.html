@@ -7,133 +7,128 @@
 <link rel="icon" href="/assets/aigis_icon.png">
 <style>
 :root{
-  --bg:#0a0a11; --panel:#131321; --panel2:#18182b; --line:#292940; --line2:#393956;
-  --text:#f2f2fa; --dim:#9898b8; --muted:#6f6f8c; --accent:#ffd24a; --accent2:#ffb300;
-  --red:#ff5a67; --green:#62e08b; --blue:#62b7ff; --radius:16px;
+  --bg:#0f1115; --panel:#161920; --panel2:#1c2028; --line:#262b35; --line2:#323846;
+  --text:#e8eaf0; --dim:#99a1b3; --muted:#6d7484; --accent:#ddb347; --accent-hover:#e8c15c;
+  --red:#e06c75; --green:#64c88a; --blue:#6aa9e0; --radius:12px;
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:"DejaVu Sans","Segoe UI",system-ui,sans-serif;font-size:14px;overflow:hidden}
-button,input{font-family:inherit}
+button,input,select{font-family:inherit}
 button{cursor:pointer}
 #app{display:flex;height:100%;min-height:100%}
-.sidebar{width:228px;flex:0 0 228px;background:linear-gradient(180deg,#121220 0%,#0d0d18 100%);border-right:1px solid var(--line);padding:22px 16px;display:flex;flex-direction:column}
-.brand{display:flex;align-items:center;gap:12px;padding:2px 6px 22px}
-.logo{width:46px;height:46px;border-radius:13px;overflow:hidden;background:#181828;border:1px solid rgba(255,210,74,.45);box-shadow:0 6px 22px rgba(255,210,74,.16)}
+.sidebar{width:204px;flex:0 0 204px;background:#12141a;border-right:1px solid var(--line);padding:18px 12px;display:flex;flex-direction:column}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 6px 20px}
+.logo{width:36px;height:36px;border-radius:10px;overflow:hidden;background:var(--panel2);border:1px solid var(--line2)}
 .logo img{width:100%;height:100%;object-fit:cover;display:block}
-.brand-title{font-size:19px;font-weight:900;letter-spacing:.06em;line-height:1}
-.brand-sub{font-size:10px;color:var(--dim);letter-spacing:.22em;margin-top:5px}
-.nav{display:flex;flex-direction:column;gap:5px;margin-top:4px}
-.nav button{width:100%;border:0;background:transparent;color:#c7c7dd;text-align:left;padding:11px 13px;border-radius:11px;font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:10px;transition:background .15s,color .15s,transform .15s}
-.nav button:hover{background:#1b1b30;color:#fff}
-.nav button.active{background:var(--accent);color:#15151d;font-weight:800;box-shadow:0 6px 18px rgba(255,210,74,.15)}
-.nav .ico{font-size:11px;width:18px;text-align:center;opacity:.8;font-weight:800}
-.nav button.active .ico{opacity:1}
-.side-footer{margin-top:auto;display:flex;flex-direction:column;gap:10px}
-.mini{border:1px solid var(--line);border-radius:13px;background:#10101c;padding:12px 13px}
-.mini .dotline{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
-.dot.ok{background:var(--green);box-shadow:0 0 8px rgba(98,224,139,.7)}
+.brand-title{font-size:16px;font-weight:800;letter-spacing:.05em;line-height:1}
+.brand-sub{font-size:10px;color:var(--muted);letter-spacing:.16em;margin-top:4px;text-transform:uppercase}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav button{width:100%;border:0;background:transparent;color:var(--dim);text-align:left;padding:10px 12px;border-radius:8px;font-weight:600;font-size:13px;display:flex;align-items:center;gap:8px;transition:background .12s,color .12s}
+.nav button:hover{background:var(--panel);color:var(--text)}
+.nav button.active{background:var(--panel2);color:var(--text);box-shadow:inset 2px 0 0 var(--accent)}
+.nav .ico{display:none}
+.side-footer{margin-top:auto;display:flex;flex-direction:column;gap:8px}
+.mini{border-top:1px solid var(--line);padding:12px 6px 2px}
+.mini .dotline{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--dim)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}
+.dot.ok{background:var(--green)}
 .dot.bad{background:var(--red)}
-.mini .sub{font-size:11px;color:var(--dim);margin-top:7px;line-height:1.45;word-break:break-word}
-.ghost{width:100%;background:#18182a;border:1px solid var(--line);color:#c9c9df;border-radius:10px;padding:9px 12px;font-weight:700;font-size:12px}
-.ghost:hover{background:#22223a;color:#fff}
-.main{flex:1;min-width:0;display:flex;flex-direction:column;background:radial-gradient(circle at 86% 0%,rgba(255,210,74,.07),transparent 30%),var(--bg)}
-.topbar{height:64px;flex:0 0 64px;border-bottom:1px solid rgba(41,41,64,.72);display:flex;align-items:center;justify-content:space-between;padding:0 28px}
-.crumbs{font-weight:800;font-size:16px;letter-spacing:.01em}
-.crumbs span{color:var(--dim);font-weight:500;font-size:12px;margin-left:10px;letter-spacing:.08em;text-transform:uppercase}
-.chips{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
-.chip{font-size:11.5px;color:#c7c7df;background:#141425;border:1px solid var(--line);padding:6px 11px;border-radius:999px;white-space:nowrap}
-.chip b{color:var(--text)}
-.chip.good{border-color:rgba(98,224,139,.35);color:var(--green)}
-.chip.warn{border-color:rgba(255,210,74,.35);color:var(--accent)}
-.content{flex:1;overflow:auto;padding:24px 28px 30px;scrollbar-color:#30304a transparent;scrollbar-width:thin}
+.mini .sub{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.45;word-break:break-word}
+.ghost{width:100%;background:transparent;border:1px solid transparent;color:var(--muted);border-radius:8px;padding:8px 10px;font-weight:600;font-size:11.5px;text-align:left}
+.ghost:hover{background:var(--panel);color:var(--text)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
+.topbar{height:52px;flex:0 0 52px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 28px}
+.crumbs{font-weight:700;font-size:14px;color:var(--text)}
+.crumbs span{color:var(--muted);font-weight:500;font-size:11.5px;margin-left:8px}
+.chips{display:none}
+.content{flex:1;overflow:auto;padding:24px 28px 32px;scrollbar-color:#303541 transparent;scrollbar-width:thin}
 .content::-webkit-scrollbar{width:8px}
-.content::-webkit-scrollbar-thumb{background:#30304a;border-radius:8px}
-.view{display:none;max-width:960px;margin:0 auto}
-.view.active{display:block;animation:fade .16s ease}
-@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-.grid{display:grid;grid-template-columns:1.35fr .9fr;gap:16px}
+.content::-webkit-scrollbar-thumb{background:#303541;border-radius:8px}
+.view{display:none;max-width:880px;margin:0 auto}
+.view.active{display:block;animation:fade .14s ease}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-@media (max-width:900px){.grid,.grid2{grid-template-columns:1fr}.sidebar{width:190px;flex-basis:190px}}
-.card{background:linear-gradient(180deg,#151526 0%,#121220 100%);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:0 14px 30px rgba(0,0,0,.16)}
-.card h2{margin:0 0 6px;font-size:15px;letter-spacing:.01em}
+@media (max-width:860px){.grid,.grid2{grid-template-columns:1fr}.sidebar{width:176px;flex-basis:176px}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px}
+.card + .card,.grid + .card,.grid2 + .card,.card + .grid,.card + .grid2,.grid + .grid,.grid2 + .grid,.grid2 + .grid2,.grid + .grid2{margin-top:16px}
+.card h2{margin:0 0 4px;font-size:14px;font-weight:700;letter-spacing:.01em}
 .card p.lead{margin:0;color:var(--dim);font-size:12.5px;line-height:1.55}
-.card + .card{margin-top:16px}
-.eyebrow{color:var(--accent);font-size:10.5px;letter-spacing:.2em;font-weight:800;text-transform:uppercase}
-.hero{position:relative;overflow:hidden;padding:26px 26px 24px;min-height:240px;background:radial-gradient(circle at 95% 10%,rgba(255,210,74,.14),transparent 34%),linear-gradient(135deg,#19192d 0%,#11111f 70%)}
-.hero > *{position:relative;z-index:1}
-.hero:after{content:"";position:absolute;z-index:0;right:-26px;top:-30px;bottom:-30px;width:46%;min-width:330px;background:url('/assets/aigis_hero.jpg') center 38%/cover no-repeat;filter:blur(3px) saturate(.9) brightness(.82);opacity:.34;pointer-events:none;-webkit-mask-image:linear-gradient(to left,rgba(0,0,0,1) 0%,rgba(0,0,0,.72) 48%,rgba(0,0,0,0) 100%);mask-image:linear-gradient(to left,rgba(0,0,0,1) 0%,rgba(0,0,0,.72) 48%,rgba(0,0,0,0) 100%)}
-.hero h1{margin:9px 0 8px;font-size:38px;line-height:1.02;letter-spacing:-1.2px;font-weight:900;max-width:560px}
-.hero p{margin:0;color:#b9b9d2;max-width:520px;line-height:1.55;font-size:13px}
-.hero-actions{display:flex;gap:10px;align-items:center;margin-top:21px;position:relative;z-index:1}
-.play{background:linear-gradient(180deg,#ffe078,var(--accent) 55%,#f3b71c);color:#16161e;border:0;border-radius:12px;padding:13px 28px;font-weight:900;font-size:15px;letter-spacing:.02em;box-shadow:0 8px 24px rgba(255,210,74,.22)}
-.play:hover{filter:brightness(1.06);transform:translateY(-1px)}
-.play:disabled{filter:grayscale(.6);opacity:.55;cursor:default;transform:none}
-.btn{border-radius:10px;padding:10px 14px;font-weight:700;font-size:12.5px;border:1px solid var(--line2);background:#1b1b30;color:#e6e6f5}
-.btn:hover{background:#252541}
-.btn.accent{background:var(--accent);border-color:var(--accent);color:#17171f;font-weight:800}
-.btn.accent:hover{filter:brightness(1.05)}
-.btn.danger{color:#ffb2b8;border-color:rgba(255,90,103,.35);background:rgba(255,90,103,.08)}
+.eyebrow{color:var(--accent);font-size:10.5px;letter-spacing:.14em;font-weight:700;text-transform:uppercase}
+.hero{padding:26px 24px}
+.hero h1{margin:8px 0 6px;font-size:30px;line-height:1.08;letter-spacing:-.02em;font-weight:800}
+.hero p{margin:0;color:var(--dim);max-width:600px;line-height:1.55;font-size:13px}
+.hero-actions{display:flex;gap:10px;align-items:center;margin-top:20px;flex-wrap:wrap}
+.play{background:var(--accent);color:#17181d;border:0;border-radius:9px;padding:11px 26px;font-weight:800;font-size:14px;letter-spacing:.02em}
+.play:hover{background:var(--accent-hover)}
+.play:disabled{background:var(--panel2);color:var(--muted);cursor:default}
+.btn{border-radius:8px;padding:9px 13px;font-weight:600;font-size:12.5px;border:1px solid var(--line2);background:transparent;color:var(--text)}
+.btn:hover{background:var(--panel2)}
+.btn.accent{background:var(--accent);border-color:var(--accent);color:#17181d;font-weight:700}
+.btn.accent:hover{background:var(--accent-hover)}
+.btn.danger{color:var(--red);border-color:rgba(224,108,117,.35)}
+.btn.danger:hover{background:rgba(224,108,117,.08)}
 .btn.small{padding:7px 11px;font-size:11.5px}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
 .row.end{justify-content:flex-end}
 .spacer{flex:1}
 .muted{color:var(--dim)}
 .small{font-size:11.5px}
 .mono{font-family:"DejaVu Sans Mono",ui-monospace,monospace}
-.kv{display:flex;flex-direction:column;gap:10px;margin-top:14px}
-.kv .item{display:flex;justify-content:space-between;gap:12px;font-size:12px;border-top:1px solid rgba(41,41,64,.7);padding-top:10px}
+.kv{display:flex;flex-direction:column;gap:0;margin-top:12px}
+.kv .item{display:flex;justify-content:space-between;gap:12px;font-size:12px;border-top:1px solid var(--line);padding:9px 0}
 .kv .item:first-child{border-top:0;padding-top:0}
-.kv .k{color:var(--dim)}
-.kv .v{text-align:right;color:#ededf8;word-break:break-word}
-.field label{display:block;color:var(--dim);font-size:11.5px;margin-bottom:6px;font-weight:600}
-.field input,.field select{width:100%;background:#0f0f1c;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:10px 12px;font-size:12.5px;outline:none;transition:border .15s,box-shadow .15s}
+.kv .item:last-child{padding-bottom:0}
+.kv .k{color:var(--muted)}
+.kv .v{text-align:right;color:var(--text);word-break:break-word}
+.field label{display:block;color:var(--dim);font-size:11.5px;margin-bottom:5px;font-weight:600}
+.field input,.field select{width:100%;background:#11141a;border:1px solid var(--line2);border-radius:8px;color:var(--text);padding:9px 11px;font-size:12.5px;outline:none}
 .field select{color-scheme:dark;cursor:pointer}
-.field input:focus,.field select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,210,74,.1)}
-.checkrow{display:flex;align-items:center;gap:9px;margin-top:13px;cursor:pointer;font-size:12.5px;color:#dcdcf0;line-height:1.45}
+.field input:focus,.field select:focus{border-color:var(--accent)}
+.checkrow{display:flex;align-items:center;gap:8px;margin-top:10px;cursor:pointer;font-size:12.5px;color:var(--dim);line-height:1.45}
 .checkrow input{width:auto;flex:0 0 auto;accent-color:var(--accent);cursor:pointer}
-.presets{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
-@media (max-width:760px){.presets{grid-template-columns:1fr}}
-.preset{border:1px solid var(--line2);background:#151527;border-radius:12px;padding:13px 14px;text-align:left;color:#e8e8f6;cursor:pointer;transition:border .15s,background .15s,transform .15s}
-.preset:hover{border-color:var(--accent);background:#1b1b32;transform:translateY(-1px)}
-.preset b{display:block;font-size:13px;margin-bottom:4px}
-.preset span{display:block;font-size:11.5px;color:var(--dim);line-height:1.45}
-.fields{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-top:14px}
+.checkrow b{color:var(--text);font-weight:600}
+.presets{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+@media (max-width:760px){.presets{grid-template-columns:1fr 1fr}}
+.preset{border:1px solid var(--line2);background:transparent;border-radius:8px;padding:10px;text-align:left;color:var(--text);cursor:pointer}
+.preset:hover{border-color:var(--accent);background:var(--panel2)}
+.preset b{display:block;font-size:12px;margin-bottom:3px;font-weight:600}
+.preset span{display:block;font-size:10.5px;color:var(--muted);line-height:1.4}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
 .fields .wide{grid-column:1/-1}
 @media (max-width:760px){.fields{grid-template-columns:1fr}}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--line2);color:#d7d7e8;background:#18182a}
-.pill.ok{color:var(--green);border-color:rgba(98,224,139,.32);background:rgba(98,224,139,.08)}
-.pill.bad{color:var(--red);border-color:rgba(255,90,103,.32);background:rgba(255,90,103,.08)}
-.pill.wait{color:var(--accent);border-color:rgba(255,210,74,.3);background:rgba(255,210,74,.08)}
-.probe{margin-top:13px;background:#0f0f1c;border:1px solid var(--line);border-radius:11px;padding:12px 14px;display:none}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--line2);color:var(--dim)}
+.pill.ok{color:var(--green);border-color:rgba(100,200,138,.35)}
+.pill.bad{color:var(--red);border-color:rgba(224,108,117,.35)}
+.pill.wait{color:var(--accent);border-color:rgba(221,179,71,.35)}
+.probe{margin-top:12px;background:#11141a;border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:none}
 .probe.show{display:block}
-.probe .line{font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-word;color:#cacade}
+.probe .line{font-size:11.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word;color:var(--dim)}
 .probe .line.ok{color:var(--green)}
 .probe .line.bad{color:var(--red)}
-.usercards{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
-.usercard{border:1px solid var(--line2);background:#171729;border-radius:11px;color:#dcdcf0;font-size:12px;font-weight:600;display:flex;gap:2px;align-items:center;overflow:hidden}
-.usercard.active{border-color:var(--accent);background:rgba(255,210,74,.12);color:var(--accent)}
-.usercard .userselect{border:0;background:transparent;color:inherit;font:inherit;padding:9px 5px 9px 13px;cursor:pointer}
-.usercard .userdel{border:0;background:transparent;color:var(--dim);font:inherit;font-weight:800;padding:9px 10px 9px 4px;cursor:pointer}
+.usercards{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.usercard{border:1px solid var(--line2);background:transparent;border-radius:8px;color:var(--dim);font-size:12px;font-weight:600;display:flex;gap:2px;align-items:center;overflow:hidden}
+.usercard.active{border-color:var(--accent);color:var(--accent)}
+.usercard .userselect{border:0;background:transparent;color:inherit;font:inherit;padding:8px 4px 8px 11px;cursor:pointer}
+.usercard .userdel{border:0;background:transparent;color:var(--muted);font:inherit;font-weight:700;padding:8px 9px 8px 4px;cursor:pointer}
 .usercard .userdel:hover{color:var(--red)}
 .useradd{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
-.useradd input{flex:1;min-width:160px;max-width:280px;background:#0f0f1c;border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:9px 11px;font-size:12.5px;outline:none}
-.useradd input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,210,74,.1)}
-.modal{position:fixed;inset:0;background:rgba(5,5,10,.72);display:none;align-items:center;justify-content:center;z-index:50;padding:24px}
+.useradd input{flex:1;min-width:150px;max-width:260px;background:#11141a;border:1px solid var(--line2);border-radius:8px;color:var(--text);padding:8px 10px;font-size:12.5px;outline:none}
+.useradd input:focus{border-color:var(--accent)}
+.note{margin-top:12px;color:var(--muted);font-size:11px;line-height:1.5}
+.modal{position:fixed;inset:0;background:rgba(5,6,9,.78);display:none;align-items:center;justify-content:center;z-index:50;padding:24px}
 .modal.show{display:flex}
-.modal-card{width:min(860px,100%);max-height:82vh;background:#131322;border:1px solid var(--line2);border-radius:16px;padding:20px;display:flex;flex-direction:column;box-shadow:0 24px 70px rgba(0,0,0,.5)}
-.modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
-.modal-head h3{margin:0;font-size:15px}
-.logbox{flex:1;overflow:auto;background:#0c0c17;border:1px solid var(--line);border-radius:10px;padding:14px;font-family:"DejaVu Sans Mono",ui-monospace,monospace;font-size:11.5px;line-height:1.5;white-space:pre-wrap;color:#c7c7de;min-height:260px}
-#toast{position:fixed;right:22px;bottom:22px;display:flex;flex-direction:column;gap:8px;z-index:80;pointer-events:none}
-.toast{background:#1a1a2e;border:1px solid var(--line2);border-left:3px solid var(--accent);color:#f2f2fa;padding:10px 14px;border-radius:10px;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.4);max-width:360px;animation:toastIn .18s ease}
+.modal-card{width:min(820px,100%);max-height:80vh;background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:18px;display:flex;flex-direction:column}
+.modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.modal-head h3{margin:0;font-size:14px}
+.logbox{flex:1;overflow:auto;background:#11141a;border:1px solid var(--line);border-radius:8px;padding:12px;font-family:"DejaVu Sans Mono",ui-monospace,monospace;font-size:11px;line-height:1.5;white-space:pre-wrap;color:var(--dim);min-height:240px}
+#toast{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;z-index:80;pointer-events:none}
+.toast{background:var(--panel2);border:1px solid var(--line2);border-left:3px solid var(--accent);color:var(--text);padding:9px 12px;border-radius:8px;font-size:12px;max-width:340px;animation:toastIn .16s ease}
 .toast.bad{border-left-color:var(--red)}
 .toast.good{border-left-color:var(--green)}
-@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes toastIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .hidden{display:none !important}
-.progressline{height:5px;border-radius:99px;background:#222238;overflow:hidden;margin-top:12px}
-.progressline i{display:block;height:100%;width:35%;background:var(--accent);border-radius:99px}
-.callout{background:rgba(255,210,74,.07);border:1px solid rgba(255,210,74,.22);border-radius:11px;padding:11px 13px;color:#e8d8a0;font-size:11.7px;line-height:1.55;margin-top:13px}
+.callout{color:var(--muted);font-size:11px;line-height:1.55;margin-top:12px}
 </style>
 </head>
 <body>
@@ -141,15 +136,15 @@ button{cursor:pointer}
   <aside class="sidebar">
     <div class="brand">
       <div class="logo"><img src="/assets/aigis_icon.png" alt="Aigis"></div>
-      <div><div class="brand-title">P4AU</div><div class="brand-sub">LAUNCHER</div></div>
+      <div><div class="brand-title">P4AU</div><div class="brand-sub">Launcher</div></div>
     </div>
     <nav class="nav" id="nav">
-      <button data-view="home" class="active"><span class="ico">01</span>Jugar</button>
-      <button data-view="online"><span class="ico">02</span>Online</button>
-      <button data-view="account"><span class="ico">03</span>Cuenta</button>
-      <button data-view="install"><span class="ico">04</span>Instalar</button>
-      <button data-view="build"><span class="ico">05</span>Compilar</button>
-      <button data-view="graphics"><span class="ico">06</span>Gráficos</button>
+      <button data-view="home" class="active">Jugar</button>
+      <button data-view="online">Online</button>
+      <button data-view="account">Cuenta</button>
+      <button data-view="install">Instalar</button>
+      <button data-view="build">Compilar</button>
+      <button data-view="graphics">Gráficos</button>
     </nav>
     <div class="side-footer">
       <div class="mini">
@@ -158,85 +153,49 @@ button{cursor:pointer}
         <div class="sub" id="sideVersion">Launcher v1.3.2</div>
       </div>
       <button class="ghost" id="btnUpdate">Buscar actualización</button>
-      <button class="ghost" id="btnQuit">Salir del launcher</button>
+      <button class="ghost" id="btnQuit">Salir</button>
     </div>
   </aside>
   <main class="main">
     <header class="topbar">
-      <div class="crumbs" id="crumb">Inicio <span>Panel principal</span></div>
-      <div class="chips">
-        <span class="chip" id="chipServer">Servidor —</span>
-        <span class="chip" id="chipPid">PID —</span>
-      </div>
+      <div class="crumbs" id="crumb">Inicio</div>
     </header>
     <div class="content">
       <section class="view active" id="view-home">
         <div class="card hero">
-          <div class="eyebrow">Persona 4 Arena Ultimax // Online privado</div>
-          <h1 id="heroTitle">Listo para la pelea.</h1>
-          <p id="heroText">Conecta con el servidor NEX privado y entra al menú RED para jugar en línea.</p>
+          <div class="eyebrow">Persona 4 Arena Ultimax</div>
+          <h1 id="heroTitle">Listo para jugar</h1>
+          <p id="heroText">Conecta con el servidor privado y entra al menú RED.</p>
           <div class="hero-actions">
             <button class="play" id="btnPlay">JUGAR</button>
             <button class="btn" id="btnPlayInstall">Instalar juego</button>
-            <span class="pill" id="gamePill">Comprobando juego…</span>
+            <span class="pill" id="gamePill">Comprobando…</span>
           </div>
         </div>
-        <div class="card" style="margin-top:16px">
-          <h2>Amigos</h2>
-          <p class="lead">Añade amigos por usuario o PID de la cuenta del servidor, acepta solicitudes y consulta quién está conectado. El ranking de amigos del juego usa esta lista.</p>
-          <div class="useradd">
-            <input id="friendTarget" autocomplete="off" placeholder="usuario o PID">
-            <button class="btn accent small" id="btnFriendAdd">Añadir amigo</button>
-            <button class="btn small" id="btnFriendsRefresh">Actualizar</button>
-          </div>
-          <div id="friendsBox" style="margin-top:12px"></div>
-          <div class="probe" id="friendsMsg"></div>
-        </div>
-        <div class="grid" style="margin-top:16px">
+        <div class="grid2">
           <div class="card">
-            <h2>Servidor privado</h2>
-            <p class="lead">Conexión NEX y NAT check del juego.</p>
+            <h2>Servidor</h2>
             <div class="kv">
-              <div class="item"><span class="k">Servidor NEX</span><span class="v mono" id="homeServer">—</span></div>
-              <div class="item"><span class="k">NNCS 1 / NNCS 2</span><span class="v mono" id="homeNncs">—</span></div>
-              <div class="item"><span class="k">Mensaje del servidor</span><span class="v" id="homeMotd">Sin datos todavía</span></div>
+              <div class="item"><span class="k">NEX</span><span class="v mono" id="homeServer">—</span></div>
+              <div class="item"><span class="k">NNCS</span><span class="v mono" id="homeNncs">—</span></div>
+              <div class="item"><span class="k">Mensaje</span><span class="v" id="homeMotd">—</span></div>
             </div>
-            <div class="row" style="margin-top:16px">
-              <button class="btn accent small" id="btnHomeProbe">Probar conexión</button>
+            <div class="row">
+              <button class="btn small accent" id="btnHomeProbe">Probar conexión</button>
               <button class="btn small" data-goto="online">Configurar</button>
-              <button class="btn small" id="btnHomePanel">Abrir panel</button>
             </div>
             <div class="probe" id="homeProbe"></div>
           </div>
           <div class="card">
-            <h2>Identidad de jugador</h2>
-            <p class="lead">Cada dispositivo usa un PID genérico distinto para no expulsarse entre sí.</p>
+            <h2>Jugador</h2>
             <div class="kv">
-              <div class="item"><span class="k">Usuario local</span><span class="v" id="homeUser">—</span></div>
-              <div class="item"><span class="k">PID en uso</span><span class="v mono" id="homePid">—</span></div>
-              <div class="item"><span class="k">Cuenta del servidor</span><span class="v" id="homeAccount">Sin iniciar</span></div>
+              <div class="item"><span class="k">Usuario</span><span class="v" id="homeUser">—</span></div>
+              <div class="item"><span class="k">PID</span><span class="v mono" id="homePid">—</span></div>
+              <div class="item"><span class="k">Cuenta</span><span class="v" id="homeAccount">Sin iniciar</span></div>
             </div>
-            <div class="row" style="margin-top:16px">
-              <button class="btn small" data-goto="online">Cambiar usuario / PID</button>
+            <div class="row">
+              <button class="btn small" data-goto="online">Usuarios y PID</button>
               <button class="btn small" data-goto="account">Cuenta</button>
-            </div>
-          </div>
-        </div>
-        <div class="grid2" style="margin-top:16px">
-          <div class="card">
-            <h2>Juego y compilación</h2>
-            <p class="lead" id="gameInfo">—</p>
-            <div class="row" style="margin-top:14px">
-              <button class="btn" data-action="install">Instalar / Reinstalar</button>
-              <button class="btn" data-action="build">Compilar de nuevo</button>
-            </div>
-          </div>
-          <div class="card">
-            <h2>Diagnóstico</h2>
-            <p class="lead">Revisa el registro de instalación y compilación o abre el panel web del servidor dedicado.</p>
-            <div class="row" style="margin-top:14px">
-              <button class="btn small" id="btnLog">Ver registro</button>
-              <button class="btn small" id="btnPanel">Panel web</button>
             </div>
           </div>
         </div>
@@ -244,192 +203,181 @@ button{cursor:pointer}
 
       <section class="view" id="view-online">
         <div class="card">
-          <h2>Conexión al servidor privado</h2>
-          <p class="lead">Direcciones que el launcher exporta como <span class="mono">NX_NET_DNS</span>. El NAT check usa UDP 10025 en ambos NNCS.</p>
+          <h2>Servidor privado</h2>
+          <p class="lead">Direcciones NEX y NAT check.</p>
           <div class="fields">
-            <div class="field wide"><label>Servidor NEX (ip:puerto)</label><input id="inServer" placeholder="189.49.111.202:8080"></div>
-            <div class="field"><label>NNCS 1 (ip:puerto)</label><input id="inNncs1" placeholder="189.49.111.202:10025"></div>
-            <div class="field"><label>NNCS 2 (ip:puerto)</label><input id="inNncs2" placeholder="189.49.111.202:10025"></div>
+            <div class="field wide"><label>Servidor NEX</label><input id="inServer" placeholder="ip:puerto"></div>
+            <div class="field"><label>NNCS 1</label><input id="inNncs1" placeholder="ip:puerto"></div>
+            <div class="field"><label>NNCS 2</label><input id="inNncs2" placeholder="ip:puerto"></div>
           </div>
-          <div class="row" style="margin-top:15px">
-            <button class="btn accent" id="btnSaveServer">Guardar configuración</button>
+          <div class="row">
+            <button class="btn accent" id="btnSaveServer">Guardar</button>
             <button class="btn" id="btnProbe">Probar conexión</button>
-            <button class="btn" id="btnPanel2">Abrir panel web</button>
+            <button class="btn" id="btnPanel2">Panel web</button>
           </div>
           <div class="probe" id="onlineProbe"></div>
-          <div class="callout">En LAN: usa la IP del PC para el servidor y los NNCS (por ejemplo <span class="mono">192.168.18.22:8080</span> y <span class="mono">192.168.18.22:10025</span>). Recuerda permitir TCP 8080 y UDP 10025/10125/33334/33335 en el firewall del servidor.</div>
         </div>
-        <div class="card">
-          <h2>Partida en la nube</h2>
-          <p class="lead">Sube el guardado del usuario local seleccionado a tu cuenta del servidor o restaura la última copia de la nube. Se sustituye la partida local de ese usuario.</p>
-          <div class="kv" style="margin-top:14px">
-            <div class="item"><span class="k">Estado</span><span class="v" id="cloudStatus">—</span></div>
+        <div class="grid2">
+          <div class="card">
+            <h2>Partida en la nube</h2>
+            <div class="kv">
+              <div class="item"><span class="k">Estado</span><span class="v" id="cloudStatus">—</span></div>
+            </div>
+            <div class="row">
+              <button class="btn accent small" id="btnCloudUpload">Subir</button>
+              <button class="btn small" id="btnCloudRestore">Restaurar</button>
+            </div>
+            <div class="probe" id="cloudMsg"></div>
+            <div class="note">Se sincroniza al iniciar y cerrar el juego.</div>
           </div>
-          <div class="row" style="margin-top:14px">
-            <button class="btn accent" id="btnCloudUpload">Subir partida</button>
-            <button class="btn" id="btnCloudRestore">Restaurar desde la nube</button>
+          <div class="card">
+            <h2>Jugador y PID</h2>
+            <div class="kv">
+              <div class="item"><span class="k">PID local</span><span class="v mono" id="onlineLocalPid">—</span></div>
+              <div class="item"><span class="k">PID en uso</span><span class="v mono" id="onlinePid">—</span></div>
+              <div class="item"><span class="k">Origen</span><span class="v" id="onlinePidSource">—</span></div>
+            </div>
+            <div class="row">
+              <button class="btn small" id="btnNewPid">Regenerar PID local</button>
+            </div>
           </div>
-          <div class="probe" id="cloudMsg"></div>
-          <div class="callout">Al iniciar y cerrar el juego el guardado se sincroniza automáticamente con la cuenta del servidor. Si juegas en otro dispositivo, usa «Restaurar» para traer su progreso antes de jugar.</div>
         </div>
-        <div class="card">
-          <h2>Rollback en el online RED</h2>
-          <p class="lead">El rollback netcode integrado en RED está desactivado por ahora mientras se estabiliza: los combates usan la conexión normal del juego, sin relay ni sala aparte.</p>
-          <div class="callout">El servidor privado sigue gestionando login, salas, matchmaking, NAT y resultados. Durante el combate online se muestra el HUD azul <span class="mono">PING NNMS ROLLBACK NF</span> con el ping y los frames pendientes del juego.</div>
-        </div>
-        <div class="card">
-          <h2>Jugador y PID</h2>
-          <p class="lead">El PID genérico se genera aleatoriamente una sola vez para esta instalación (rango de 62 bits, sin colisiones prácticas entre jugadores).</p>
-          <div class="kv">
-            <div class="item"><span class="k">PID local genérico</span><span class="v mono" id="onlineLocalPid">—</span></div>
-            <div class="item"><span class="k">PID efectivo</span><span class="v mono" id="onlinePid">—</span></div>
-            <div class="item"><span class="k">Origen</span><span class="v" id="onlinePidSource">—</span></div>
+        <div class="grid2">
+          <div class="card">
+            <h2>Usuarios locales</h2>
+            <div class="usercards" id="userCards"></div>
+            <div class="useradd">
+              <input id="newUser" maxlength="31" autocomplete="off" placeholder="Nuevo usuario">
+              <button class="btn accent small" id="btnAddUser">Añadir</button>
+            </div>
+            <div class="note">Máximo 8 perfiles. Cada uno guarda su partida por separado.</div>
           </div>
-          <div class="row" style="margin-top:14px">
-            <button class="btn small" id="btnNewPid">Regenerar PID local</button>
+          <div class="card">
+            <h2>Amigos</h2>
+            <div class="useradd">
+              <input id="friendTarget" autocomplete="off" placeholder="Usuario o PID">
+              <button class="btn accent small" id="btnFriendAdd">Añadir</button>
+              <button class="btn small" id="btnFriendsRefresh">Actualizar</button>
+            </div>
+            <div id="friendsBox" style="margin-top:10px"></div>
+            <div class="probe" id="friendsMsg"></div>
           </div>
-          <div class="callout">Si tienes una cuenta del servidor iniciada, se usa el PID de la cuenta. Si no, se usa el PID genérico local único de este PC. El teléfono genera el suyo propio, así ambos pueden estar conectados a la vez.</div>
-        </div>
-        <div class="card">
-          <h2>Usuarios locales</h2>
-          <p class="lead">Perfiles de guardado y nombres visibles dentro del juego. Cada uno guarda su partida por separado (máximo 8).</p>
-          <div class="usercards" id="userCards"></div>
-          <div class="useradd">
-            <input id="newUser" maxlength="31" autocomplete="off" placeholder="Nombre del nuevo usuario">
-            <button class="btn accent small" id="btnAddUser">Añadir usuario</button>
-          </div>
-          <div class="callout">Al eliminar un usuario también se borra su carpeta de guardado. Si no queda ninguno, el juego creará un perfil por defecto al arrancar.</div>
         </div>
       </section>
 
       <section class="view" id="view-account">
-        <div class="grid">
-          <div class="card">
-            <h2>Cuenta del servidor</h2>
-            <p class="lead">Opcional. Sirve para rankings, DataStore y baneos persistentes. La contraseña solo se guarda en este equipo si activas «Recordar».</p>
-            <div class="kv" style="margin-top:14px">
-              <div class="item"><span class="k">Estado</span><span class="v" id="accountStatus">Sin iniciar</span></div>
-              <div class="item"><span class="k">PID de cuenta</span><span class="v mono" id="accountPid">—</span></div>
-            </div>
-            <div class="fields" style="grid-template-columns:1fr">
-              <div class="field"><label>Usuario</label><input id="accUser" autocomplete="off" placeholder="usuario"></div>
-              <div class="field"><label>Contraseña</label><input id="accPass" type="password" autocomplete="off" placeholder="••••••••"></div>
-              <div class="field"><label>Nickname (solo al crear cuenta)</label><input id="accNick" autocomplete="off" placeholder="Nickname visible"></div>
-            </div>
-            <label class="row" style="margin-top:12px;gap:8px;cursor:pointer;align-items:center">
-              <input id="accRemember" type="checkbox" style="width:auto;flex:0 0 auto;accent-color:var(--accent)">
-              <span class="small muted">Recordar usuario y contraseña en este dispositivo (se guarda en local)</span>
-            </label>
-            <div class="row" style="margin-top:15px">
-              <button class="btn accent" id="btnLogin">Iniciar sesión</button>
-              <button class="btn" id="btnRegister">Crear cuenta</button>
-              <button class="btn danger" id="btnLogout">Cerrar sesión</button>
-            </div>
-            <div class="probe" id="accountMsg"></div>
+        <div class="card">
+          <h2>Cuenta del servidor</h2>
+          <p class="lead">Opcional. Rankings, nube y sesión persistente.</p>
+          <div class="kv">
+            <div class="item"><span class="k">Estado</span><span class="v" id="accountStatus">Sin iniciar</span></div>
+            <div class="item"><span class="k">PID de cuenta</span><span class="v mono" id="accountPid">—</span></div>
           </div>
-          <div class="card">
-            <h2>Cuentas y dispositivos</h2>
-            <p class="lead">Una cuenta del servidor solo puede tener una sesión activa. Para jugar a la vez en PC y teléfono:</p>
-            <div class="kv">
-              <div class="item"><span class="k">Opción 1</span><span class="v">Sin cuenta: cada dispositivo usa su PID genérico único.</span></div>
-              <div class="item"><span class="k">Opción 2</span><span class="v">Dos cuentas distintas, una en cada dispositivo.</span></div>
-            </div>
-            <div class="callout" style="margin-top:16px">El servidor registra un aviso en el log si detecta dos conexiones con el mismo PID: la segunda reemplaza a la primera.</div>
+          <div class="fields" style="grid-template-columns:1fr">
+            <div class="field"><label>Usuario</label><input id="accUser" autocomplete="off" placeholder="usuario"></div>
+            <div class="field"><label>Contraseña</label><input id="accPass" type="password" autocomplete="off" placeholder="••••••••"></div>
+            <div class="field"><label>Nickname (al crear cuenta)</label><input id="accNick" autocomplete="off" placeholder="Nickname visible"></div>
           </div>
+          <label class="checkrow"><input id="accRemember" type="checkbox"><span>Recordar sesión en este dispositivo</span></label>
+          <div class="row">
+            <button class="btn accent" id="btnLogin">Iniciar sesión</button>
+            <button class="btn" id="btnRegister">Crear cuenta</button>
+            <button class="btn danger" id="btnLogout">Cerrar sesión</button>
+          </div>
+          <div class="probe" id="accountMsg"></div>
+          <div class="note">Una sola sesión activa por cuenta. Sin cuenta se usa un PID local único por dispositivo.</div>
         </div>
       </section>
 
       <section class="view" id="view-install">
         <div class="card">
-          <h2>Instalar Persona 4 Arena Ultimax</h2>
-          <p class="lead">Necesitas tu ROM base (<span class="mono">.nsp</span> o <span class="mono">.xci</span>), la actualización <strong>1.0.2</strong> y tu archivo <span class="mono">prod.keys</span>. El launcher importa, recompila y traduce los shaders mostrando el progreso.</p>
+          <h2>Instalar juego</h2>
+          <p class="lead">Necesitas ROM base, actualización 1.0.2 y prod.keys.</p>
           <div class="kv">
             <div class="item"><span class="k">Estado</span><span class="v" id="installStatus">—</span></div>
-            <div class="item"><span class="k">Última ROM</span><span class="v mono small" id="installRom">—</span></div>
-            <div class="item"><span class="k">Última actualización</span><span class="v mono small" id="installUpdate">—</span></div>
-            <div class="item"><span class="k">Últimas claves</span><span class="v mono small" id="installKeys">—</span></div>
+            <div class="item"><span class="k">ROM</span><span class="v mono small" id="installRom">—</span></div>
+            <div class="item"><span class="k">Actualización</span><span class="v mono small" id="installUpdate">—</span></div>
+            <div class="item"><span class="k">Claves</span><span class="v mono small" id="installKeys">—</span></div>
           </div>
-          <div class="row" style="margin-top:16px">
-            <button class="btn accent" data-action="install">Instalar / Reinstalar juego</button>
-            <button class="btn" data-action="deps">Instalar dependencias (sudo)</button>
+          <div class="row">
+            <button class="btn accent" data-action="install">Instalar / Reinstalar</button>
+            <button class="btn" data-action="deps">Dependencias (sudo)</button>
             <button class="btn" id="btnLog2">Ver registro</button>
           </div>
-          <div class="callout">La instalación usa bastante CPU y disco (~15 GB) y puede tardar varios minutos. Se pedirá tu contraseña de administrador solo si faltan dependencias del sistema.</div>
+          <div class="note">Usa CPU y disco (~15 GB); puede tardar varios minutos.</div>
         </div>
       </section>
 
       <section class="view" id="view-build">
         <div class="card">
-          <h2>Compilar de nuevo</h2>
-          <p class="lead">Recompila el port con el código actual. Si todavía no está preparado el juego, se ofrece instalarlo primero.</p>
+          <h2>Compilar</h2>
+          <p class="lead">Recompila el port con el código actual.</p>
           <div class="kv">
-            <div class="item"><span class="k">Motor</span><span class="v" id="buildStatus">—</span></div>
+            <div class="item"><span class="k">Estado</span><span class="v" id="buildStatus">—</span></div>
             <div class="item"><span class="k">Ejecutable</span><span class="v mono small" id="buildExe">—</span></div>
           </div>
-          <div class="row" style="margin-top:16px">
+          <div class="row">
             <button class="btn accent" data-action="build">Compilar de nuevo</button>
-            <button class="btn" data-action="deps">Instalar dependencias</button>
+            <button class="btn" data-action="deps">Dependencias</button>
             <button class="btn" id="btnLog3">Ver registro</button>
           </div>
-          <div class="callout">El progreso se muestra en una ventana nativa y queda guardado en <span class="mono" id="logPath">private/p4au/launcher_install.log</span>.</div>
+          <div class="note">Registro: <span class="mono" id="logPath">private/p4au/launcher_install.log</span></div>
         </div>
       </section>
 
       <section class="view" id="view-graphics">
         <div class="card">
-          <div class="row" style="align-items:flex-start">
-            <div style="flex:1;min-width:0">
-              <h2>Configuración gráfica</h2>
-              <p class="lead">Ajusta el coste gráfico para PCs menos potentes, como el modo rendimiento de Android. Se aplica al siguiente inicio del juego; la interfaz no se reescala.</p>
+          <div class="row" style="margin-top:0;justify-content:space-between;align-items:flex-start">
+            <div>
+              <h2>Rendimiento</h2>
+              <p class="lead">Ajustes gráficos para este PC.</p>
             </div>
             <span class="pill wait" id="graphicsCurrentPill">100% · Alta · FPS</span>
           </div>
-          <div class="fields" style="grid-template-columns:1fr">
+          <div class="fields">
             <div class="field">
-              <label>Escala de render 3D (escena)</label>
+              <label>Escala de render 3D</label>
               <select id="selSceneScale">
-                <option value="1.0">100% · calidad completa (original 1280x768)</option>
+                <option value="1.0">100% · original</option>
                 <option value="0.75">75% · equilibrado</option>
-                <option value="0.5">50% · rendimiento (recomendado en GPUs integradas)</option>
+                <option value="0.5">50% · rendimiento</option>
               </select>
             </div>
             <div class="field">
-              <label>Calidad gráfica 3D (LOD de texturas)</label>
+              <label>Calidad 3D</label>
               <select id="selGraphics">
-                <option value="high">Alta · sin sesgo (original)</option>
-                <option value="medium">Media · LOD +0.5</option>
-                <option value="low">Baja · LOD +1.0 (más rendimiento)</option>
+                <option value="high">Alta · original</option>
+                <option value="medium">Media</option>
+                <option value="low">Baja</option>
               </select>
             </div>
           </div>
-          <div class="callout" id="graphicsHint">100% mantiene la resolución original del render 3D (1280x768). 75% y 50% reducen solo la resolución interna del 3D; la interfaz sigue nítida.</div>
-          <label class="checkrow"><input type="checkbox" id="chkOptMode"><span><b>Modo de optimización</b> (PC lento / GPU integrada): 50 %, LOD bajo, sin bloom/sombras, frame skip automático y sin contador de FPS</span></label>
-          <label class="checkrow"><input type="checkbox" id="chkShowFps"><span>Mostrar contador de FPS en pantalla (al apagarlo también se evita el present pass)</span></label>
-          <label class="checkrow"><input type="checkbox" id="chkFullscreen"><span>Iniciar en pantalla completa (F11 lo alterna en juego)</span></label>
-          <div class="row" style="margin-top:16px">
-            <button class="btn accent" id="btnSaveGraphics">Guardar configuración</button>
-            <button class="btn" id="btnResetGraphics">Restaurar valores originales</button>
+          <label class="checkrow"><input type="checkbox" id="chkOptMode"><span><b>Modo optimización</b> · 50 %, LOD bajo, sin bloom/sombras, sin FPS</span></label>
+          <label class="checkrow"><input type="checkbox" id="chkShowFps"><span>Mostrar contador de FPS</span></label>
+          <label class="checkrow"><input type="checkbox" id="chkFullscreen"><span>Pantalla completa (F11 en juego)</span></label>
+          <div class="note" id="graphicsHint">100% mantiene la resolución original del render 3D.</div>
+          <div class="row">
+            <button class="btn accent" id="btnSaveGraphics">Guardar</button>
+            <button class="btn" id="btnResetGraphics">Restaurar</button>
           </div>
-          <div class="callout">También se pueden probar variables <span class="mono">NX_*</span> avanzadas en <span class="mono">config.txt</span> dentro de <span class="mono">private/p4au</span> (se leen al iniciar; lo guardado aquí tiene prioridad).</div>
         </div>
         <div class="card">
-          <h2>Perfiles rápidos</h2>
-          <p class="lead">Un clic ajusta escala, calidad y FPS para probar rendimiento en tu PC.</p>
+          <h2>Perfiles</h2>
           <div class="presets">
-            <button class="preset" data-graphics-preset="quality"><b>Calidad original</b><span>100% · LOD alta · FPS activado. Aspecto original.</span></button>
-            <button class="preset" data-graphics-preset="balanced"><b>Equilibrado</b><span>75% · LOD media · FPS activado. Buen compromiso para PCs modestos.</span></button>
-            <button class="preset" data-graphics-preset="performance"><b>Rendimiento</b><span>50% · LOD alta · FPS desactivado. Para GPUs integradas o portátiles.</span></button>
-            <button class="preset" data-graphics-preset="optimization"><b>Optimización</b><span>Modo de optimización: 50% · LOD baja · sin bloom/sombras · frame skip automático · sin FPS. Para PCs lentos.</span></button>
+            <button class="preset" data-graphics-preset="quality"><b>Calidad</b><span>100% · Alta · FPS</span></button>
+            <button class="preset" data-graphics-preset="balanced"><b>Equilibrado</b><span>75% · Media · FPS</span></button>
+            <button class="preset" data-graphics-preset="performance"><b>Rendimiento</b><span>50% · Alta · sin FPS</span></button>
+            <button class="preset" data-graphics-preset="optimization"><b>Optimización</b><span>50% · Baja · sin FPS</span></button>
           </div>
         </div>
         <div class="card">
-          <h2>Música personalizada (OST)</h2>
-          <p class="lead">Añade tus MP3/WAV/HCA como pistas seleccionables en <b>Opciones → Sonido e idioma → Música del menú principal</b> y en el selector de música de combate, sin modificar ni borrar los BGM originales. Los .hca conservan su loop interno. En online la pista se comparte con el rival por P2P.</p>
-          <label class="checkrow"><input type="checkbox" id="chkOstEnabled"><span>Activar OST personalizado (carpeta <span class="mono">custom_ost</span>)</span></label>
-          <div class="row" style="margin-top:14px">
+          <h2>OST personalizado</h2>
+          <p class="lead">Pistas MP3/WAV/HCA como opciones extra en el juego.</p>
+          <label class="checkrow"><input type="checkbox" id="chkOstEnabled"><span>Activar OST personalizado</span></label>
+          <div class="row">
             <button class="btn small" id="btnOpenOst">Abrir carpeta OST</button>
           </div>
-          <div class="callout">Añade archivos <span class="mono">.mp3</span>, <span class="mono">.wav</span> o <span class="mono">.hca</span> a <span class="mono" id="ostFolder">private/p4au/custom_ost</span>. Cada pista aparece como una opción extra en los selectores de música del juego (hasta 86 pistas; el orden se puede fijar en <span class="mono">playlist.txt</span>). Los .hca de CRI se decodifican directamente respetando su chunk de loop. El volumen se ajusta dentro del juego en <b>Opciones → Sonido e idioma → Volumen del OST</b> y se guarda en <span class="mono">custom_ost/volume.txt</span>; si no existe, <span class="mono">NX_OST_VOLUME</span> (0–100) actúa como valor inicial. Opcional: <span class="mono">NX_OST_HCA_KEY</span> / <span class="mono">custom_ost/hca_key.txt</span> para HCA cifrados con otra clave.</div>
+          <div class="note">Carpeta: <span class="mono" id="ostFolder">private/p4au/custom_ost</span> · volumen dentro del juego en Sonido e idioma.</div>
         </div>
       </section>
     </div>
@@ -487,12 +435,10 @@ function render(s){
   $('#sideDot').className = 'dot ' + (installed ? 'ok' : 'bad');
   $('#sideStatus').textContent = installed ? 'Juego instalado' : 'Juego no instalado';
   $('#sideServer').textContent = s.server || 'Servidor sin configurar';
-  $('#chipServer').innerHTML = 'Servidor <b>' + esc(s.server || '—') + '</b>';
-  $('#chipPid').innerHTML = 'PID <b>' + esc(effectivePid || '—') + '</b>';
-  $('#heroTitle').textContent = installed ? 'Listo para la pelea.' : 'Prepara el juego.';
+  $('#heroTitle').textContent = installed ? 'Listo para jugar' : 'Prepara el juego';
   $('#heroText').textContent = installed
     ? 'Servidor NEX ' + (s.server || '—') + ' · Entra al menú RED y busca partida en Combate contra jugador.'
-    : 'Instala el juego desde tu ROM y prod.keys para empezar a jugar en línea.';
+    : 'Instala el juego desde tu ROM y prod.keys para empezar.';
   $('#btnPlay').disabled = !installed;
   $('#btnPlay').textContent = installed ? 'JUGAR' : 'Juego no instalado';
   $('#btnPlayInstall').classList.toggle('hidden', installed);
@@ -500,11 +446,10 @@ function render(s){
   $('#gamePill').className = 'pill ' + (installed ? 'ok' : 'bad');
   $('#homeServer').textContent = s.server || '—';
   $('#homeNncs').textContent = (s.nncs1 || '—') + ' / ' + (s.nncs2 || '—');
-  $('#homeMotd').textContent = s.motd || 'Sin datos todavía';
+  $('#homeMotd').textContent = s.motd || '—';
   $('#homeUser').textContent = s.user_name || '—';
   $('#homePid').textContent = effectivePid || '—';
   $('#homeAccount').textContent = hasAcct ? (acct.nickname || acct.username || 'Cuenta activa') : 'Sin iniciar';
-  $('#gameInfo').textContent = installed ? ('Ejecutable listo en ' + (s.game_exe || '')) : 'El juego todavía no está instalado. Puedes instalarlo desde la pestaña Instalar.';
   setVal('#inServer', s.server || '');
   setVal('#inNncs1', s.nncs1 || '');
   setVal('#inNncs2', s.nncs2 || '');
@@ -543,7 +488,7 @@ function render(s){
     '<span class="usercard ' + (i === s.user_index ? 'active' : '') + '">' +
     '<button class="userselect" data-user="' + i + '"><span>' + (i + 1) + '</span> ' + esc(u) + '</button>' +
     '<button class="userdel" data-del="' + i + '" title="Eliminar usuario">✕</button></span>').join('');
-  $('#userCards').innerHTML = cards || '<span class="muted small">Sin usuarios locales: añade uno abajo o el juego creará uno por defecto.</span>';
+  $('#userCards').innerHTML = cards || '<span class="muted small">Sin usuarios locales.</span>';
   $$('#userCards [data-user]').forEach(b => b.onclick = () => selectUser(Number(b.dataset.user)));
   $$('#userCards [data-del]').forEach(b => b.onclick = (e) => { e.stopPropagation(); deleteUser(Number(b.dataset.del)); });
   $('#btnAddUser').disabled = (s.users || []).length >= (s.max_users || 8);
@@ -560,8 +505,7 @@ function goto(view){
   $$('.nav button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
   const names = {home:'Inicio', online:'Online', account:'Cuenta', install:'Instalar', build:'Compilar', graphics:'Gráficos'};
-  const subs = {home:'Panel principal', online:'Servidor y PID', account:'Cuenta opcional', install:'ROM + update 1.0.2 + prod.keys', build:'Recompilar', graphics:'Rendimiento y calidad'};
-  $('#crumb').innerHTML = esc(names[view] || 'Inicio') + ' <span>' + esc(subs[view] || '') + '</span>';
+  $('#crumb').textContent = names[view] || 'Inicio';
   $('.content').scrollTop = 0;
 }
 $$('.nav button').forEach(b => b.onclick = () => goto(b.dataset.view));
@@ -585,8 +529,6 @@ async function doProbe(button, target){
 }
 $('#btnHomeProbe').onclick = () => doProbe($('#btnHomeProbe'), $('#homeProbe'));
 $('#btnProbe').onclick = () => doProbe($('#btnProbe'), $('#onlineProbe'));
-$('#btnHomePanel').onclick = () => openPanel();
-$('#btnPanel').onclick = () => openPanel();
 $('#btnPanel2').onclick = () => openPanel();
 async function openPanel(){
   const r = await api('/api/panel', {method:'POST', body:'{}'});
@@ -625,13 +567,13 @@ $('#btnCloudRestore').onclick = () => cloudAction('cloud_restore');
 let friendsLoading = false;
 function friendRow(item, kind){
   const name = esc(item.name || item.username || item.pid);
-  const online = item.online ? ' · <span style="color:var(--ok,#5fd38d)">online</span>' : '';
+  const online = item.online ? ' · <span style="color:var(--green)">online</span>' : '';
   const pid = esc(item.pid);
   let btn = '';
   if (kind === 'incoming') btn = `<button class="btn small accent" data-fa="accept" data-pid="${pid}">Aceptar</button> <button class="btn small" data-fa="deny" data-pid="${pid}">Rechazar</button>`;
   else if (kind === 'outgoing') btn = `<button class="btn small" data-fa="cancel" data-pid="${pid}">Cancelar</button>`;
   else btn = `<button class="btn small" data-fa="remove" data-pid="${pid}">Quitar</button>`;
-  return `<div class="row" style="align-items:center;gap:8px;padding:6px 0"><span style="flex:1">${name}${online} <span class="mono muted small">${esc(item.username || '')}</span></span>${btn}</div>`;
+  return `<div class="row" style="align-items:center;gap:8px;padding:5px 0;margin-top:0"><span style="flex:1">${name}${online} <span class="mono muted small">${esc(item.username || '')}</span></span>${btn}</div>`;
 }
 function friendSection(title, items, kind){
   if (!items || !items.length) return `<div class="small muted" style="margin:4px 0">${title}: —</div>`;
@@ -696,12 +638,12 @@ function updateGraphicsSummary(){
   if (pill) pill.textContent = opt ? 'Optimización · 50% · Baja · sin FPS' : ((scaleNames[scale] || scale) + ' · ' + (qualNames[quality] || quality) + (fps ? ' · FPS' : ' · sin FPS'));
   const hint = $('#graphicsHint');
   if (hint) hint.textContent = opt
-    ? 'Modo de optimización: activa NX_OPTIMIZED=1 (render 3D al 50 %, LOD bajo, sin bloom/sombras, frame skip automático y sin overlay de FPS). Desactívalo para ajustar los NX_* individualmente.'
+    ? 'Modo optimización: 50 %, LOD bajo, sin bloom/sombras, frame skip automático y sin contador de FPS.'
     : (scale === '1.0'
-      ? '100% mantiene la resolución original del render 3D (1280x768). La interfaz sigue nítida.'
+      ? '100% mantiene la resolución original del render 3D.'
       : (scale === '0.75'
-        ? '75% reduce la resolución interna del render 3D al 75% (como el modo equilibrado de Android). La interfaz sigue nítida.'
-        : '50% reduce la resolución interna del render 3D a la mitad (como el modo rendimiento de Android). La interfaz sigue nítida.'));
+        ? '75% reduce la resolución interna del render 3D al 75%.'
+        : '50% reduce la resolución interna del render 3D a la mitad.'));
 }
 
 async function saveGraphics(reset){
@@ -868,7 +810,7 @@ async function showLog(){
   $('#modalBody').textContent = r.text || 'Todavía no hay registro.';
   $('#modal').classList.add('show');
 }
-$('#btnLog').onclick = showLog; $('#btnLog2').onclick = showLog; $('#btnLog3').onclick = showLog;
+$('#btnLog2').onclick = showLog; $('#btnLog3').onclick = showLog;
 $('#modalClose').onclick = () => $('#modal').classList.remove('show');
 $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').classList.remove('show'); };
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#modal').classList.remove('show'); });
