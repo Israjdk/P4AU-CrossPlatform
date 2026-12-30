@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -76,13 +77,15 @@ public class Launcher extends Activity {
     static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5, PICK_UPDATE = 6,
             PICK_OST = 7;
 
-    static final int BG = Color.rgb(15, 17, 21);
-    static final int CARD = Color.rgb(22, 25, 32);
-    static final int CARD_STROKE = Color.rgb(38, 43, 53);
-    static final int CHIP = Color.rgb(32, 37, 47);
-    static final int ACCENT = Color.rgb(221, 179, 71);
-    static final int TEXT = Color.rgb(232, 234, 240);
-    static final int MUTED = Color.rgb(153, 161, 179);
+    // Midnight Channel (fusion 4 + 2): deep indigo background, purple cards, red primary and blue secondary.
+    static final int BG = Color.rgb(16, 16, 42);
+    static final int CARD = Color.rgb(22, 18, 43);
+    static final int CARD_STROKE = Color.rgb(48, 38, 78);
+    static final int CHIP = Color.rgb(37, 29, 66);
+    static final int ACCENT = Color.rgb(226, 75, 90);
+    static final int BLUE = Color.rgb(98, 183, 255);
+    static final int TEXT = Color.rgb(240, 237, 248);
+    static final int MUTED = Color.rgb(154, 148, 184);
 
     static final String[] RES_VALUES = {"480p", "540p", "600p", "720p", "1080p"};
     static final String[] RES_LABELS = {"480p", "540p", "600p", "720p", "1080p"};
@@ -125,6 +128,12 @@ public class Launcher extends Activity {
     SeekBar touchOpacityBar;
     TextView touchOpacityValue;
     TextView ostSummary;
+    TextView zenServer, zenPlayer, zenGame;
+    ScrollView mainScroll;
+    LinearLayout[] pages;
+    LinearLayout[] dockItems;
+    TextView[] dockIcons, dockLabels;
+    int currentPage = 0;
 
     public static boolean isSpanish() {
         return Locale.getDefault().getLanguage().equals("es");
@@ -1222,7 +1231,7 @@ public class Launcher extends Activity {
         b.setAllCaps(false);
         b.setTextSize(13.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setTextColor(primary ? Color.rgb(23, 24, 29) : TEXT);
+        b.setTextColor(primary ? Color.rgb(255, 248, 240) : TEXT);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setMinHeight(dp(38));
@@ -1236,17 +1245,30 @@ public class Launcher extends Activity {
 
     void styleChip(Button b, boolean selected) {
         b.setBackground(rounded(selected ? ACCENT : CHIP, dp(10)));
-        b.setTextColor(selected ? Color.rgb(23, 24, 29) : TEXT);
+        b.setTextColor(selected ? Color.rgb(255, 248, 240) : TEXT);
     }
 
-    void styleTab(Button b, boolean selected) {
-        b.setBackground(rounded(selected ? CHIP : Color.TRANSPARENT, dp(8)));
-        b.setTextColor(selected ? TEXT : MUTED);
-        b.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+    void styleDock(int active) {
+        if (dockItems == null) return;
+        for (int i = 0; i < dockItems.length; i++) {
+            boolean sel = i == active;
+            dockItems[i].setBackground(rounded(sel ? CHIP : Color.TRANSPARENT, dp(10)));
+            dockIcons[i].setTextColor(sel ? ACCENT : MUTED);
+            dockLabels[i].setTextColor(sel ? TEXT : MUTED);
+        }
+    }
+
+    void selectPage(int idx) {
+        if (pages == null || idx < 0 || idx >= pages.length) return;
+        currentPage = idx;
+        for (int i = 0; i < pages.length; i++)
+            pages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+        styleDock(idx);
+        if (mainScroll != null) mainScroll.scrollTo(0, 0);
     }
 
     TextView sectionTitle(String text) {
-        TextView v = labelView(text.toUpperCase(Locale.ROOT), 11, MUTED);
+        TextView v = labelView(text.toUpperCase(Locale.ROOT), 11, BLUE);
         v.setTypeface(Typeface.DEFAULT_BOLD);
         v.setLetterSpacing(0.08f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1352,6 +1374,8 @@ public class Launcher extends Activity {
         final Switch sw = new Switch(this);
         sw.setText("");
         sw.setShowText(false);
+        sw.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        sw.setTrackTintList(ColorStateList.valueOf(CARD_STROKE));
         sw.setChecked((config.containsKey(key) ? config.get(key) : defaultValue).equals(onValue));
         sw.setTextColor(TEXT);
         sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -2035,27 +2059,29 @@ public class Launcher extends Activity {
     void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[] {Color.rgb(23, 17, 49), Color.rgb(16, 16, 42), Color.rgb(27, 15, 45)}));
 
         // Fixed header: title/status on the left, Play on the right.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(20), dp(14), dp(20), dp(12));
+        header.setPadding(dp(22), dp(10), dp(22), dp(10));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = labelView("P4AU", 20, TEXT);
+        TextView title = labelView("P4AU", 22, TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLetterSpacing(0.08f);
         titles.addView(title);
         status = labelView("", 12, MUTED);
-        status.setPadding(0, dp(3), dp(14), 0);
+        status.setPadding(0, dp(2), dp(14), 0);
         status.setMaxLines(1);
         status.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         titles.addView(status);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         play = button(t("Jugar", "Play"), true);
         play.setTextSize(15);
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(150), dp(44));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(150), dp(42));
         playLp.setMargins(dp(16), 0, 0, 0);
         header.addView(play, playLp);
         play.setOnClickListener(new View.OnClickListener() {
@@ -2066,71 +2092,81 @@ public class Launcher extends Activity {
         });
         root.addView(header);
 
+        // Midnight Channel/One-Screen Zen fusion: red-to-blue divider, no tabs, fixed bottom dock.
         View divider = new View(this);
-        divider.setBackgroundColor(CARD_STROKE);
-        root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        divider.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {ACCENT, BLUE}));
+        root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
 
         float widthDp = getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density;
         int sidePad = dp((int) Math.max(14f, (widthDp - 760f) / 2f));
 
-        // Tabs keep the main actions visible without a long vertical scroll.
-        final ScrollView[] scrollRef = new ScrollView[1];
-        final LinearLayout[] pages = new LinearLayout[5];
-        final Button[] tabs = new Button[5];
-        LinearLayout tabBar = new LinearLayout(this);
-        tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setPadding(sidePad, dp(6), sidePad, dp(6));
-        tabBar.setBackgroundColor(BG);
-        String[] tabNames = {t("Jugar", "Play"), "Online", t("Ajustes", "Settings"),
-                t("Táctil", "Touch"), t("Sistema", "System")};
-        for (int i = 0; i < tabs.length; i++) {
-            final int idx = i;
-            Button tb = button(tabNames[i], false);
-            tb.setMinHeight(dp(34));
-            tb.setPadding(dp(8), dp(6), dp(8), dp(6));
-            tb.setTextSize(12);
-            styleTab(tb, i == 0);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            tlp.setMargins(dp(2), 0, dp(2), 0);
-            tb.setLayoutParams(tlp);
-            tb.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    for (int j = 0; j < pages.length; j++) {
-                        pages[j].setVisibility(j == idx ? View.VISIBLE : View.GONE);
-                        styleTab(tabs[j], j == idx);
-                    }
-                    if (scrollRef[0] != null) scrollRef[0].scrollTo(0, 0);
-                }
-            });
-            tabs[i] = tb;
-            tabBar.addView(tb);
-        }
-        root.addView(tabBar);
-        View tabDivider = new View(this);
-        tabDivider.setBackgroundColor(CARD_STROKE);
-        root.addView(tabDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
-        scrollRef[0] = scroll;
+        mainScroll = scroll;
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(sidePad, dp(6), sidePad, dp(22));
+        content.setPadding(sidePad, dp(10), sidePad, dp(10));
+        pages = new LinearLayout[5];
         for (int i = 0; i < pages.length; i++) {
             pages[i] = page();
             content.addView(pages[i]);
         }
         pages[0].setVisibility(View.VISIBLE);
         scroll.addView(content);
-        LinearLayout playPage = pages[0];
+
+        LinearLayout homePage = pages[0];
         LinearLayout onlinePage = pages[1];
         LinearLayout settingsPage = pages[2];
         LinearLayout touchPage = pages[3];
         LinearLayout systemPage = pages[4];
 
-        // ---- Juego ----
-        playPage.addView(sectionTitle(t("Juego", "Game")));
+        // ---- Inicio: One-Screen Zen ----
+        LinearLayout zenRow = new LinearLayout(this);
+        zenRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams zenRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(176));
+        zenRow.setLayoutParams(zenRowLp);
+        String[] zenTitles = {t("SERVIDOR", "SERVER"), t("JUGADOR", "PLAYER"), t("JUEGO", "GAME")};
+        TextView[] zenValues = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            LinearLayout zc = card();
+            LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            zlp.setMargins(i == 0 ? 0 : dp(5), 0, i == 2 ? 0 : dp(5), 0);
+            zc.setLayoutParams(zlp);
+            View stripe = new View(this);
+            stripe.setBackgroundColor(i == 1 ? ACCENT : BLUE);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(2));
+            slp.bottomMargin = dp(10);
+            zc.addView(stripe, slp);
+            TextView zh = labelView(zenTitles[i], 11, i == 1 ? ACCENT : BLUE);
+            zh.setTypeface(Typeface.DEFAULT_BOLD);
+            zh.setLetterSpacing(0.08f);
+            zc.addView(zh);
+            TextView zv = labelView("—", 14, TEXT);
+            zv.setLineSpacing(dp(3), 1.0f);
+            zv.setPadding(0, dp(8), 0, 0);
+            zc.addView(zv);
+            zenValues[i] = zv;
+            final int target = i == 2 ? 4 : 1;
+            zc.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { selectPage(target); }
+            });
+            zenRow.addView(zc);
+        }
+        zenServer = zenValues[0];
+        zenPlayer = zenValues[1];
+        zenGame = zenValues[2];
+        homePage.addView(zenRow);
+        TextView zenHint = labelView(t("Toca una tarjeta o usa la barra inferior.",
+                "Tap a card or use the bottom bar."), 11, MUTED);
+        zenHint.setPadding(dp(4), dp(10), 0, 0);
+        homePage.addView(zenHint);
+
+        // ---- Juego (sistema) ----
+        systemPage.addView(sectionTitle(t("Juego", "Game")));
         LinearLayout gameCard = card();
         gameSummary = new TextView(this);
         addSummaryRow(gameCard, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), gameSummary,
@@ -2147,7 +2183,7 @@ public class Launcher extends Activity {
                 t("Elegir", "Choose"), new View.OnClickListener() {
                     @Override public void onClick(View v) { pick(PICK_KEYS, "*/*", true); }
                 });
-        playPage.addView(gameCard);
+        systemPage.addView(gameCard);
 
         // ---- Rendimiento ----
         settingsPage.addView(sectionTitle(t("Rendimiento", "Performance")));
@@ -2155,6 +2191,8 @@ public class Launcher extends Activity {
         final Switch psw = new Switch(this);
         psw.setText("");
         psw.setShowText(false);
+        psw.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        psw.setTrackTintList(ColorStateList.valueOf(CARD_STROKE));
         perfSwitch = psw;
         psw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
@@ -2446,11 +2484,71 @@ public class Launcher extends Activity {
                         "Version " + APP_VERSION + " · detects and downloads new GitHub releases."), updateAppBtn);
         systemPage.addView(sysCard);
 
-        LinearLayout rootWrap = new LinearLayout(this);
-        rootWrap.setOrientation(LinearLayout.VERTICAL);
-        rootWrap.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        root.addView(rootWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        View dockDivider = new View(this);
+        dockDivider.setBackgroundColor(CARD_STROKE);
+        root.addView(dockDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.HORIZONTAL);
+        dock.setBackgroundColor(Color.rgb(18, 16, 44));
+        dock.setPadding(sidePad, dp(5), sidePad, dp(5));
+        String[] dockIconsText = {"◇", "◎", "⚙", "✥", "▣"};
+        String[] dockLabelsText = {t("Inicio", "Home"), "Online", t("Ajustes", "Settings"),
+                t("Táctil", "Touch"), t("Sistema", "System")};
+        dockItems = new LinearLayout[5];
+        dockIcons = new TextView[5];
+        dockLabels = new TextView[5];
+        for (int i = 0; i < 5; i++) {
+            final int idx = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(4), dp(4), dp(4), dp(4));
+            item.setClickable(true);
+            TextView ic = labelView(dockIconsText[i], 17, MUTED);
+            ic.setGravity(Gravity.CENTER);
+            TextView lb = labelView(dockLabelsText[i], 11, MUTED);
+            lb.setGravity(Gravity.CENTER);
+            lb.setPadding(0, dp(2), 0, 0);
+            item.addView(ic);
+            item.addView(lb);
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { selectPage(idx); }
+            });
+            dockItems[i] = item;
+            dockIcons[i] = ic;
+            dockLabels[i] = lb;
+            dock.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        root.addView(dock, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        styleDock(0);
         setContentView(root);
+    }
+
+    void updateZenCards() {
+        if (zenServer == null || zenPlayer == null || zenGame == null) return;
+        String server = prefs().getString("nex_server", DEFAULT_NEX_SERVER).trim();
+        String nncs = prefs().getString("nex_nncs1", DEFAULT_NEX_NNCS).trim();
+        zenServer.setText((server.isEmpty() ? t("Sin configurar", "Not configured") : "NEX " + server)
+                + "\nNNCS " + nncs);
+        List<LocalUser> users = readLocalUsers();
+        String user = users.isEmpty() ? t("Por defecto", "Default")
+                : users.get(selectedLocalUserIndex(users)).nick;
+        String accPid = prefs().getString("nex_account_pid", "").trim();
+        String accNick = prefs().getString("nex_account_nickname", "").trim();
+        String accUser = prefs().getString("nex_account_username", "").trim();
+        String pid = accPid.isEmpty() ? localPid() : accPid;
+        zenPlayer.setText(t("Usuario ", "User ") + user + "\nPID " + pid
+                + "\n" + (accPid.isEmpty() ? t("Cuenta sin iniciar", "Not signed in")
+                        : t("Cuenta ", "Account ") + (accNick.isEmpty() ? accUser : accNick)));
+        String gn = gameName();
+        boolean data = hasData();
+        zenGame.setText((data ? t("Datos listos", "Data ready") : t("Sin datos", "No data"))
+                + "\n" + (gn == null || gn.isEmpty() ? t("Sin archivo", "No file") : gn)
+                + "\nUpdate " + (updateUri() == null ? "—" : "OK")
+                + " · Keys " + (hasKeys() ? "OK" : "—"));
     }
 
     boolean cloudGameRunning = false;
@@ -2633,6 +2731,7 @@ public class Launcher extends Activity {
                 String tok = cloudToken();
                 if (lastFriendsToken == null || !lastFriendsToken.equals(tok)) refreshFriendsSummary();
             }
+            updateZenCards();
             showDriver();
         } finally {
             updatingUi = false;
