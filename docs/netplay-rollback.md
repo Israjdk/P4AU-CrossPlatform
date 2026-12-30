@@ -16,8 +16,10 @@ inputs por UDP P2P con el rival y el runtime añade predicción + rebobinado sob
 1. Ambos jugadores usan la misma versión (v1.3.2 o superior) y entran al online RED con normalidad desde el
    launcher (`Jugar` → menú RED del juego).
 2. Lobby, matchmaking, selección y transición los gestiona el servidor NEX privado como siempre.
-3. Con el rollback activado —interruptor **Rollback RED (pruebas)** en Online del launcher o `NX_RED_ROLLBACK=1`—,
-   al empezar el combate el runtime detecta los paquetes de inputs del juego y activa el rollback.
+3. El rollback integrado está **desactivado por ahora** en los launchers (Linux/PC y Android fuerzan
+   `NX_RED_ROLLBACK=0`); los combates usan la conexión normal del juego. Para pruebas de desarrollo se puede lanzar
+   el binario directamente con `NX_RED_ROLLBACK=1`, y al empezar el combate el runtime detecta los paquetes de
+   inputs del juego y activa el rollback.
    En la parte inferior central de la imagen aparece el HUD azul `PING NNMS ROLLBACK NF`, solo durante los combates
    online RED:
    - `NN` = RTT medido con el canal de ping del OST (ms; `--MS` mientras llega la primera medida).

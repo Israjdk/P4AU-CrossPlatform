@@ -2332,10 +2332,6 @@ public class Launcher extends Activity {
                 t("Usuarios", "Users"), new View.OnClickListener() {
                     @Override public void onClick(View v) { configureUsers(); }
                 });
-        addSwitch(onlineCard, t("Rollback RED (pruebas)", "RED rollback (testing)"),
-                t("Activa el motor de rollback dentro de los combates online RED. Déjalo desactivado para jugar sin rollback; actívalo para probar estabilidad en partida.",
-                        "Enables the rollback engine inside RED online matches. Leave it off to play without rollback; turn it on to test stability in matches."),
-                "NX_RED_ROLLBACK", "1", "0", "0", true);
         content.addView(onlineCard);
 
         // ---- Sistema ----
@@ -2740,7 +2736,8 @@ public class Launcher extends Activity {
         setDefault(config, "NX_TOUCH_OPACITY", "85");
         setDefault(config, "NX_TOUCH_STICK_FIXED", "1");
         setDefault(config, "NX_OST_ENABLED", "0");
-        setDefault(config, "NX_RED_ROLLBACK", "0");
+        // Rollback RED stays disabled in the launcher for now (experimental); overwrite any old saved 1.
+        config.put("NX_RED_ROLLBACK", "0");
         setDefault(config, "NX_GAMEPAD_LAYOUT", "auto");
         setDefault(config, "scene_scale_pref", "0.5");
         setDefault(config, "NX_PERF_MODE", perfModeOn() ? "1" : "0");

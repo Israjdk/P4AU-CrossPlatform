@@ -115,16 +115,15 @@ class LauncherUserTests(unittest.TestCase):
                       "NX_NET_PORT", "NX_NET_DELAY", "NX_NET_VERBOSE", "NX_ROLLBACK"):
                 self.assertNotIn(k, env)
             self.assertIn("NX_NET_DNS", env)
+            # Rollback RED is disabled in the launcher and not exposed as a setting; it forces it off even if the
+            # shell still has NX_RED_ROLLBACK=1.
             self.assertEqual(env.get("NX_RED_ROLLBACK"), "0")
-            # The launcher toggle controls the integrated RED rollback and overrides any inherited value.
+            self.assertNotIn("red_rollback", launcher.dashboard_state(cfg3))
+            launcher.dashboard_save_settings(cfg3, {"red_rollback": True})
+            self.assertNotIn("red_rollback", cfg3)
             real_os.environ["NX_RED_ROLLBACK"] = "1"
-            cfg4 = dict(cfg3)
-            launcher.play_game(DummyUI(), cfg4)
+            launcher.play_game(DummyUI(), cfg3)
             self.assertEqual(captured[-1].get("NX_RED_ROLLBACK"), "0")
-            state = launcher.dashboard_save_settings(cfg4, {"red_rollback": True})
-            self.assertTrue(state["red_rollback"])
-            launcher.play_game(DummyUI(), cfg4)
-            self.assertEqual(captured[-1].get("NX_RED_ROLLBACK"), "1")
         finally:
             real_os.environ.pop("NX_NET_HOST", None)
             real_os.environ.pop("NX_RED_ROLLBACK", None)
