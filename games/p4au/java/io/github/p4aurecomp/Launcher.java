@@ -2144,7 +2144,11 @@ public class Launcher extends Activity {
                         pages[j].setVisibility(j == idx ? View.VISIBLE : View.GONE);
                         styleTab(tabs[j], j == idx);
                     }
-                    if (scrollRef[0] != null) scrollRef[0].scrollTo(0, 0);
+                    if (scrollRef[0] != null) {
+                        scrollRef[0].scrollTo(0, 0);
+                        scrollRef[0].invalidate();
+                    }
+                    root.invalidate();
                 }
             });
             tabs[i] = tb;
@@ -2158,6 +2162,9 @@ public class Launcher extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
+        // Keep the Midnight background on the scroll viewport too: Android drops/keeps stale the root background
+        // behind a ScrollView after swapping GONE pages on some devices, which made it vanish when changing tabs.
+        scroll.setBackground(new ArcadeMidnightBg(dp(1)));
         scrollRef[0] = scroll;
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
