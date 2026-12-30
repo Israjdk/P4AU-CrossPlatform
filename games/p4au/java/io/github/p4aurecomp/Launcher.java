@@ -76,13 +76,13 @@ public class Launcher extends Activity {
     static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5, PICK_UPDATE = 6,
             PICK_OST = 7;
 
-    static final int BG = Color.rgb(12, 14, 20);
-    static final int CARD = Color.rgb(24, 27, 36);
-    static final int CARD_STROKE = Color.rgb(42, 47, 62);
-    static final int CHIP = Color.rgb(38, 43, 56);
-    static final int ACCENT = Color.rgb(255, 205, 0);
-    static final int TEXT = Color.rgb(242, 244, 248);
-    static final int MUTED = Color.rgb(155, 164, 180);
+    static final int BG = Color.rgb(15, 17, 21);
+    static final int CARD = Color.rgb(22, 25, 32);
+    static final int CARD_STROKE = Color.rgb(38, 43, 53);
+    static final int CHIP = Color.rgb(32, 37, 47);
+    static final int ACCENT = Color.rgb(221, 179, 71);
+    static final int TEXT = Color.rgb(232, 234, 240);
+    static final int MUTED = Color.rgb(153, 161, 179);
 
     static final String[] RES_VALUES = {"480p", "540p", "600p", "720p", "1080p"};
     static final String[] RES_LABELS = {"480p", "540p", "600p", "720p", "1080p"};
@@ -1203,7 +1203,7 @@ public class Launcher extends Activity {
     GradientDrawable cardBg() {
         GradientDrawable d = new GradientDrawable();
         d.setColor(CARD);
-        d.setCornerRadius(dp(22));
+        d.setCornerRadius(dp(12));
         d.setStroke(dp(1), CARD_STROKE);
         return d;
     }
@@ -1220,32 +1220,38 @@ public class Launcher extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(14.5f);
+        b.setTextSize(13.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setTextColor(primary ? Color.BLACK : TEXT);
+        b.setTextColor(primary ? Color.rgb(23, 24, 29) : TEXT);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(dp(44));
+        b.setMinHeight(dp(38));
         b.setMinimumHeight(0);
-        b.setPadding(dp(18), dp(10), dp(18), dp(10));
-        GradientDrawable bg = rounded(primary ? ACCENT : CHIP, dp(16));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable bg = rounded(primary ? ACCENT : CHIP, dp(10));
         b.setBackground(bg);
         b.setTag(bg);
         return b;
     }
 
     void styleChip(Button b, boolean selected) {
-        b.setBackground(rounded(selected ? ACCENT : CHIP, dp(16)));
-        b.setTextColor(selected ? Color.BLACK : TEXT);
+        b.setBackground(rounded(selected ? ACCENT : CHIP, dp(10)));
+        b.setTextColor(selected ? Color.rgb(23, 24, 29) : TEXT);
+    }
+
+    void styleTab(Button b, boolean selected) {
+        b.setBackground(rounded(selected ? CHIP : Color.TRANSPARENT, dp(8)));
+        b.setTextColor(selected ? TEXT : MUTED);
+        b.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
     }
 
     TextView sectionTitle(String text) {
-        TextView v = labelView(text.toUpperCase(Locale.ROOT), 13, ACCENT);
+        TextView v = labelView(text.toUpperCase(Locale.ROOT), 11, MUTED);
         v.setTypeface(Typeface.DEFAULT_BOLD);
-        v.setLetterSpacing(0.12f);
+        v.setLetterSpacing(0.08f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(6), dp(26), dp(6), dp(10));
+        lp.setMargins(dp(4), dp(14), dp(4), dp(6));
         v.setLayoutParams(lp);
         return v;
     }
@@ -1254,23 +1260,30 @@ public class Launcher extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(cardBg());
-        c.setPadding(dp(20), dp(14), dp(20), dp(14));
+        c.setPadding(dp(16), dp(12), dp(16), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(16);
+        lp.bottomMargin = dp(12);
         c.setLayoutParams(lp);
         return c;
+    }
+
+    LinearLayout page() {
+        LinearLayout p = new LinearLayout(this);
+        p.setOrientation(LinearLayout.VERTICAL);
+        p.setVisibility(View.GONE);
+        return p;
     }
 
     LinearLayout textColumn(String title, String desc) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        TextView t = labelView(title, 17, TEXT);
+        TextView t = labelView(title, 14, TEXT);
         col.addView(t);
         if (desc != null && !desc.isEmpty()) {
-            TextView d = labelView(desc, 13, MUTED);
-            d.setLineSpacing(dp(2), 1.0f);
-            d.setPadding(0, dp(4), dp(12), 0);
+            TextView d = labelView(desc, 12, MUTED);
+            d.setLineSpacing(dp(1), 1.0f);
+            d.setPadding(0, dp(2), dp(10), 0);
             col.addView(d);
         }
         return col;
@@ -1280,13 +1293,13 @@ public class Launcher extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(12), 0, dp(12));
+        row.setPadding(0, dp(8), 0, dp(8));
         LinearLayout col = textColumn(title, desc);
         row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (right != null) {
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.setMargins(dp(12), 0, 0, 0);
+            rlp.setMargins(dp(10), 0, 0, 0);
             row.addView(right, rlp);
         }
         parent.addView(row);
@@ -1295,21 +1308,21 @@ public class Launcher extends Activity {
     void addSummaryRow(LinearLayout parent, String title, TextView summary, String buttonText, View.OnClickListener click) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(labelView(title, 13, MUTED));
-        summary.setTextSize(17);
+        col.addView(labelView(title, 11, MUTED));
+        summary.setTextSize(14.5f);
         summary.setTextColor(TEXT);
-        summary.setPadding(0, dp(4), dp(12), 0);
+        summary.setPadding(0, dp(2), dp(10), 0);
         col.addView(summary);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(12), 0, dp(12));
+        row.setPadding(0, dp(8), 0, dp(8));
         row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         Button b = button(buttonText, false);
         b.setOnClickListener(click);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMargins(dp(12), 0, 0, 0);
+        blp.setMargins(dp(10), 0, 0, 0);
         row.addView(b, blp);
         parent.addView(row);
     }
@@ -2031,20 +2044,18 @@ public class Launcher extends Activity {
         header.setPadding(dp(20), dp(14), dp(20), dp(12));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = labelView("PERSONA 4 ARENA ULTIMAX", 23, ACCENT);
+        TextView title = labelView("P4AU", 20, TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titles.addView(title);
-        TextView subtitle = labelView(t("Launcher Android · Recomp", "Android launcher · Recomp"), 12, MUTED);
-        titles.addView(subtitle);
-        status = labelView("", 13, TEXT);
-        status.setPadding(0, dp(6), dp(14), 0);
+        status = labelView("", 12, MUTED);
+        status.setPadding(0, dp(3), dp(14), 0);
         status.setMaxLines(1);
         status.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         titles.addView(status);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         play = button(t("Jugar", "Play"), true);
-        play.setTextSize(17);
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(200), dp(56));
+        play.setTextSize(15);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(150), dp(44));
         playLp.setMargins(dp(16), 0, 0, 0);
         header.addView(play, playLp);
         play.setOnClickListener(new View.OnClickListener() {
@@ -2059,28 +2070,67 @@ public class Launcher extends Activity {
         divider.setBackgroundColor(CARD_STROKE);
         root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
+        float widthDp = getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density;
+        int sidePad = dp((int) Math.max(14f, (widthDp - 760f) / 2f));
+
+        // Tabs keep the main actions visible without a long vertical scroll.
+        final ScrollView[] scrollRef = new ScrollView[1];
+        final LinearLayout[] pages = new LinearLayout[5];
+        final Button[] tabs = new Button[5];
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setPadding(sidePad, dp(6), sidePad, dp(6));
+        tabBar.setBackgroundColor(BG);
+        String[] tabNames = {t("Jugar", "Play"), "Online", t("Ajustes", "Settings"),
+                t("Táctil", "Touch"), t("Sistema", "System")};
+        for (int i = 0; i < tabs.length; i++) {
+            final int idx = i;
+            Button tb = button(tabNames[i], false);
+            tb.setMinHeight(dp(34));
+            tb.setPadding(dp(8), dp(6), dp(8), dp(6));
+            tb.setTextSize(12);
+            styleTab(tb, i == 0);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            tlp.setMargins(dp(2), 0, dp(2), 0);
+            tb.setLayoutParams(tlp);
+            tb.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    for (int j = 0; j < pages.length; j++) {
+                        pages[j].setVisibility(j == idx ? View.VISIBLE : View.GONE);
+                        styleTab(tabs[j], j == idx);
+                    }
+                    if (scrollRef[0] != null) scrollRef[0].scrollTo(0, 0);
+                }
+            });
+            tabs[i] = tb;
+            tabBar.addView(tb);
+        }
+        root.addView(tabBar);
+        View tabDivider = new View(this);
+        tabDivider.setBackgroundColor(CARD_STROKE);
+        root.addView(tabDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
+        scrollRef[0] = scroll;
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        float widthDp = getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density;
-        int sidePad = dp((int) Math.max(18f, (widthDp - 760f) / 2f));
-        content.setPadding(sidePad, dp(10), sidePad, dp(36));
+        content.setPadding(sidePad, dp(6), sidePad, dp(22));
+        for (int i = 0; i < pages.length; i++) {
+            pages[i] = page();
+            content.addView(pages[i]);
+        }
+        pages[0].setVisibility(View.VISIBLE);
         scroll.addView(content);
-
-        // ---- Amigos ----
-        content.addView(sectionTitle(t("Amigos", "Friends")));
-        LinearLayout friendsCard = card();
-        friendsSummary = new TextView(this);
-        addSummaryRow(friendsCard, t("Amigos", "Friends"), friendsSummary,
-                t("Gestionar", "Manage"), new View.OnClickListener() {
-                    @Override public void onClick(View v) { openFriends(); }
-                });
-        content.addView(friendsCard);
+        LinearLayout playPage = pages[0];
+        LinearLayout onlinePage = pages[1];
+        LinearLayout settingsPage = pages[2];
+        LinearLayout touchPage = pages[3];
+        LinearLayout systemPage = pages[4];
 
         // ---- Juego ----
-        content.addView(sectionTitle(t("Juego", "Game")));
+        playPage.addView(sectionTitle(t("Juego", "Game")));
         LinearLayout gameCard = card();
         gameSummary = new TextView(this);
         addSummaryRow(gameCard, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), gameSummary,
@@ -2097,10 +2147,10 @@ public class Launcher extends Activity {
                 t("Elegir", "Choose"), new View.OnClickListener() {
                     @Override public void onClick(View v) { pick(PICK_KEYS, "*/*", true); }
                 });
-        content.addView(gameCard);
+        playPage.addView(gameCard);
 
         // ---- Rendimiento ----
-        content.addView(sectionTitle(t("Rendimiento", "Performance")));
+        settingsPage.addView(sectionTitle(t("Rendimiento", "Performance")));
         LinearLayout perfCard = card();
         final Switch psw = new Switch(this);
         psw.setText("");
@@ -2116,52 +2166,46 @@ public class Launcher extends Activity {
             }
         });
         addRow(perfCard, t("Modo rendimiento", "Performance mode"),
-                t("Actívalo para 60 fps (render 3D reducido). Desactívalo para volver a la calidad original.",
-                        "Turn on for 60 fps (reduced 3D render). Turn off to restore the original quality."), psw);
+                t("60 fps con render 3D reducido.", "60 fps with reduced 3D render."), psw);
         perfNote = labelView("", 13, ACCENT);
         perfNote.setPadding(dp(4), 0, dp(4), dp(8));
         perfCard.addView(perfNote);
 
         addChoice(perfCard, "__resolution", t("Resolución de pantalla", "Screen resolution"),
-                t("Baja el tamaño de la imagen y de la interfaz. 480p es la mínima.",
-                        "Lowers the picture and UI size. 480p is the lowest."), RES_VALUES, RES_LABELS);
+                t("Tamaño de imagen e interfaz.", "Picture and UI size."), RES_VALUES, RES_LABELS);
 
         sceneScaleBlock = new LinearLayout(this);
         sceneScaleBlock.setOrientation(LinearLayout.VERTICAL);
-        addChoice(sceneScaleBlock, "__scene_scale", t("Calidad 3D (modo rendimiento)", "3D quality (performance mode)"),
-                t("Escala de los gráficos del combate. 50% es el ajuste recomendado en este móvil.",
-                        "Combat graphics scale. 50% is the recommended setting on this phone."), SCENE_VALUES, SCENE_LABELS);
+        addChoice(sceneScaleBlock, "__scene_scale", t("Calidad 3D", "3D quality"),
+                t("Escala gráfica del combate.", "Combat graphics scale."), SCENE_VALUES, SCENE_LABELS);
         perfCard.addView(sceneScaleBlock);
 
         addSwitch(perfCard, t("Saltar cuadros si va lento", "Skip frames when slow"),
-                t("Solo si no llega a 60 fps; con el modo rendimiento no debería hacer falta.",
-                        "Only if it cannot reach 60 fps; with performance mode it should not be needed."),
+                t("Solo si no llega a 60 fps.", "Only if it cannot reach 60 fps."),
                 "NX_FRAMESKIP", "1", "0", "0", true);
         addChoice(perfCard, "GRAPHICS", t("Calidad de texturas", "Texture quality"),
-                t("Filtrado de texturas del juego.", "Game texture filtering."),
+                null,
                 new String[] {"high", "medium", "low"},
                 new String[] {t("Altas", "High"), t("Medias", "Medium"), t("Bajas", "Low")});
-        content.addView(perfCard);
+        settingsPage.addView(perfCard);
 
         // ---- Pantalla ----
-        content.addView(sectionTitle(t("Pantalla", "Display")));
+        settingsPage.addView(sectionTitle(t("Pantalla", "Display")));
         LinearLayout displayCard = card();
         addSwitch(displayCard, t("Pantalla completa", "Fullscreen"),
-                t("Estirar la imagen o dejar bordes negros.", "Stretch the picture or keep black bars."),
+                t("Estirar la imagen o dejar bordes.", "Stretch or keep black bars."),
                 "NX_STRETCH", "1", "0", "0", true);
         addSwitch(displayCard, t("Contador de FPS", "FPS counter"),
-                t("Muestra los fps arriba a la izquierda.", "Shows fps in the top-left corner."),
-                "NX_SHOW_FPS", "1", "0", "0", true);
-        addChoice(displayCard, "NX_GAMEPAD_LAYOUT", t("Iconos y botones del mando", "Gamepad icons and buttons"),
-                t("Automático detecta el mando: Xbox, PlayStation, teclado físico o Nintendo Switch por defecto.",
-                        "Automatic follows the connected controller: Xbox, PlayStation, physical keyboard or Nintendo Switch by default."),
+                null, "NX_SHOW_FPS", "1", "0", "0", true);
+        addChoice(displayCard, "NX_GAMEPAD_LAYOUT", t("Iconos del mando", "Gamepad icons"),
+                t("Automático detecta el mando conectado.", "Automatic follows the connected controller."),
                 new String[] {"auto", "0", "1", "2", "3"},
                 new String[] {t("Automático", "Automatic"), t("Nintendo", "Nintendo"), t("Xbox / PC", "Xbox / PC"),
                         t("PlayStation", "PlayStation"), t("Teclado", "Keyboard")});
-        content.addView(displayCard);
+        settingsPage.addView(displayCard);
 
         // ---- Controles táctiles ----
-        content.addView(sectionTitle(t("Controles táctiles", "Touch controls")));
+        touchPage.addView(sectionTitle(t("Controles táctiles", "Touch controls")));
         LinearLayout touchCard = card();
         addSwitch(touchCard, t("Controles táctiles", "On-screen controls"),
                 t("Botones en pantalla para jugar sin mando.", "Buttons on screen to play without a gamepad."),
@@ -2245,14 +2289,13 @@ public class Launcher extends Activity {
         addRow(touchCard, t("Botones y macros táctiles", "Touch buttons and macros"),
                 t("Mueve y redimensiona cada pieza, borra o añade botones y crea macros (A+B en uno).",
                         "Move and resize each piece, delete or add buttons and make macros (A+B in one)."), moveBtn);
-        content.addView(touchCard);
+        touchPage.addView(touchCard);
 
         // ---- Música / OST personalizado ----
-        content.addView(sectionTitle(t("Música / OST personalizado", "Music / Custom OST")));
+        settingsPage.addView(sectionTitle(t("Música / OST personalizado", "Music / Custom OST")));
         LinearLayout ostCard = card();
         addSwitch(ostCard, t("OST personalizado (pistas extra)", "Custom OST (extra tracks)"),
-                t("Añade tus MP3/WAV/HCA como pistas seleccionables en Opciones → Sonido e idioma → Música del menú principal y en el selector de música de combate. El volumen se ajusta en Opciones → Sonido e idioma → Volumen del OST. Los BGM originales no se modifican y los .hca conservan su loop interno. En online la pista se comparte con el rival por P2P.",
-                        "Adds your MP3/WAV/HCA as selectable tracks in Options → Sound & Language → Main Menu BGM and in the battle music selector. Adjust its volume in Options → Sound & Language → OST Volume. Original BGM files stay untouched and .hca files keep their internal loop. Online, the track is shared with the opponent over P2P."),
+                t("MP3/WAV/HCA como pistas extra en el juego.", "MP3/WAV/HCA as extra in-game tracks."),
                 "NX_OST_ENABLED", "1", "0", "0", true);
         ostSummary = new TextView(this);
         ostSummary.setTextColor(MUTED);
@@ -2286,10 +2329,10 @@ public class Launcher extends Activity {
         ostButtons.addView(clearOstBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         ostCard.addView(ostButtons);
-        content.addView(ostCard);
+        settingsPage.addView(ostCard);
 
         // ---- Online ----
-        content.addView(sectionTitle(t("Online privado", "Private online")));
+        onlinePage.addView(sectionTitle(t("Online privado", "Private online")));
         LinearLayout onlineCard = card();
         onlineSummary = new TextView(this);
         addSummaryRow(onlineCard, t("Servidor NEX del juego (menú RED)", "Game NEX server (RED menu)"), onlineSummary,
@@ -2305,8 +2348,7 @@ public class Launcher extends Activity {
         cloudBlock.setOrientation(LinearLayout.VERTICAL);
         cloudBlock.setPadding(0, dp(12), 0, dp(12));
         cloudBlock.addView(textColumn(t("Partida en la nube", "Cloud save"),
-                t("Sube o restaura el guardado del usuario seleccionado en tu cuenta del servidor.",
-                        "Back up or restore the selected user's save in your server account.")));
+                t("Sube o restaura el guardado del usuario.", "Back up or restore the selected user's save.")));
         cloudSummary = labelView(t("Inicia sesión en la cuenta del servidor para usar la nube.",
                 "Sign in to the server account to use cloud saves."), 13, MUTED);
         cloudSummary.setPadding(0, dp(4), 0, dp(8));
@@ -2332,10 +2374,20 @@ public class Launcher extends Activity {
                 t("Usuarios", "Users"), new View.OnClickListener() {
                     @Override public void onClick(View v) { configureUsers(); }
                 });
-        content.addView(onlineCard);
+        onlinePage.addView(onlineCard);
+
+        // ---- Amigos ----
+        onlinePage.addView(sectionTitle(t("Amigos", "Friends")));
+        LinearLayout friendsCard = card();
+        friendsSummary = new TextView(this);
+        addSummaryRow(friendsCard, t("Amigos", "Friends"), friendsSummary,
+                t("Gestionar", "Manage"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { openFriends(); }
+                });
+        onlinePage.addView(friendsCard);
 
         // ---- Sistema ----
-        content.addView(sectionTitle(t("Sistema", "System")));
+        systemPage.addView(sectionTitle(t("Sistema", "System")));
         LinearLayout sysCard = card();
         driverName = labelView("", 12, MUTED);
         LinearLayout drvRight = new LinearLayout(this);
@@ -2392,13 +2444,7 @@ public class Launcher extends Activity {
         addRow(sysCard, t("Actualización de la app", "App update"),
                 t("Versión " + APP_VERSION + " · detecta y descarga nuevas releases de GitHub.",
                         "Version " + APP_VERSION + " · detects and downloads new GitHub releases."), updateAppBtn);
-        content.addView(sysCard);
-
-        TextView footer = labelView(t("P4AU Launcher v" + APP_VERSION + " · Build privada · datos del juego en el teléfono, nada se publica.",
-                        "P4AU Launcher v" + APP_VERSION + " · Private build · game data stays on the phone, nothing is published."), 11, MUTED);
-        footer.setGravity(Gravity.CENTER);
-        footer.setPadding(0, dp(4), 0, dp(4));
-        content.addView(footer);
+        systemPage.addView(sysCard);
 
         LinearLayout rootWrap = new LinearLayout(this);
         rootWrap.setOrientation(LinearLayout.VERTICAL);
