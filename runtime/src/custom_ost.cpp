@@ -1161,7 +1161,11 @@ void on_music_decoder_changed(int64_t id) {
     {
         std::unique_lock lk(p.m);
         if (playback_wanted()) ensure_started(p);
-        restart = info.slot != p.active_slot || id != p.music_decoder;
+        // The game can recreate its music decoder while playing the same BGM (e.g. when its native loop restarts:
+        // decoder 1 -> decoder 2 for the same .pac slot). Only a different BGM slot means a different track; a new
+        // decoder id on the same slot must keep the custom track position so its own loop (HCA loop chunk or full
+        // track) continues instead of jumping back to the start every time the game reopens the stream.
+        restart = info.slot != p.active_slot;
         p.active_slot = info.slot;
         p.music_decoder = id;
         if (restart) {
