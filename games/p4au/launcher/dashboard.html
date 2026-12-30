@@ -274,8 +274,9 @@ button{cursor:pointer}
         </div>
         <div class="card">
           <h2>Rollback en el online RED</h2>
-          <p class="lead">Los combates del menú RED (<span class="mono">nn::nex</span>) usan rollback netcode automáticamente en Linux/PC y Android: no hace falta configurar relay ni sala aparte.</p>
-          <div class="callout">El servidor privado sigue gestionando login, salas, matchmaking, NAT y resultados. En el combate cada cliente predice las entradas del rival y rebobina el estado del juego cuando llegan las reales (ventana de 12 frames). Durante el combate online se muestra el HUD azul <span class="mono">PING NNMS ROLLBACK NF</span>.</div>
+          <p class="lead">Los combates del menú RED (<span class="mono">nn::nex</span>) pueden usar rollback netcode integrado: no hace falta configurar relay ni sala aparte.</p>
+          <label class="checkrow"><input type="checkbox" id="chkRedRollback"><span><b>Rollback RED (pruebas)</b>: activa el motor de rollback dentro de los combates online RED. Déjalo desactivado para jugar sin rollback; actívalo para probar estabilidad en partida.</span></label>
+          <div class="callout">El servidor privado sigue gestionando login, salas, matchmaking, NAT y resultados. Con el rollback activado, cada cliente predice las entradas del rival y rebobina el estado del juego cuando llegan las reales (ventana de 12 frames). Durante el combate online se muestra el HUD azul <span class="mono">PING NNMS ROLLBACK NF</span>.</div>
         </div>
         <div class="card">
           <h2>Jugador y PID</h2>
@@ -530,6 +531,7 @@ function render(s){
     updateGraphicsSummary();
   }
   if ($('#chkOstEnabled')) $('#chkOstEnabled').checked = !!s.ost_enabled;
+  if ($('#chkRedRollback')) $('#chkRedRollback').checked = !!s.red_rollback;
   if ($('#ostFolder') && s.ost_folder) $('#ostFolder').textContent = s.ost_folder;
   $('#installStatus').textContent = installed ? 'Juego instalado y listo' : 'No instalado';
   $('#installRom').textContent = s.last_rom || '—';
@@ -783,6 +785,11 @@ $('#btnOpenOst').onclick = async () => {
   const r = await api('/api/open_ost', {method:'POST', body:'{}'});
   if (r.ok) toast('Carpeta OST: ' + (r.folder || ''), 'good');
   else toast(r.error || 'No se pudo abrir la carpeta OST', 'bad');
+};
+if ($('#chkRedRollback')) $('#chkRedRollback').onchange = async (e) => {
+  const r = await api('/api/config', {method:'POST', body:JSON.stringify({red_rollback: e.target.checked})});
+  if (r.ok) { render(r); toast(e.target.checked ? 'Rollback RED activado' : 'Rollback RED desactivado', 'good'); }
+  else { e.target.checked = !e.target.checked; toast(r.error || 'No se pudo guardar la opción de rollback', 'bad'); }
 };
 
 async function selectUser(index){

@@ -206,6 +206,7 @@ DEFAULT_CONFIG = {
     "fullscreen": False,
     "opt_mode": False,
     "ost_enabled": False,
+    "red_rollback": False,
 }
 
 GENERIC_PID_PREFIX = 0x4000000000000000  # 2^62; PID stays positive (< 2^63) and far from account/legacy ranges
@@ -253,6 +254,7 @@ def load_config():
     cfg["fullscreen"] = bool(cfg.get("fullscreen", False))
     cfg["opt_mode"] = bool(cfg.get("opt_mode", False))
     cfg["ost_enabled"] = bool(cfg.get("ost_enabled", False))
+    cfg["red_rollback"] = bool(cfg.get("red_rollback", False))
     for key in ("rb_relay", "rb_room", "rb_local_pad"):
         cfg.pop(key, None)
     old_pid = cfg.get("local_pid")
@@ -1221,6 +1223,7 @@ def play_game(ui, cfg):
         "NX_LOD_BIAS": "1" if graphics == "low" else "0.5" if graphics == "medium" else "0",
         "NX_SHOW_FPS": "1" if (cfg.get("show_fps", True) and not opt) else "0",
         "NX_OST_ENABLED": "1" if cfg.get("ost_enabled", False) else "0",
+        "NX_RED_ROLLBACK": "1" if cfg.get("red_rollback", False) else "0",
     })
     if opt:
         env["NX_OPTIMIZED"] = "1"
@@ -1538,6 +1541,7 @@ def dashboard_state(cfg):
         "fullscreen": bool(cfg.get("fullscreen", False)),
         "opt_mode": bool(cfg.get("opt_mode", False)),
         "ost_enabled": bool(cfg.get("ost_enabled", False)),
+        "red_rollback": bool(cfg.get("red_rollback", False)),
         "ost_folder": str(DATA_ROOT / "custom_ost"),
         "log_path": str(LOG_PATH),
     }
@@ -1551,7 +1555,8 @@ def dashboard_save_settings(cfg, data):
     nncs2 = str(data.get("nncs2", cfg.get("nncs2", DEFAULT_NNCS2))).strip()
     if not server or not nncs1 or not nncs2:
         raise ValueError("Los tres campos (servidor NEX, NNCS 1 y NNCS 2) son obligatorios.")
-    keys = ("server", "nncs1", "nncs2", "scene_scale", "graphics", "show_fps", "fullscreen", "opt_mode", "ost_enabled")
+    keys = ("server", "nncs1", "nncs2", "scene_scale", "graphics", "show_fps", "fullscreen", "opt_mode",
+            "ost_enabled", "red_rollback")
     old = {k: cfg.get(k) for k in keys}
     cfg["server"], cfg["nncs1"], cfg["nncs2"] = server, nncs1, nncs2
     if "scene_scale" in data:
@@ -1567,6 +1572,8 @@ def dashboard_save_settings(cfg, data):
         cfg["opt_mode"] = bool(data["opt_mode"])
     if "ost_enabled" in data:
         cfg["ost_enabled"] = bool(data["ost_enabled"])
+    if "red_rollback" in data:
+        cfg["red_rollback"] = bool(data["red_rollback"])
     if not save_config(cfg):
         for k, v in old.items():
             cfg[k] = v
