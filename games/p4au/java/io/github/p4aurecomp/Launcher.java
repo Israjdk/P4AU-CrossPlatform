@@ -11,7 +11,12 @@ import android.content.pm.ShortcutManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -35,6 +40,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -78,23 +84,182 @@ public class Launcher extends Activity {
     static final int PICK_GAME = 1, PICK_KEYS = 2, PREPARE = 3, PICK_DRIVER = 4, PICK_ICON = 5, PICK_UPDATE = 6,
             PICK_OST = 7;
 
-    // Fusion 3 + 2: P4AU Arcade (yellow/black, bold italic, sharp edges, diagonal stripes) over a Midnight
-    // Channel indigo/purple base (scanlines, red/blue accents).
-    static final int BG = Color.rgb(16, 16, 42);
-    static final int CARD = Color.rgb(23, 18, 47);
-    static final int CARD_STROKE = Color.rgb(74, 58, 122);
-    static final int CHIP = Color.rgb(37, 29, 66);
-    static final int ACCENT = Color.rgb(255, 212, 0);
+    // Midnight Channel (reference mockup): deep navy background with scanlines and diagonal gold stripes, slanted
+    // yellow/indigo tabs and buttons, gold-outlined cards with clipped corners.
+    static final int BG = Color.rgb(11, 14, 29);
+    static final int CARD = Color.rgb(20, 23, 43);
+    static final int CARD_STROKE = Color.rgb(42, 46, 72);
+    static final int GOLD = Color.rgb(183, 154, 62);
+    static final int CHIP = Color.rgb(41, 45, 77);
+    static final int ACCENT = Color.rgb(245, 196, 0);
     static final int RED = Color.rgb(226, 75, 90);
     static final int BLUE = Color.rgb(98, 183, 255);
-    static final int TEXT = Color.rgb(244, 241, 255);
-    static final int MUTED = Color.rgb(154, 148, 184);
+    static final int TEXT = Color.rgb(244, 244, 251);
+    static final int MUTED = Color.rgb(163, 167, 190);
 
     Drawable midnightBg() {
-        // Standard GradientDrawable (not a custom Drawable): Android reliably redraws it for the root, window and
-        // ScrollView when switching tabs, so the purple background never disappears on Online/Ajustes.
-        return new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {Color.rgb(28, 16, 71), BG, Color.rgb(30, 14, 52)});
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {Color.rgb(19, 22, 43), BG, Color.rgb(9, 11, 22)});
+    }
+
+    final class MidnightBackdropView extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        MidnightBackdropView() { super(Launcher.this); }
+        @Override protected void onDraw(Canvas c) {
+            int w = getWidth(), h = getHeight();
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[] {Color.rgb(19, 22, 43), BG, Color.rgb(9, 11, 22)}, null, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            // Diagonal gold stripes across the header/tabs band.
+            c.save();
+            c.clipRect(0, 0, w, dp(148));
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dp(16));
+            p.setColor(Color.argb(34, 210, 176, 70));
+            for (int x = -dp(160); x < w + dp(160); x += dp(72)) c.drawLine(x, dp(148), x + dp(148), 0, p);
+            c.restore();
+            // Subtle scanlines over the whole screen.
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Color.argb(18, 0, 0, 0));
+            for (int y = 0; y < h; y += dp(4)) c.drawRect(0, y, w, y + Math.max(1, dp(1)), p);
+        }
+    }
+
+    final class ChannelCard extends LinearLayout {
+        ChannelCard() {
+            super(Launcher.this);
+            setWillNotDraw(false);
+            setOrientation(VERTICAL);
+        }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), cut = dp(10);
+            Path path = new Path();
+            path.moveTo(0, 0);
+            path.lineTo(w - cut, 0);
+            path.lineTo(w, cut);
+            path.lineTo(w, h - cut);
+            path.lineTo(w - cut, h);
+            path.lineTo(0, h);
+            path.close();
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(CARD);
+            c.drawPath(path, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(dp(1), 1.4f * getResources().getDisplayMetrics().density));
+            p.setColor(GOLD);
+            c.drawPath(path, p);
+        }
+    }
+
+    final class ChannelButton extends Button {
+        private boolean accent;
+        ChannelButton(Context ctx, boolean accent) {
+            super(ctx);
+            this.accent = accent;
+        }
+        void setAccent(boolean on) { accent = on; invalidate(); }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), s = dp(8);
+            Path path = new Path();
+            path.moveTo(s, 0);
+            path.lineTo(w, 0);
+            path.lineTo(w - s, h);
+            path.lineTo(0, h);
+            path.close();
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(accent ? ACCENT : CHIP);
+            c.drawPath(path, p);
+            if (accent) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(1));
+                p.setColor(Color.rgb(255, 231, 140));
+                c.drawPath(path, p);
+            } else {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(4));
+                p.setColor(ACCENT);
+                c.drawLine(w - s, 0, w - 2 * s, h, p);
+            }
+            super.onDraw(c);
+        }
+    }
+
+    final class ChannelTab extends View {
+        private final String label;
+        private boolean selected;
+        ChannelTab(String label, boolean selected) {
+            super(Launcher.this);
+            this.label = label;
+            this.selected = selected;
+            setClickable(true);
+            setContentDescription(label);
+        }
+        void setSelectedTab(boolean on) { selected = on; invalidate(); }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), s = dp(8);
+            Path path = new Path();
+            path.moveTo(s, 0);
+            path.lineTo(w, 0);
+            path.lineTo(w - s, h);
+            path.lineTo(0, h);
+            path.close();
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(selected ? ACCENT : CHIP);
+            c.drawPath(path, p);
+            if (selected) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(1));
+                p.setColor(Color.rgb(255, 231, 140));
+                c.drawPath(path, p);
+            }
+            p.setStyle(Paint.Style.FILL);
+            p.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.ITALIC));
+            p.setTextSize(13 * getResources().getDisplayMetrics().scaledDensity);
+            p.setColor(selected ? Color.rgb(10, 11, 18) : Color.rgb(230, 231, 243));
+            p.setTextAlign(Paint.Align.CENTER);
+            Paint.FontMetrics fm = p.getFontMetrics();
+            float ty = h / 2f - (fm.ascent + fm.descent) / 2f;
+            c.drawText(label, w / 2f, ty, p);
+        }
+    }
+
+    final class SlantTag extends View {
+        private final String label;
+        SlantTag(String label) {
+            super(Launcher.this);
+            this.label = label.toUpperCase(Locale.ROOT);
+        }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.ITALIC));
+            p.setTextSize(10.5f * getResources().getDisplayMetrics().scaledDensity);
+            int w = (int) p.measureText(label) + dp(24);
+            setMeasuredDimension(w, dp(22));
+        }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), s = dp(5);
+            Path path = new Path();
+            path.moveTo(s, 0);
+            path.lineTo(w, 0);
+            path.lineTo(w - s, h);
+            path.lineTo(0, h);
+            path.close();
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(ACCENT);
+            c.drawPath(path, p);
+            p.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.ITALIC));
+            p.setTextSize(10.5f * getResources().getDisplayMetrics().scaledDensity);
+            p.setColor(Color.rgb(10, 11, 18));
+            p.setTextAlign(Paint.Align.CENTER);
+            Paint.FontMetrics fm = p.getFontMetrics();
+            c.drawText(label, w / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, p);
+        }
     }
 
     static final String[] RES_VALUES = {"480p", "540p", "600p", "720p", "1080p"};
@@ -1230,53 +1395,46 @@ public class Launcher extends Activity {
     }
 
     Button button(String text, boolean primary) {
-        Button b = new Button(this);
+        ChannelButton b = new ChannelButton(this, primary);
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(13.5f);
         b.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.ITALIC));
-        b.setTextColor(primary ? Color.BLACK : TEXT);
+        b.setTextColor(primary ? Color.rgb(10, 11, 18) : Color.rgb(238, 238, 248));
+        b.setGravity(Gravity.CENTER);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setMinHeight(dp(38));
         b.setMinimumHeight(0);
-        b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        GradientDrawable bg = rounded(primary ? ACCENT : CHIP, dp(3));
-        bg.setStroke(dp(1), primary ? Color.rgb(255, 238, 160) : CARD_STROKE);
-        b.setBackground(bg);
-        b.setTag(bg);
+        b.setPadding(dp(18), dp(7), dp(18), dp(7));
+        b.setBackground(null);
+        try { b.setStateListAnimator(null); } catch (Throwable ignored) {}
         return b;
     }
 
     void styleChip(Button b, boolean selected) {
+        if (b instanceof ChannelButton) {
+            ((ChannelButton) b).setAccent(selected);
+            b.setTextColor(selected ? Color.rgb(10, 11, 18) : Color.rgb(238, 238, 248));
+            b.invalidate();
+            return;
+        }
         b.setBackground(rounded(selected ? ACCENT : CHIP, dp(3)));
         b.setTextColor(selected ? Color.BLACK : TEXT);
     }
 
-    void styleTab(Button b, boolean selected) {
-        GradientDrawable d = rounded(selected ? ACCENT : Color.TRANSPARENT, dp(2));
-        if (selected) d.setStroke(dp(1), Color.rgb(255, 238, 160));
-        b.setBackground(d);
-        b.setTextColor(selected ? Color.BLACK : MUTED);
-        b.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.ITALIC));
-    }
-
-    TextView sectionTitle(String text) {
-        TextView v = labelView(text.toUpperCase(Locale.ROOT), 11, ACCENT);
-        v.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.ITALIC));
-        v.setLetterSpacing(0.1f);
+    View sectionTitle(String text) {
+        SlantTag v = new SlantTag(text);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(22));
         lp.setMargins(dp(4), dp(14), dp(4), dp(6));
         v.setLayoutParams(lp);
         return v;
     }
 
     LinearLayout card() {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(cardBg());
-        c.setPadding(dp(16), dp(12), dp(16), dp(12));
+        ChannelCard c = new ChannelCard();
+        c.setPadding(dp(18), dp(12), dp(18), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(12);
@@ -1294,8 +1452,9 @@ public class Launcher extends Activity {
     LinearLayout textColumn(String title, String desc) {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        TextView t = labelView(title, 14, TEXT);
-        col.addView(t);
+        TextView tv = labelView(title, 14, TEXT);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        col.addView(tv);
         if (desc != null && !desc.isEmpty()) {
             TextView d = labelView(desc, 12, MUTED);
             d.setLineSpacing(dp(1), 1.0f);
@@ -1322,10 +1481,22 @@ public class Launcher extends Activity {
     }
 
     void addSummaryRow(LinearLayout parent, String title, TextView summary, String buttonText, View.OnClickListener click) {
+        if (parent.getChildCount() > 0) {
+            View dv = new View(this);
+            dv.setBackgroundColor(Color.rgb(38, 42, 66));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            dlp.setMargins(0, dp(4), 0, dp(4));
+            parent.addView(dv, dlp);
+        }
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(labelView(title, 11, MUTED));
-        summary.setTextSize(14.5f);
+        TextView titleView = labelView(title, 11, MUTED);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setLetterSpacing(0.03f);
+        col.addView(titleView);
+        summary.setTextSize(15);
+        summary.setTypeface(Typeface.DEFAULT_BOLD);
         summary.setTextColor(TEXT);
         summary.setPadding(0, dp(2), dp(10), 0);
         col.addView(summary);
@@ -2052,22 +2223,27 @@ public class Launcher extends Activity {
     }
 
     void buildUi() {
+        FrameLayout shell = new FrameLayout(this);
+        shell.addView(new MidnightBackdropView(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(midnightBg());
+        root.setBackgroundColor(Color.TRANSPARENT);
+        shell.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Fixed header: title/status on the left, Play on the right.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(20), dp(10), dp(20), dp(10));
+        header.setPadding(dp(24), dp(10), dp(24), dp(8));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = labelView("P4AU", 23, TEXT);
-        title.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.ITALIC));
-        title.setLetterSpacing(0.08f);
+        TextView title = labelView("P4AU", 25, TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLetterSpacing(0.04f);
         titles.addView(title);
-        status = labelView("", 12, BLUE);
+        status = labelView("", 12, MUTED);
         status.setPadding(0, dp(2), dp(14), 0);
         status.setMaxLines(1);
         status.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -2075,7 +2251,7 @@ public class Launcher extends Activity {
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         play = button(t("Jugar", "Play"), true);
         play.setTextSize(15);
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(150), dp(42));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(160), dp(42));
         playLp.setMargins(dp(16), 0, 0, 0);
         header.addView(play, playLp);
         play.setOnClickListener(new View.OnClickListener() {
@@ -2087,44 +2263,36 @@ public class Launcher extends Activity {
         root.addView(header);
 
         View divider = new View(this);
-        divider.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[] {RED, BLUE}));
+        divider.setBackgroundColor(GOLD);
         root.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
 
         float widthDp = getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density;
         int sidePad = dp((int) Math.max(14f, (widthDp - 760f) / 2f));
 
-        // Tabs keep the main actions visible without a long vertical scroll.
         final ScrollView[] scrollRef = new ScrollView[1];
         final LinearLayout[] pages = new LinearLayout[5];
-        final Button[] tabs = new Button[5];
+        final ChannelTab[] tabs = new ChannelTab[5];
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setPadding(sidePad, dp(6), sidePad, dp(6));
+        tabBar.setPadding(sidePad, dp(8), sidePad, dp(8));
         tabBar.setBackgroundColor(Color.TRANSPARENT);
         String[] tabNames = {t("Jugar", "Play"), "Online", t("Ajustes", "Settings"),
                 t("Táctil", "Touch"), t("Sistema", "System")};
         for (int i = 0; i < tabs.length; i++) {
             final int idx = i;
-            Button tb = button(tabNames[i], false);
-            tb.setMinHeight(dp(34));
-            tb.setPadding(dp(8), dp(6), dp(8), dp(6));
-            tb.setTextSize(12);
-            styleTab(tb, i == 0);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            tlp.setMargins(dp(2), 0, dp(2), 0);
+            ChannelTab tb = new ChannelTab(tabNames[i], i == 0);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            tlp.setMargins(dp(3), 0, dp(3), 0);
             tb.setLayoutParams(tlp);
             tb.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     for (int j = 0; j < pages.length; j++) {
                         pages[j].setVisibility(j == idx ? View.VISIBLE : View.GONE);
-                        styleTab(tabs[j], j == idx);
+                        tabs[j].setSelectedTab(j == idx);
                     }
                     if (scrollRef[0] != null) {
                         scrollRef[0].scrollTo(0, 0);
-                        scrollRef[0].invalidate();
                     }
-                    root.invalidate();
                 }
             });
             tabs[i] = tb;
@@ -2132,19 +2300,17 @@ public class Launcher extends Activity {
         }
         root.addView(tabBar);
         View tabDivider = new View(this);
-        tabDivider.setBackgroundColor(CARD_STROKE);
+        tabDivider.setBackgroundColor(Color.rgb(31, 35, 62));
         root.addView(tabDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
-        // Keep the Midnight background on the scroll viewport too: Android drops/keeps stale the root background
-        // behind a ScrollView after swapping GONE pages on some devices, which made it vanish when changing tabs.
-        scroll.setBackground(midnightBg());
+        scroll.setBackgroundColor(Color.TRANSPARENT);
         scrollRef[0] = scroll;
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(sidePad, dp(6), sidePad, dp(22));
+        content.setPadding(sidePad, dp(10), sidePad, dp(22));
         for (int i = 0; i < pages.length; i++) {
             pages[i] = page();
             content.addView(pages[i]);
@@ -2480,7 +2646,7 @@ public class Launcher extends Activity {
         rootWrap.setOrientation(LinearLayout.VERTICAL);
         rootWrap.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         root.addView(rootWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        setContentView(root);
+        setContentView(shell);
     }
 
     boolean cloudGameRunning = false;
