@@ -1,16 +1,10 @@
 # Persona 4 Arena Ultimax — port nativo multiplataforma (Linux, Windows y Android)
 
-Port fan no oficial que ejecuta **tu propia copia** de Persona 4 Arena Ultimax (Nintendo Switch) de forma nativa en
+Port fan no oficial de Persona 4 Arena Ultimax (Nintendo Switch) que funciona de forma nativa en
 **Linux**, **Windows** y **Android**, con el mismo runtime, launcher y online privado en las tres plataformas.
 **No es un emulador**: el código AArch64 del juego se recompila estáticamente a C++ en Linux/Windows o se ejecuta
 nativamente con NCE en Android, y el runtime compartido **SwitchGamesRecomp** reimplementa los servicios de Switch,
 audio, entrada, películas y **NVN sobre Vulkan**.
-
-> [!IMPORTANT]
-> **No se incluyen archivos del juego.** Este repositorio no contiene código, recursos, shaders, claves ni firmware
-> del juego. Necesitas tu propia copia volcada legalmente (base 1.0.0 y actualización **1.0.2**, probada con la de
-> EE. UU. `010075A016A3A000`) y tu `prod.keys` (y `title.keys`). No se explica aquí cómo volcarlos; no pidas juegos
-> ni claves. Todo lo derivado del juego queda en `private/`, que está ignorado por git y nunca se publica.
 
 Persona 4 Arena Ultimax es © ATLUS / © SEGA, desarrollado por Arc System Works. Proyecto fan no oficial, sin
 afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
@@ -87,7 +81,7 @@ aplicación.
 ### Windows (sin instalar dependencias)
 
 El ZIP de Windows es **autocontenido y offline**: no hace falta instalar Python, .NET, CMake, Ninja, Visual Studio
-Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu propia copia legal del juego.
+Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado.
 
 1. Descarga `P4AU-Windows-x64.zip` desde la release y descomprímelo en una carpeta (por ejemplo `C:\P4AU`).
 2. Comprueba que la carpeta `dependencias_windows\` está junto a `P4AU-Launcher.exe`:
