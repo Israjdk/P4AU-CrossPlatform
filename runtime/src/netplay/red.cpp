@@ -116,6 +116,15 @@ bool battle_state_valid() {
     return true;
 }
 
+// The battle scene sets up both character objects several seconds before the round starts: while the VS screen /
+// "Sincronizando..." loading transition is still up, the round clock holds frames_gone == 0. Rolling back there
+// restores half-loaded scene state and freezes the game, so only arm once the clock has actually started.
+bool battle_clock_started() {
+    uint32_t w[netplay::kMaxStateWords];
+    const int n = netplay::state_words(w, netplay::kMaxStateWords);
+    return n >= 4 && w[2] > 0;
+}
+
 uint16_t last_real_before(uint32_t frame) {
     auto it = g_real_remote.lower_bound(frame);
     if (it == g_real_remote.begin()) return kNeutralInput;
@@ -379,7 +388,7 @@ void pre_present(CPU& c) {
     const bool peer_recent = last != 0 && now - last < 5'000'000'000ull;
     const bool in_fight = battle_state_valid();
     if (!g_active.load(std::memory_order_relaxed)) {
-        if (peer_recent && in_fight) {
+        if (peer_recent && in_fight && battle_clock_started()) {
             {
                 std::lock_guard lk(g_m);
                 g_real_remote.clear();

@@ -177,6 +177,19 @@ inline void add_excl_pair(uint64_t lo, uint64_t hi) {
     g_excl[g_excl_n++] = (hi + 0xfff) & ~uint64_t(0xfff);
 }
 
+// Byte ranges inside tracked pages that must never be rewound (e.g. PRUDP/NEX connection state sharing a page
+// with the RED input cursor). Their current bytes are preserved when the surrounding page is restored from a log.
+struct LiveRange {
+    uint64_t lo, hi;
+};
+LiveRange g_live[64];
+int g_live_n = 0;
+
+void add_live_range(uint64_t lo, uint64_t hi) {
+    if (g_live_n >= 64 || hi <= lo) return;
+    g_live[g_live_n++] = {lo, hi};
+}
+
 inline bool page_excluded(uint64_t page) {
     for (int i = 0; i < g_excl_n; i += 2)
         if (page >= g_excl[i] && page < g_excl[i + 1]) return true;
@@ -353,7 +366,7 @@ ResumeHook g_resume_hook = nullptr;
 bool g_replay_active = false;
 uint32_t g_battle_idle_frames = 0;
 uint64_t g_replay_until_frame = 0;
-bool g_resuming = false;
+volatile sig_atomic_t g_resuming = 0;
 uint8_t* g_alt_stack = nullptr;
 size_t g_alt_size = 1 << 20;
 Snapshot* g_restore_snap = nullptr;
@@ -491,9 +504,19 @@ __attribute__((noinline)) bool capture_ctx(Snapshot& s) {
     s.frame = g_frame.load();
     s.cpu = *g_current_cpu;  // set in on_present
     det::capture_counters(s.virt, s.reads, s.rng);
+    // Call getcontext directly here on Linux: wrapping it in another function puts the saved resume context in the
+    // wrapper's temporary stack frame, which the resize/memcpy calls below reuse and overwrite (making the restored
+    // context skip the g_resuming check and resume one frame late). Directly, the saved RSP is this function's own
+    // frame base, so calls made after the save stay below it and the frame survives intact in the stack copy.
+#if defined(__ANDROID__)
     rb_ctx_save(*s.uc);
+#else
+    getcontext(s.uc);
+#endif
+    std::atomic_signal_fence(std::memory_order_seq_cst);
     if (g_resuming) {
-        g_resuming = false;
+        g_resuming = 0;
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         return true;
     }
     uint64_t sp = rb_ctx_sp(*s.uc);
@@ -550,6 +573,26 @@ static void dbg(const char* s) {
     need.erase(std::unique(need.begin(), need.end()), need.end());
     dbg("rb-restore: need collected\n");
 
+    // Preserve live byte ranges on the pages being restored: copy their current contents now and put them back
+    // after the page pre-images have been written, before pages are re-protected read-only.
+    struct LiveChunk {
+        uint64_t addr;
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<LiveChunk> live;
+    for (int i = 0; i < g_live_n; i++) {
+        uint64_t lo = g_live[i].lo, hi = g_live[i].hi;
+        for (uint64_t p = lo & ~uint64_t(kPage - 1); p < hi; p += kPage) {
+            if (!std::binary_search(need.begin(), need.end(), p)) continue;
+            uint64_t a = std::max(lo, p);
+            uint64_t b = std::min(hi, p + kPage);
+            LiveChunk ch;
+            ch.addr = a;
+            ch.bytes.assign(reinterpret_cast<const uint8_t*>(a), reinterpret_cast<const uint8_t*>(b));
+            live.push_back(std::move(ch));
+        }
+    }
+
     g_restoring = 1;
     prot_pages(need, PROT_READ | PROT_WRITE);
     dbg("rb-restore: unprotected\n");
@@ -568,6 +611,8 @@ static void dbg(const char* s) {
         }
         if (src) std::memcpy(reinterpret_cast<void*>(p), src, kPage);
     }
+    for (const LiveChunk& ch : live)
+        std::memcpy(reinterpret_cast<void*>(ch.addr), ch.bytes.data(), ch.bytes.size());
     prot_pages(need, PROT_READ);
     g_restoring = 0;
     dbg("rb-restore: memory restored\n");
@@ -598,7 +643,8 @@ static void dbg(const char* s) {
     dbg("rb-restore: counters+cpu\n");
     std::memcpy(reinterpret_cast<void*>(t->stack_low), t->stack.data(), t->stack.size());
     dbg("rb-restore: stack copied\n");
-    g_resuming = true;
+    g_resuming = 1;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
     rb_ctx_restore(*t->uc);
     _exit(4);
 }
@@ -745,6 +791,7 @@ void stop_tracking(uint64_t frame) {
     g_restoring = 0;
     std::fill(g_dirty_bitmap.begin(), g_dirty_bitmap.end(), 0ull);
     g_excl_n = 0;
+    g_live_n = 0;
     audio_resume_after_rollback();
     log("rb: tracking stopped at frame %llu (battle ended)", (unsigned long long)frame);
 #else
@@ -759,12 +806,14 @@ bool start_tracking(CPU& c) {
     ensure_logs();
     if (!refresh_ranges()) return false;
     g_excl_n = 2 * guest_other_thread_memory(g_excl, 400);
+    g_live_n = 0;
     // Keep the game's own RED/PRUDP connection state live across rollback while still rewinding the input ring and
-    // its read cursor/counters (netmgr+0x6a44..0x18400); the protocol block below 0x6a44 must not be rewound or the
-    // game disconnects from its peer (0x29932).
+    // its read cursor/counters. The protocol block below 0x6a44 is excluded entirely; the session/connection state
+    // above the input-control block shares the same pages as the ring tail and is preserved as live bytes.
     if (const LoadedModule* m = module_at(find_symbol("nnMain"))) {
         const uint64_t mgr = m->base + 0x12a7710;
         add_excl_pair(mgr, mgr + 0x6a44);
+        add_live_range(mgr + 0x18438, mgr + 0x18b00);
     }
     audio_pause_for_rollback();
     if (!g_slots)

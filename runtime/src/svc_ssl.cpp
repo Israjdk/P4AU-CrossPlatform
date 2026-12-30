@@ -22,6 +22,7 @@
 #endif
 #include "ipc.h"
 #include "net_bridge.h"
+#include "netplay/rewind.h"
 #include "platform.h"
 
 #include <nx/runtime.h>
@@ -176,6 +177,7 @@ std::shared_ptr<Service> make_ssl_connection() {
         size_t cap = out.addr ? out.size : 0;
         ssize_t n = -1;
         if (h >= 0 && cap > 0) {
+            nx::rollback::prepare_host_write(out.addr, cap);  // kernel recv writes straight into guest pages
             n = ::recv(h, reinterpret_cast<void*>(out.addr), cap, MSG_DONTWAIT);
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 static int logged = 0;
@@ -225,6 +227,7 @@ std::shared_ptr<Service> make_ssl_connection() {
         const int h = host();
         ssize_t n = -1;
         if (h >= 0 && out.addr && out.size) {
+            nx::rollback::prepare_host_write(out.addr, out.size);  // kernel recv writes straight into guest pages
             n = ::recv(h, reinterpret_cast<void*>(out.addr), out.size, MSG_PEEK | MSG_DONTWAIT);
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 static int logged = 0;

@@ -905,6 +905,9 @@ void socket_getsockopt_posix(CPU& c) {
             return;
         }
     }
+    // The kernel writes the option value straight into the guest buffer: unprotect/log it first while rollback
+    // tracking has guest pages read-only, or getsockopt fails with EFAULT (the game sees the socket as dead).
+    if (val && slen) nx::rollback::prepare_host_write(reinterpret_cast<uint64_t>(val), slen);
     // getsockopt requires a non-null optlen even when the caller passed none: hand it a zeroed one.
     int r = (h < 0 || !val) ? -1 : ::getsockopt(h, hlevel, hopt, val, &slen);
     if (r < 0) set_last_error(errno);
