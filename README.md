@@ -26,15 +26,34 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.2.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.3.apk` |
 
-Los paquetes de esta versión están en **[Releases v1.3.2](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.2)**:
+Los paquetes de esta versión están en **[Releases v1.3.3](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.3)**:
 APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
 compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
 firmware ni datos del juego.** **Windows queda pausado** principalmente por la investigación del bajo rendimiento;
 su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los launchers detectan
 automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde la propia
 aplicación.
+
+## Novedades de v1.3.3
+
+- **Rediseño de los launchers de PC y Android:** todo queda un poco más compacto y coherente, con menos scroll y
+  accesos más directos a lo importante.
+- **Música personalizada (OST):** se corrigió el reinicio de la pista al recrear el decoder del mismo BGM y el
+  corte/fade al cambiar de pista; se mantiene el soporte de 86 huecos personalizados, loop interno de HCA, claves HCA
+  de P3R y compartición de la pista con el rival por P2P en online.
+- **Online base:** NEX Friends V2 con lista de amigos y solicitudes reales (enviar, aceptar, rechazar, cancelar,
+  eliminar, presencia y blacklist persistentes). Requiere actualizar y reiniciar `p4au-dedicated` con el `main`
+  actual.
+- **Rollback RED (opt-in):** pruebas locales con dos instancias y latencia simulada (3 y 6 frames), múltiples
+  rollbacks y rondas, comparación de hashes de estado entre pares y reset por ronda; corregidos el quiesce de hilos y
+  el rendimiento del tracking. Sigue activándose solo con `NX_RED_ROLLBACK=1` y permanece desactivado en los
+  launchers.
+- Mantiene todo lo de v1.3.2/v1.3.1/v1.3.0: teclado F1, volumen Android, chat overlay, nube, amigos, vídeo sin
+  parpadeo verde, OST personalizado y HUD RED.
+- **Linux:** `P4AU-Linux-x64.zip` actualizado a 1.3.3. **Windows** sigue pausado por la investigación del mal
+  rendimiento.
 
 ## Novedades de v1.3.2
 
@@ -104,7 +123,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado y tu pr
 
 ### Android
 
-1. Instala `P4AU-Android-v1.3.2.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.3.3.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
