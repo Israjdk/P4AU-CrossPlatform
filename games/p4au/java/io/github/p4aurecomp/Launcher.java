@@ -91,7 +91,7 @@ public class Launcher extends Activity {
     static final int CARD_STROKE = Color.rgb(42, 46, 72);
     static final int GOLD = Color.rgb(183, 154, 62);
     static final int CHIP = Color.rgb(41, 45, 77);
-    static final int ACCENT = Color.rgb(245, 196, 0);
+    static final int ACCENT = Color.rgb(230, 189, 69);
     static final int RED = Color.rgb(226, 75, 90);
     static final int BLUE = Color.rgb(98, 183, 255);
     static final int TEXT = Color.rgb(244, 244, 251);
@@ -176,7 +176,7 @@ public class Launcher extends Activity {
             if (accent) {
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(dp(1));
-                p.setColor(Color.rgb(255, 231, 140));
+                p.setColor(Color.rgb(242, 220, 149));
                 c.drawPath(path, p);
             } else {
                 p.setStyle(Paint.Style.STROKE);
@@ -214,7 +214,7 @@ public class Launcher extends Activity {
             if (selected) {
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(dp(1));
-                p.setColor(Color.rgb(255, 231, 140));
+                p.setColor(Color.rgb(242, 220, 149));
                 c.drawPath(path, p);
             }
             p.setStyle(Paint.Style.FILL);
