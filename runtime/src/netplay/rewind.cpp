@@ -158,6 +158,15 @@ std::atomic<bool> g_session_enabled{false};
 bool g_inited = false;     // env parsed / things set up
 bool g_tracking = false;   // active during a fight
 
+// Sequential-write batching: the game fills large contiguous buffers (vertex/command data) every frame. Taking one
+// fault per 4 KiB page costs ~1500 signals + mprotects per frame and drops the game to 30 fps or less. When the main
+// thread faults consecutive pages, log and unprotect a small run ahead in one mprotect. Other threads keep the
+// single-page path (their writes race with restore less predictably).
+constexpr uint32_t kFaultBatch = 16;
+thread_local bool t_rollback_main = false;
+thread_local uint64_t t_last_fault_page = 0;
+thread_local uint32_t t_fault_run = 0;
+
 // ---- guest ranges ----------------------------------------------------------------------------------------------
 
 struct Range {
@@ -489,6 +498,31 @@ void record_page_fault(uint64_t page) {
     lg.entries[pos] = {page, slot, 0};
 }
 
+// Log the pre-images of up to `count` consecutive pages and unprotect them in one mprotect. Pages already dirty in
+// this frame are already writable and not copied again.
+void record_page_fault_batch(uint64_t page, uint32_t count) {
+    int lid = g_current_log.load(std::memory_order_relaxed);
+    if (lid >= 0) {
+        Log& lg = g_logs[lid];
+        for (uint32_t i = 0; i < count; i++) {
+            const uint64_t p = page + uint64_t(i) * kPage;
+            if (page_excluded(p)) continue;
+            uint32_t idx = 0;
+            if (!page_index(p, idx)) break;
+            if (!mark_dirty(idx)) continue;
+            uint32_t pos = lg.count.fetch_add(1, std::memory_order_relaxed);
+            if (pos >= kLogCapacity) {
+                g_overflow.store(true, std::memory_order_relaxed);
+                continue;
+            }
+            uint32_t slot = g_next_slot.fetch_add(1, std::memory_order_relaxed) % kSlotCount;
+            std::memcpy(g_slots + size_t(slot) * kPage, reinterpret_cast<const void*>(p), kPage);
+            lg.entries[pos] = {p, slot, 0};
+        }
+    }
+    mprotect(reinterpret_cast<void*>(page), size_t(count) * kPage, PROT_READ | PROT_WRITE);
+}
+
 #if NX_RB_IMPL
 inline void unprotect_page(uint64_t page) {
     void* p = reinterpret_cast<void*>(page & ~uint64_t(kPage - 1));
@@ -792,6 +826,7 @@ void stop_tracking(uint64_t frame) {
     std::fill(g_dirty_bitmap.begin(), g_dirty_bitmap.end(), 0ull);
     g_excl_n = 0;
     g_live_n = 0;
+    t_rollback_main = false;
     audio_resume_after_rollback();
     log("rb: tracking stopped at frame %llu (battle ended)", (unsigned long long)frame);
 #else
@@ -802,6 +837,9 @@ void stop_tracking(uint64_t frame) {
 bool start_tracking(CPU& c) {
 #if NX_RB_IMPL
     g_current_cpu = &c;
+    t_rollback_main = true;
+    t_last_fault_page = 0;
+    t_fault_run = 0;
     g_battle_idle_frames = 0;
     ensure_logs();
     if (!refresh_ranges()) return false;
@@ -939,7 +977,28 @@ bool fault_handler(void* addr) {
     if (!g_tracking) return false;
     uint64_t page = reinterpret_cast<uint64_t>(addr) & ~uint64_t(kPage - 1);
     if (!in_tracked_range(page)) return false;
-    if (!g_restoring) record_page_fault(page);
+    if (!g_restoring) {
+        static const bool batch_enabled = [] {
+            const char* e = std::getenv("NX_RB_BATCH");
+            return !(e && e[0] == '0');
+        }();
+        if (t_rollback_main && batch_enabled) {
+            if (t_last_fault_page && page == t_last_fault_page + kPage) {
+                ++t_fault_run;
+                if (t_fault_run >= 2) {
+                    uint32_t n = 1;
+                    while (n < kFaultBatch && in_tracked_range(page + uint64_t(n) * kPage)) ++n;
+                    record_page_fault_batch(page, n);
+                    t_last_fault_page = page + uint64_t(n - 1) * kPage;
+                    return true;
+                }
+            } else {
+                t_fault_run = 0;
+            }
+            t_last_fault_page = page;
+        }
+        record_page_fault(page);
+    }
     unprotect_page(page);
     return true;
 #else
@@ -1025,8 +1084,11 @@ void on_present(CPU& c) {
     }
 
     // The parked sound thread's per-frame update runs on the game thread before the boundary is snapshotted, so
-    // voice pools keep recycling and this work is part of the rollback-able state.
+    // voice pools keep recycling and this work is part of the rollback-able state. Reset the sequential fault run:
+    // a new frame's first fault can start a new batch even if it continues the previous frame's last page.
     audio_rollback_tick();
+    t_last_fault_page = 0;
+    t_fault_run = 0;
 
     // 1. Rotate the undo log: previous step (f-1) finalizes, fresh current log starts for step f.
     rotate_log(f - 1, f);
