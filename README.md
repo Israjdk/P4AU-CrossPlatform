@@ -6,6 +6,9 @@ Port fan no oficial de Persona 4 Arena Ultimax (Nintendo Switch) que funciona de
 nativamente con NCE en Android, y el runtime compartido **SwitchGamesRecomp** reimplementa los servicios de Switch,
 audio, entrada, películas y **NVN sobre Vulkan**.
 
+Solo necesitas tu propia copia de Persona 4 Arena Ultimax (Nintendo Switch), la actualización **1.0.2** y tus claves
+(`prod.keys` / `title.keys`).
+
 Persona 4 Arena Ultimax es © ATLUS / © SEGA, desarrollado por Arc System Works. Proyecto fan no oficial, sin
 afiliación ni respaldo de ATLUS, SEGA, Arc System Works ni Nintendo.
 
