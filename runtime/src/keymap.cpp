@@ -103,6 +103,7 @@ const PadInfo* find_pad_control(PadControl c) {
 
 std::vector<KeyEntry> g_entries;
 std::vector<KeyEntry> g_entries2;
+std::vector<MacroEntry> g_macros(kMacroSlotCount);
 PadControl g_pad_map[kKeyActionCount];  // action -> physical controller control (Count = unbound)
 std::atomic<int> g_gamepad_slot{2};     // player slot owned by the controller (1 or 2); keyboard gets the other
 std::mutex g_keymap_mutex;
@@ -130,6 +131,13 @@ void set_pad_defaults_locked() {
 }
 
 void bump_keymap_generation() { g_keymap_generation.fetch_add(1, std::memory_order_relaxed); }
+
+void clear_macro_for_key_locked(uint32_t scancode) {
+    for (MacroEntry& m : g_macros)
+        if (m.scancode == scancode) m = MacroEntry{};
+}
+
+bool valid_macro_slot(int slot) { return slot >= 0 && slot < kMacroSlotCount; }
 
 void set_defaults() {
     // The layout platform_linux.cpp had hardcoded: WASD and the arrows move, Space A, Shift B (run), J X, K Y, Q/E L/R,
@@ -223,11 +231,46 @@ bool key_action_from_bind(const KeyBind& bind, KeyAction* out) {
     return false;
 }
 
+bool key_action_parse(const char* name, KeyAction* out) {
+    if (!name || !out) return false;
+    for (const ActionInfo& i : kActions)
+        if (std::strcmp(name, i.name) == 0) {
+            *out = i.a;
+            return true;
+        }
+    return false;
+}
+
+KeyEffect keymap_effect_for(uint32_t scancode) {
+    KeyEffect out;
+    std::lock_guard lk(g_keymap_mutex);
+    for (const MacroEntry& m : g_macros) {
+        if (m.scancode != scancode || !m.actions) continue;
+        for (KeyAction a : kMacroActions) {
+            if (!(m.actions & key_action_bit(a))) continue;
+            const KeyBind b = key_action_bind(a);
+            out.buttons |= b.bit;
+            if (b.axis == 1) out.lx = b.value;
+            else if (b.axis == 2) out.ly = b.value;
+        }
+        return out;
+    }
+    for (const KeyEntry& e : g_entries)
+        if (e.scancode == scancode) {
+            out.buttons |= e.bind.bit;
+            if (e.bind.axis == 1) out.lx = e.bind.value;
+            else if (e.bind.axis == 2) out.ly = e.bind.value;
+            break;
+        }
+    return out;
+}
+
 uint64_t keymap_generation() { return g_keymap_generation.load(std::memory_order_relaxed); }
 
 void keymap_reset_defaults() {
     std::lock_guard lk(g_keymap_mutex);
     set_defaults();
+    for (const KeyEntry& e : g_entries) clear_macro_for_key_locked(e.scancode);
     bump_keymap_generation();
 }
 
@@ -262,6 +305,7 @@ bool keymap_load(const std::string& path) {
     {
         std::lock_guard lk(g_keymap_mutex);
         g_entries = std::move(parsed);
+        for (const KeyEntry& e : g_entries) clear_macro_for_key_locked(e.scancode);
         bump_keymap_generation();
     }
     return true;
@@ -270,7 +314,7 @@ bool keymap_load(const std::string& path) {
 bool keymap_save(const std::string& path) {
     std::ofstream f(path, std::ios::trunc);
     if (!f) return false;
-    f << "# P4AU PC keyboard map: <key>=<action>. Edited in-game: Opciones -> Ajustes de botones.\n";
+    f << "# P4AU PC keyboard map: <key>=<action>. Edited in-game: Opciones -> Ajustes de botones / F1.\n";
     f << "# Actions: A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN STICK_LEFT STICK_UP STICK_RIGHT STICK_DOWN L3 R3\n";
     std::vector<KeyEntry> entries;
     {
@@ -318,6 +362,7 @@ void keymap_assign(KeyAction a, uint32_t scancode) {
                                            return e.scancode == scancode || e.bind == b;
                                        }),
                         g_entries.end());
+        clear_macro_for_key_locked(scancode);
         g_entries.push_back({scancode, b});
         bump_keymap_generation();
     }
@@ -414,6 +459,135 @@ void keymap2_unbind(KeyAction a) {
     g_entries2.erase(std::remove_if(g_entries2.begin(), g_entries2.end(),
                                     [b](const KeyEntry& e) { return e.bind == b; }),
                      g_entries2.end());
+}
+
+void macro_reset_defaults() {
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        for (MacroEntry& m : g_macros) m = MacroEntry{};
+        bump_keymap_generation();
+    }
+}
+
+bool macro_load(const std::string& path) {
+    std::ifstream f(path);
+    if (!f) return false;
+    std::vector<MacroEntry> parsed(kMacroSlotCount);
+    bool any = false;
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const size_t colon = line.find(':', eq + 1);
+        if (colon == std::string::npos) continue;
+        const int slot = std::atoi(trim(line.substr(0, eq)).c_str()) - 1;
+        if (!valid_macro_slot(slot)) continue;
+        uint32_t sc = 0;
+        if (!key_scancode_parse(trim(line.substr(eq + 1, colon - eq - 1)).c_str(), &sc)) continue;
+        const std::string actions = trim(line.substr(colon + 1));
+        uint32_t mask = 0;
+        size_t pos = 0;
+        while (pos <= actions.size()) {
+            const size_t plus = actions.find('+', pos);
+            const std::string token =
+                trim(actions.substr(pos, plus == std::string::npos ? std::string::npos : plus - pos));
+            KeyAction a = KeyAction::Count;
+            if (key_action_parse(token.c_str(), &a) && (macro_action_mask() & key_action_bit(a)))
+                mask |= key_action_bit(a);
+            if (plus == std::string::npos) break;
+            pos = plus + 1;
+        }
+        if (!sc || !mask) continue;
+        for (MacroEntry& m : parsed)
+            if (m.scancode == sc) m = MacroEntry{};
+        parsed[size_t(slot)] = {sc, mask};
+        any = true;
+    }
+    if (!any) return false;
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        g_macros = std::move(parsed);
+        for (const MacroEntry& m : g_macros) {
+            if (!m.scancode) continue;
+            g_entries.erase(std::remove_if(g_entries.begin(), g_entries.end(),
+                                           [&m](const KeyEntry& e) { return e.scancode == m.scancode; }),
+                            g_entries.end());
+        }
+        bump_keymap_generation();
+    }
+    return true;
+}
+
+bool macro_save(const std::string& path) {
+    std::ofstream f(path, std::ios::trunc);
+    if (!f) return false;
+    f << "# P4AU PC keyboard macros: <slot>=<key>:<ACTION>+<ACTION>...\n";
+    f << "# Edited in-game: F1 -> CONFIGURAR MACROS.\n";
+    f << "# Actions: A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN L3 R3\n";
+    std::vector<MacroEntry> macros;
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        macros = g_macros;
+    }
+    for (int i = 0; i < kMacroSlotCount; i++) {
+        const MacroEntry& m = macros[size_t(i)];
+        if (!m.scancode || !m.actions) continue;
+        const char* key = key_scancode_name(m.scancode);
+        if (std::strcmp(key, "UNKNOWN") == 0) continue;
+        std::string combo;
+        for (KeyAction a : kMacroActions) {
+            if (!(m.actions & key_action_bit(a))) continue;
+            if (!combo.empty()) combo += '+';
+            combo += key_action_name(a);
+        }
+        if (combo.empty()) continue;
+        f << (i + 1) << '=' << key << ':' << combo << '\n';
+    }
+    return f.good();
+}
+
+std::vector<MacroEntry> macro_entries() {
+    std::lock_guard lk(g_keymap_mutex);
+    return g_macros;
+}
+
+MacroEntry macro_entry(int slot) {
+    if (!valid_macro_slot(slot)) return {};
+    std::lock_guard lk(g_keymap_mutex);
+    return g_macros[size_t(slot)];
+}
+
+bool macro_set(int slot, uint32_t scancode, uint32_t actions) {
+    if (!valid_macro_slot(slot) || !scancode || !actions || (actions & ~macro_action_mask())) return false;
+    {
+        std::lock_guard lk(g_keymap_mutex);
+        for (int i = 0; i < kMacroSlotCount; i++)
+            if (i != slot && g_macros[size_t(i)].scancode == scancode) g_macros[size_t(i)] = MacroEntry{};
+        g_entries.erase(std::remove_if(g_entries.begin(), g_entries.end(),
+                                       [scancode](const KeyEntry& e) { return e.scancode == scancode; }),
+                        g_entries.end());
+        g_macros[size_t(slot)] = {scancode, actions};
+        bump_keymap_generation();
+    }
+    return true;
+}
+
+void macro_clear(int slot) {
+    if (!valid_macro_slot(slot)) return;
+    std::lock_guard lk(g_keymap_mutex);
+    if (g_macros[size_t(slot)].scancode || g_macros[size_t(slot)].actions) {
+        g_macros[size_t(slot)] = MacroEntry{};
+        bump_keymap_generation();
+    }
+}
+
+uint32_t macro_actions_for_scancode(uint32_t scancode) {
+    std::lock_guard lk(g_keymap_mutex);
+    for (const MacroEntry& m : g_macros)
+        if (m.scancode == scancode) return m.actions;
+    return 0;
 }
 
 const char* key_scancode_name(uint32_t scancode) {
@@ -658,6 +832,8 @@ void set_gamepad_slot(int slot) {
 void controls_load(const std::string& data_root) {
     keymap_reset_defaults();
     if (!keymap_load(data_root + "/keymap.txt")) keymap_save(data_root + "/keymap.txt");
+    macro_reset_defaults();
+    if (!macro_load(data_root + "/macros.txt")) macro_save(data_root + "/macros.txt");
     gamepad_reset_defaults();
     if (!gamepad_load(data_root + "/gamepad.txt")) gamepad_save(data_root + "/gamepad.txt");
     int slot = 2;
@@ -681,6 +857,7 @@ void controls_load(const std::string& data_root) {
 
 bool controls_save(const std::string& data_root) {
     bool ok = keymap_save(data_root + "/keymap.txt");
+    ok = macro_save(data_root + "/macros.txt") && ok;
     ok = gamepad_save(data_root + "/gamepad.txt") && ok;
     std::ofstream f(data_root + "/controls.txt", std::ios::trunc);
     if (!f) return false;
@@ -692,6 +869,7 @@ bool controls_save(const std::string& data_root) {
 
 void controls_reset_defaults() {
     keymap_reset_defaults();
+    macro_reset_defaults();
     gamepad_reset_defaults();
     set_gamepad_slot(2);
 }

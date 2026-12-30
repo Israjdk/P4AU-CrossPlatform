@@ -40,6 +40,9 @@ aplicación.
 
 - **Rediseño de los launchers de PC y Android:** todo queda un poco más compacto y coherente, con menos scroll y
   accesos más directos a lo importante.
+- **Macros de teclado en PC:** el menú **F1** incorpora **CONFIGURAR MACROS** con 8 ranuras para asignar una tecla
+  a varios botones a la vez (por ejemplo A+B o B+C). Se guardan en `macros.txt`; al usar una tecla en una macro deja
+  de realizar su acción normal.
 - **Música personalizada (OST):** se corrigió el reinicio de la pista al recrear el decoder del mismo BGM y el
   corte/fade al cambiar de pista; se mantiene el soporte de 86 huecos personalizados, loop interno de HCA, claves HCA
   de P3R y compartición de la pista con el rival por P2P en online.
@@ -591,8 +594,9 @@ los shaders en el teléfono, cargando el `exefs` del dump del jugador con el run
 ## Controles y mandos
 
 - **Linux:** teclado y mandos estándar vía SDL3 (hasta 2). Los mapas PC se guardan en `keymap.txt` (teclado por
-  scancode), `gamepad.txt` (controles físicos del mando a acciones) y `controls.txt` (`gamepad_slot=1|2`; el teclado
-  ocupa la otra ranura; por defecto teclado J1 y mando J2, configurable para jugar solo con mando como J1).
+  scancode), `macros.txt` (hasta 8 macros de teclado: una tecla pulsa varios botones a la vez), `gamepad.txt`
+  (controles físicos del mando a acciones) y `controls.txt` (`gamepad_slot=1|2`; el teclado ocupa la otra ranura; por
+  defecto teclado J1 y mando J2, configurable para jugar solo con mando como J1).
 - **Windows:** teclado y **XInput** (hasta 2 mandos) usan los mismos `keymap.txt`, `gamepad.txt` y `controls.txt` con
   el mismo enrutado por ranuras. **F1** abre el panel de diagnóstico Win32 (FPS, ping P2P, pantalla completa,
   diagnóstico copiable); la pantalla **Ajustes de botones** del juego queda como la original. El HUD y los botones
@@ -607,7 +611,8 @@ los shaders en el teléfono, cargando el `exefs` del dump del jugador con el run
   físico en Android) dibuja keycaps de teclado propios según `keymap.txt`; en Windows de momento sigue con el layout
   de mando. `NX_GAMEPAD_LAYOUT=auto|0|1|2|3` (también `nintendo`, `xbox`, `playstation`, `keyboard`) permite forzar
   el layout. **F1** en Linux abre el panel de diagnóstico (FPS, ping P2P, pantalla completa y copiar diagnóstico) e
-  incluye **CONFIGURAR TECLADO** para reasignar las teclas de `keymap.txt` (no edita usuario ni el mapa del mando).
+  incluye **CONFIGURAR TECLADO** para reasignar las teclas de `keymap.txt` y **CONFIGURAR MACROS** para crear hasta
+  8 macros de teclado en `macros.txt` (no edita usuario ni el mapa del mando).
 
 ## Tests
 

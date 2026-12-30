@@ -2,6 +2,7 @@
 // trip, and the rules for assigning/unbinding a key. Run by ctest (NX_TESTS=ON).
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <system_error>
 
@@ -94,6 +95,64 @@ int main() {
     CHECK(key_scancode_from_windows_vk(0x20) == 44);
     CHECK(key_scancode_from_windows_vk(0xA0) == 225);
 
+    // Keyboard macros: one key presses several actions at once; trigger keys are owned by one binding.
+    macro_reset_defaults();
+    CHECK(macro_entries().size() == size_t(kMacroSlotCount));
+    CHECK(!macro_set(-1, 10, key_action_bit(KeyAction::A)));
+    CHECK(!macro_set(0, 0, key_action_bit(KeyAction::A)));
+    CHECK(!macro_set(0, 10, 0));
+    CHECK(!macro_set(0, 10, key_action_bit(KeyAction::StickLeft)));  // stick axes are not macro actions
+    const uint32_t ab = key_action_bit(KeyAction::A) | key_action_bit(KeyAction::B);
+    CHECK(macro_set(0, 10, ab));
+    CHECK(macro_entry(0).scancode == 10);
+    CHECK(macro_entry(0).actions == ab);
+    CHECK(macro_actions_for_scancode(10) == ab);
+    KeyEffect effect = keymap_effect_for(10);
+    CHECK(effect.buttons == (kA | kB));
+    CHECK(effect.lx == 0 && effect.ly == 0);
+
+    // A macro steals its trigger key from keymap.txt and from another macro; rebinding an action clears it.
+    keymap_reset_defaults();
+    CHECK(macro_set(1, 44, ab));  // Space was A
+    CHECK(keymap_bind_for(44).empty());
+    CHECK(keymap_effect_for(44).buttons == (kA | kB));
+    keymap_assign(KeyAction::A, 44);
+    CHECK(macro_entry(1).scancode == 0);
+    CHECK(keymap_bind_for(44).bit == kA);
+    CHECK(macro_set(0, 10, key_action_bit(KeyAction::A) | key_action_bit(KeyAction::X)));
+    const uint32_t bdownr = key_action_bit(KeyAction::B) | key_action_bit(KeyAction::Down) |
+                            key_action_bit(KeyAction::StickR);
+    CHECK(macro_set(2, 10, bdownr));
+    CHECK(macro_entry(0).scancode == 0);
+    CHECK(macro_entry(2).scancode == 10);
+    effect = keymap_effect_for(10);
+    CHECK(effect.buttons == (kB | kDown | kStickR));
+    CHECK(effect.ly == -kStickMax);  // Down also pushes the left stick
+    CHECK(macro_entry(2).actions == bdownr);
+
+    // Macro file round trip and load conflict with the keyboard defaults.
+    auto macpath = std::filesystem::temp_directory_path() / "p4au_macros_test.txt";
+    CHECK(macro_save(macpath.string()));
+    macro_reset_defaults();
+    CHECK(macro_entry(2).scancode == 0);
+    CHECK(macro_load(macpath.string()));
+    CHECK(macro_entry(2).scancode == 10);
+    CHECK(macro_entry(2).actions == bdownr);
+    {
+        std::ofstream f(macpath, std::ios::trunc);
+        f << "# macro on Space (default A)\n1=SPACE:A+B\n";
+    }
+    keymap_reset_defaults();
+    CHECK(keymap_bind_for(44).bit == kA);
+    CHECK(macro_load(macpath.string()));
+    CHECK(keymap_bind_for(44).empty());
+    CHECK(keymap_effect_for(44).buttons == (kA | kB));
+    keymap_reset_defaults();  // restoring defaults takes the default keys back
+    CHECK(macro_entry(0).scancode == 0);
+    CHECK(keymap_bind_for(44).bit == kA);
+    macro_reset_defaults();
+    std::filesystem::remove(macpath, ec);
+
     // Controller map: defaults, stealing a physical control from another action, save/load round trip.
     gamepad_reset_defaults();
     CHECK(gamepad_binding(KeyAction::A) == PadControl::A);
@@ -123,6 +182,7 @@ int main() {
     auto root = std::filesystem::temp_directory_path() / "p4au_controls_test";
     std::filesystem::create_directories(root, ec);
     keymap_assign(KeyAction::A, 19);  // P
+    CHECK(macro_set(3, 10, ab));      // G = A+B
     CHECK(gamepad_assign(KeyAction::X, PadControl::Y));
     uint64_t gen = controls_generation();
     CHECK(controls_save(root.string()));
@@ -130,10 +190,13 @@ int main() {
     controls_reset_defaults();
     CHECK(gamepad_slot() == 2);
     CHECK(keymap_bind_for(19).empty());
+    CHECK(macro_entry(3).scancode == 0);
     controls_load(root.string());
     CHECK(gamepad_slot() == 1);
     CHECK(keyboard_slot() == 2);
     CHECK(keymap_bind_for(19).bit == kA);
+    CHECK(macro_entry(3).scancode == 10);
+    CHECK(macro_entry(3).actions == ab);
     CHECK(gamepad_binding(KeyAction::X) == PadControl::Y);
     std::filesystem::remove_all(root, ec);
     std::filesystem::remove(padpath, ec);

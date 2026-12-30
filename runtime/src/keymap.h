@@ -1,5 +1,7 @@
-// The PC input maps sampled by the platform layer and edited inside the game (Options -> Ajustes de botones):
+// The PC input maps sampled by the platform layer and edited inside the game (Options -> Ajustes de botones) or,
+// for keyboard and macros, in the F1 panel:
 //  - keymap.txt: physical keyboard key (USB HID scancode / SDL_SCANCODE_*) -> pad action.
+//  - macros.txt: up to 8 keyboard macros: one physical key -> several pad actions at once (A+B, Left+A, ...).
 //  - gamepad.txt: physical controller button (canonical label: A/B/X/Y/L/R/ZL/ZR/+/.../L3/R3) -> pad action.
 //  - controls.txt: which player owns the controller (1 or 2, default 2); the keyboard takes the other slot.
 // The old player-2 keyboard map API (keymap2.txt) is kept for compatibility, but the PC input routing uses the
@@ -38,11 +40,56 @@ const char* key_action_name(KeyAction a);     // the settings file's spelling: "
 const char* key_action_display(KeyAction a);  // the menu's label: "A", "+", "Left", "Stick Left"
 KeyBind key_action_bind(KeyAction a);
 bool key_action_from_bind(const KeyBind& bind, KeyAction* out);
+bool key_action_parse(const char* name, KeyAction* out);
+
+constexpr uint32_t key_action_bit(KeyAction a) { return 1u << static_cast<unsigned>(a); }
 
 struct KeyEntry {
     uint32_t scancode = 0;  // SDL3 scancode (USB HID usage, SDL_SCANCODE_*)
     KeyBind bind;
 };
+
+// A macro is one keyboard key pressing several pad actions at the same time (A+B, Left+A, ...). Only the
+// actions in kMacroActions are allowed: the face/shoulder buttons, +/-, d-pad and stick clicks (no analog axes).
+inline constexpr KeyAction kMacroActions[] = {
+    KeyAction::A, KeyAction::B, KeyAction::X, KeyAction::Y, KeyAction::L, KeyAction::R,
+    KeyAction::ZL, KeyAction::ZR, KeyAction::Plus, KeyAction::Minus,
+    KeyAction::Left, KeyAction::Up, KeyAction::Right, KeyAction::Down,
+    KeyAction::StickL, KeyAction::StickR,
+};
+constexpr size_t kMacroActionCount = sizeof(kMacroActions) / sizeof(kMacroActions[0]);
+constexpr int kMacroSlotCount = 8;
+
+constexpr uint32_t macro_action_mask() {
+    uint32_t mask = 0;
+    for (KeyAction a : kMacroActions) mask |= key_action_bit(a);
+    return mask;
+}
+
+struct MacroEntry {
+    uint32_t scancode = 0;  // SDL3 scancode of the trigger key; 0 when the slot is empty
+    uint32_t actions = 0;   // bitmask of key_action_bit(KeyAction) (only kMacroActions bits)
+};
+
+// What one physical keyboard key presses this frame: a normal keymap entry or a macro. buttons is the OR of the
+// NpadButton bits and lx/ly are the left-stick axes pushed by directional actions (0 when unused).
+struct KeyEffect {
+    uint64_t buttons = 0;
+    int32_t lx = 0, ly = 0;
+};
+
+KeyEffect keymap_effect_for(uint32_t scancode);
+
+// Keyboard macros (macros.txt). A physical key belongs to at most one binding: assigning it to a macro removes it
+// from keymap.txt, and assigning it to a normal action or another macro clears the old owner.
+void macro_reset_defaults();  // all slots empty
+bool macro_load(const std::string& path);  // false when missing or no usable line (the map in use stays)
+bool macro_save(const std::string& path);
+std::vector<MacroEntry> macro_entries();  // always kMacroSlotCount entries in slot order
+MacroEntry macro_entry(int slot);         // empty when slot is out of range
+bool macro_set(int slot, uint32_t scancode, uint32_t actions);
+void macro_clear(int slot);
+uint32_t macro_actions_for_scancode(uint32_t scancode);  // 0 when the key is not a macro trigger
 
 // The map in use. Main thread only: platform_linux samples it there and the debug menu edits it there.
 // Player 1 (keymap.txt):
@@ -99,10 +146,11 @@ int gamepad_slot();
 int keyboard_slot();
 void set_gamepad_slot(int slot);
 
-// Load/save the complete PC control configuration under data_root (keymap.txt, gamepad.txt, controls.txt).
+// Load/save the complete PC control configuration under data_root (keymap.txt, macros.txt, gamepad.txt,
+// controls.txt).
 void controls_load(const std::string& data_root);
 bool controls_save(const std::string& data_root);
 void controls_reset_defaults();
-uint64_t controls_generation();  // bumped on keyboard or gamepad map changes
+uint64_t controls_generation();  // bumped on keyboard, macro or gamepad map changes
 
 }  // namespace nx

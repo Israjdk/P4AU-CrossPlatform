@@ -42,7 +42,13 @@ constexpr uint32_t kDark = 0xFF11131A;
 
 enum HitId {
     kHitFps = 1, kHitFullscreen = 2, kHitCopy = 3, kHitClose = 4,
-    kHitKeyboard = 5, kHitKbDefaults = 6, kHitKbBack = 7, kHitKbActionBase = 100,
+    kHitKeyboard = 5, kHitKbDefaults = 6, kHitKbBack = 7,
+    kHitMacros = 8, kHitMacroBack = 9,
+    kHitKbActionBase = 100,
+    kHitMacroSlotBase = 200,
+    kHitMacroTrigger = 300,
+    kHitMacroActionBase = 400,
+    kHitMacroSave = 500, kHitMacroClear = 501, kHitMacroDiscard = 502,
 };
 
 struct Hit {
@@ -58,8 +64,12 @@ struct State {
     uint64_t status_until = 0;
     uint64_t last_frame = 0;
     bool dumped = false;
-    int panel = 0;    // 0 main diagnostics, 1 keyboard configuration
+    int panel = 0;    // 0 main diagnostics, 1 keyboard configuration, 2 macro configuration
     int capture = -1; // int(KeyAction) waiting for a key, -1 none
+    int macro_slot = 0;
+    bool macro_capture = false;
+    uint32_t macro_key = 0;
+    uint32_t macro_actions = 0;
     std::vector<Hit> hits;
 };
 
@@ -288,11 +298,12 @@ void draw_ping_card(int x, int y, int w, int h) {
 void draw_tools_card(int x, int y, int w, int h) {
     card(x, y, w, h, "HERRAMIENTAS");
     const bool fs = nx::plat::window_fullscreen();
-    text(x + 16, y + 42, fs ? "Ventana: pantalla completa" : "Ventana: modo ventana", kText, 1);
-    button(x + 16, y + 64, w - 32, 30, fs ? "VOLVER A VENTANA (F11)" : "PANTALLA COMPLETA (F11)", kHitFullscreen);
-    button(x + 16, y + 102, w - 32, 30, "COPIAR DIAGNOSTICO", kHitCopy);
-    button(x + 16, y + 140, w - 32, 30, "CONFIGURAR TECLADO", kHitKeyboard, true);
-    text(x + 16, y + h - 24, "Copia FPS, ping, ranuras y ventana.", kDim, 1);
+    text(x + 16, y + 38, fs ? "Ventana: pantalla completa" : "Ventana: modo ventana", kText, 1);
+    button(x + 16, y + 54, w - 32, 26, fs ? "VOLVER A VENTANA (F11)" : "PANTALLA COMPLETA (F11)", kHitFullscreen);
+    button(x + 16, y + 83, w - 32, 26, "COPIAR DIAGNOSTICO", kHitCopy);
+    button(x + 16, y + 112, w - 32, 26, "CONFIGURAR TECLADO", kHitKeyboard);
+    button(x + 16, y + 141, w - 32, 26, "CONFIGURAR MACROS", kHitMacros, true);
+    text(x + 16, y + h - 22, "Copia FPS, ping, ranuras y ventana.", kDim, 1);
 }
 
 std::string diagnostic_text() {
@@ -346,6 +357,22 @@ std::string key_action_keys_text(KeyAction a) {
     return s.empty() ? "(sin asignar)" : s;
 }
 
+std::string macro_combo_text(uint32_t actions) {
+    std::string s;
+    for (KeyAction a : kMacroActions) {
+        if (!(actions & key_action_bit(a))) continue;
+        if (!s.empty()) s += '+';
+        s += key_action_name(a);
+    }
+    return s;
+}
+
+void load_macro_draft() {
+    const MacroEntry e = macro_entry(g.macro_slot);
+    g.macro_key = e.scancode;
+    g.macro_actions = e.actions;
+}
+
 void draw_keyboard_panel() {
     constexpr int colW = 354, rowH = 38, y0 = 78;
     for (int i = 0; i < int(kKeyActionCount); i++) {
@@ -364,13 +391,67 @@ void draw_keyboard_panel() {
     }
 }
 
+void draw_macro_panel() {
+    const std::vector<MacroEntry> entries = macro_entries();
+    card(24, 78, 300, 410, "MACROS");
+    int active = 0;
+    for (int i = 0; i < kMacroSlotCount; i++) {
+        const MacroEntry& e = entries[size_t(i)];
+        if (e.scancode && e.actions) active++;
+        const int x = 36, y = 110 + i * 42, w = 276, h = 36;
+        const bool selected = g.macro_slot == i;
+        fill(x, y, w, h, selected ? kCardHi : kCard);
+        frame_box(x, y, w, h, selected ? kAccent : kBorder);
+        text(x + 8, y + 6, "M" + std::to_string(i + 1), selected ? kAccent : kDim, 1);
+        const std::string key = e.scancode ? std::string(key_scancode_display(e.scancode)) : std::string("(sin tecla)");
+        text(x + 36, y + 6, fit(key, 108, 1), e.scancode ? kText : kWarn, 1);
+        const std::string combo = e.actions ? macro_combo_text(e.actions) : std::string("Sin configurar");
+        text(x + 8, y + 20, fit(combo, w - 16, 1), kDim, 1);
+        g.hits.push_back({float(x), float(y), float(w), float(h), kHitMacroSlotBase + i});
+    }
+    char count[48];
+    std::snprintf(count, sizeof count, "Activas: %d / %d", active, kMacroSlotCount);
+    text(36, 462, count, kDim, 1);
+
+    card(340, 78, 416, 410, "EDITAR MACRO " + std::to_string(g.macro_slot + 1));
+    text(356, 118, "Tecla:", kDim, 1);
+    const std::string key_text = g.macro_capture
+                                     ? std::string("Pulsa tecla... (ESC)")
+                                     : (g.macro_key ? std::string(key_scancode_display(g.macro_key))
+                                                    : std::string("(sin tecla)"));
+    text(412, 118, fit(key_text, 150, 1),
+         g.macro_capture ? kAccent : (g.macro_key ? kText : kWarn), 1);
+    button(576, 110, 164, 28, g.macro_capture ? "CANCELAR" : "CAPTURAR", kHitMacroTrigger, g.macro_capture);
+
+    text(356, 164, "Botones que pulsa (toca para cambiar):", kText, 1);
+    for (size_t i = 0; i < kMacroActionCount; i++) {
+        const KeyAction a = kMacroActions[i];
+        const int col = int(i % 4), row = int(i / 4);
+        const int bx = 356 + col * 96, by = 188 + row * 32;
+        const bool on = (g.macro_actions & key_action_bit(a)) != 0;
+        button(bx, by, 90, 28, key_action_display(a), kHitMacroActionBase + int(i), on);
+    }
+    const std::string combo = macro_combo_text(g.macro_actions);
+    text(356, 326, fit(g.macro_actions ? "Activa: " + combo : std::string("Sin botones seleccionados"), 384, 1),
+         g.macro_actions ? kAccent : kDim, 1);
+    text(356, 348, "Una tecla pulsa varios botones a la vez.", kDim, 1);
+    button(356, 432, 140, 30, "GUARDAR", kHitMacroSave, true);
+    button(504, 432, 110, 30, "DESCARTAR", kHitMacroDiscard);
+    button(622, 432, 118, 30, "BORRAR", kHitMacroClear);
+}
+
 void build_frame() {
     g.hits.clear();
     fill(0, 0, kW, kH, kBg);
     fill(24, 20, 4, 34, kAccent);
-    text(40, 20, g.panel == 1 ? "P4AU  /  TECLADO" : "P4AU  /  DIAGNOSTICO", kAccent, 2);
-    text(40, 44, g.panel == 1 ? "Mapa de teclado del jugador (keymap.txt)" : "Panel de pruebas y estado de la sesion",
-         kDim, 1);
+    const char* title = g.panel == 1 ? "P4AU  /  TECLADO"
+                        : g.panel == 2 ? "P4AU  /  MACROS"
+                                       : "P4AU  /  DIAGNOSTICO";
+    const char* subtitle = g.panel == 1 ? "Mapa de teclado del jugador (keymap.txt)"
+                            : g.panel == 2 ? "Combina varios botones en una sola tecla (macros.txt)"
+                                           : "Panel de pruebas y estado de la sesion";
+    text(40, 20, title, kAccent, 2);
+    text(40, 44, subtitle, kDim, 1);
     pill(kW - 100, 24, "F1", kAccent);
 
     if (g.panel == 1) {
@@ -378,11 +459,24 @@ void build_frame() {
         fill(0, kH - 58, kW, 58, kCard);
         fill(0, kH - 58, kW, 1, kBorder);
         if (!g.status.empty() && now_ms() < g.status_until)
-            text(24, kH - 38, g.status, g.status_color, 1);
+            text(24, kH - 38, fit(g.status, kW - 150, 1), g.status_color, 1);
         else
             text(24, kH - 38, "Clic en CAMBIAR y pulsa la nueva tecla. ESC cancela.", kDim, 1);
         button(24, kH - 86, 210, 28, "RESTAURAR POR DEFECTO", kHitKbDefaults);
         button(244, kH - 86, 120, 28, "VOLVER", kHitKbBack);
+        button(kW - 124, kH - 46, 100, 28, "CERRAR", kHitClose);
+        return;
+    }
+
+    if (g.panel == 2) {
+        draw_macro_panel();
+        fill(0, kH - 58, kW, 58, kCard);
+        fill(0, kH - 58, kW, 1, kBorder);
+        if (!g.status.empty() && now_ms() < g.status_until)
+            text(24, kH - 38, fit(g.status, kW - 280, 1), g.status_color, 1);
+        else
+            text(24, kH - 38, "Elige una macro, cambia su tecla y marca sus botones. ESC vuelve.", kDim, 1);
+        button(kW - 238, kH - 46, 100, 28, "VOLVER", kHitMacroBack);
         button(kW - 124, kH - 46, 100, 28, "CERRAR", kHitClose);
         return;
     }
@@ -432,13 +526,90 @@ void activate(int id) {
     if (id == kHitKeyboard) {
         g.panel = 1;
         g.capture = -1;
+        g.macro_capture = false;
         g.dirty = true;
         return;
     }
     if (id == kHitKbBack) {
         g.panel = 0;
         g.capture = -1;
+        g.macro_capture = false;
         g.dirty = true;
+        return;
+    }
+    if (id == kHitMacros) {
+        g.panel = 2;
+        g.capture = -1;
+        g.macro_capture = false;
+        g.macro_slot = 0;
+        load_macro_draft();
+        g.dirty = true;
+        return;
+    }
+    if (id == kHitMacroBack) {
+        g.panel = 0;
+        g.capture = -1;
+        g.macro_capture = false;
+        g.dirty = true;
+        return;
+    }
+    if (id >= kHitMacroSlotBase && id < kHitMacroSlotBase + kMacroSlotCount) {
+        g.macro_slot = id - kHitMacroSlotBase;
+        g.macro_capture = false;
+        load_macro_draft();
+        g.dirty = true;
+        return;
+    }
+    if (id == kHitMacroTrigger) {
+        g.macro_capture = !g.macro_capture;
+        if (g.macro_capture) set_status("Pulsa la tecla que activara la macro (ESC cancela)", true);
+        else set_status("Captura cancelada", true);
+        g.dirty = true;
+        return;
+    }
+    if (id >= kHitMacroActionBase && id < kHitMacroActionBase + int(kMacroActionCount)) {
+        const int idx = id - kHitMacroActionBase;
+        g.macro_actions ^= key_action_bit(kMacroActions[size_t(idx)]);
+        g.macro_capture = false;
+        g.dirty = true;
+        return;
+    }
+    if (id == kHitMacroSave) {
+        if (!g.macro_key) {
+            set_status("Elige una tecla para la macro", false);
+            return;
+        }
+        if (!g.macro_actions) {
+            set_status("Marca al menos un boton para la macro", false);
+            return;
+        }
+        if (!macro_set(g.macro_slot, g.macro_key, g.macro_actions)) {
+            set_status("No se pudo guardar la macro", false);
+            return;
+        }
+        if (!controls_save(nx::plat::data_root())) {
+            set_status("No se pudo escribir macros.txt", false);
+            return;
+        }
+        g.macro_capture = false;
+        set_status("Macro " + std::to_string(g.macro_slot + 1) + " guardada: " +
+                       key_scancode_display(g.macro_key) + " = " + macro_combo_text(g.macro_actions),
+                   true);
+        return;
+    }
+    if (id == kHitMacroDiscard) {
+        load_macro_draft();
+        g.macro_capture = false;
+        set_status("Cambios descartados", true);
+        return;
+    }
+    if (id == kHitMacroClear) {
+        macro_clear(g.macro_slot);
+        controls_save(nx::plat::data_root());
+        g.macro_key = 0;
+        g.macro_actions = 0;
+        g.macro_capture = false;
+        set_status("Macro " + std::to_string(g.macro_slot + 1) + " borrada", true);
         return;
     }
     if (id == kHitKbDefaults) {
@@ -485,6 +656,28 @@ void click(float mx, float my) {
 }
 
 void key_down(uint32_t scancode) {
+    if (g.macro_capture) {
+        if (scancode == SDL_SCANCODE_ESCAPE) {
+            g.macro_capture = false;
+            set_status("Captura cancelada", true);
+            return;
+        }
+        if (scancode == 0) return;
+        if (scancode == SDL_SCANCODE_F1 || scancode == SDL_SCANCODE_F11) {
+            g.macro_capture = false;
+            set_status("Tecla reservada por el menu", false);
+            return;
+        }
+        if (std::strcmp(key_scancode_name(scancode), "UNKNOWN") == 0) {
+            g.macro_capture = false;
+            set_status("Tecla no soportada", false);
+            return;
+        }
+        g.macro_key = scancode;
+        g.macro_capture = false;
+        set_status(std::string("Tecla ") + key_scancode_display(scancode) + " lista. Pulsa GUARDAR.", true);
+        return;
+    }
     if (g.capture >= 0) {
         if (scancode == SDL_SCANCODE_ESCAPE) {
             g.capture = -1;
@@ -505,9 +698,10 @@ void key_down(uint32_t scancode) {
         return;
     }
     if (scancode == SDL_SCANCODE_ESCAPE) {
-        if (g.panel == 1) {
+        if (g.panel != 0) {
             g.panel = 0;
             g.capture = -1;
+            g.macro_capture = false;
             g.dirty = true;
         } else {
             hide();
@@ -529,6 +723,10 @@ void show() {
     g.dumped = false;
     g.panel = 0;
     g.capture = -1;
+    g.macro_slot = 0;
+    g.macro_capture = false;
+    g.macro_key = 0;
+    g.macro_actions = 0;
     g.status.clear();
 
     if (!nx::plat::headless()) {
@@ -575,6 +773,8 @@ void show() {
 void hide() {
     if (!g.visible) return;
     g.visible = false;
+    g.capture = -1;
+    g.macro_capture = false;
     if (g_prev_focus) {
         SDL_RaiseWindow(g_prev_focus);
         g_prev_focus = nullptr;

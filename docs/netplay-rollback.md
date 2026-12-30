@@ -26,7 +26,8 @@ inputs por UDP P2P con el rival y el runtime añade predicción + rebobinado sob
    - `NN` = RTT medido con el canal de ping del OST (ms; `--MS` mientras llega la primera medida).
    - `NF` = frames de rollback pendientes (0 con conexión perfecta, hasta 12).
 4. El HUD se oculta con `NX_PING_OVERLAY=0`. **F1** (Linux/Windows) muestra la latencia de la sesión RED en el panel
-   de diagnóstico; en Linux incluye además **CONFIGURAR TECLADO** para editar `keymap.txt`.
+   de diagnóstico; en Linux incluye además **CONFIGURAR TECLADO** y **CONFIGURAR MACROS** para editar `keymap.txt`
+   y `macros.txt`.
 
 No hace falta abrir ni configurar `UDP 27016`: el relay del rollback separado era un prototipo y ya no se usa
 desde el launcher (las variables antiguas `NX_NET_*` se limpian al lanzar el juego). El servidor dedicado conserva

@@ -406,10 +406,10 @@ void sample_locked() {
     PadState kb, gp[2];
     for (uint32_t sc = 1; sc < kScCount; sc++) {
         if (!key_down[sc]) continue;
-        nx::KeyBind b = nx::keymap_bind_for(sc);
-        kb.buttons |= b.bit;
-        if (b.axis == 1) kb.lx = b.value;
-        else if (b.axis == 2) kb.ly = b.value;
+        const nx::KeyEffect e = nx::keymap_effect_for(sc);
+        kb.buttons |= e.buttons;
+        if (e.lx) kb.lx = e.lx;
+        if (e.ly) kb.ly = e.ly;
     }
     apply_tokens(tokens[0], gp[0]);
     apply_tokens(tokens[1], gp[1]);

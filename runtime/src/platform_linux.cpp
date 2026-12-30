@@ -412,11 +412,11 @@ static void sample_input() {
         if (kb_state) {
             for (uint32_t sc = 0; sc < SDL_SCANCODE_COUNT; sc++) {
                 if (!kb_state[sc]) continue;
-                nx::KeyBind b = nx::keymap_bind_for(sc);
-                kb.buttons |= b.bit;
-                if (!kbd_prev_p1[sc]) kb.buttons_edge |= b.bit;
-                if (b.axis == 1) kb.lx = b.value;
-                else if (b.axis == 2) kb.ly = b.value;
+                const nx::KeyEffect e = nx::keymap_effect_for(sc);
+                kb.buttons |= e.buttons;
+                if (!kbd_prev_p1[sc]) kb.buttons_edge |= e.buttons;
+                if (e.lx) kb.lx = e.lx;
+                if (e.ly) kb.ly = e.ly;
             }
             std::memcpy(kbd_prev_p1, kb_state, SDL_SCANCODE_COUNT);
         }
