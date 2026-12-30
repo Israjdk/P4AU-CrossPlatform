@@ -379,7 +379,7 @@ Panel/admin ──TCP 8081 local──► p4au_dedicated_server.py + dedicated_u
 
 | Componente | Archivo | Qué hace |
 | --- | --- | --- |
-| Backend NEX | `tools/online_server.py` | WebSocket + PRUDPLite + RMC, auth Kerberos, Secure Connection, MatchmakeExtension/MatchMaking, Ranking2, MatchmakeReferee, Friends V2 básico, DataStore + HTTP, NNCS/NAT traversal, API de cuentas/comunidad/health/metrics y notificaciones (incluida `109000` al disolver salas) |
+| Backend NEX | `tools/online_server.py` | WebSocket + PRUDPLite + RMC, auth Kerberos, Secure Connection, MatchmakeExtension/MatchMaking, Ranking2, MatchmakeReferee, Friends V2 (amigos y solicitudes reales), DataStore + HTTP, NNCS/NAT traversal, API de cuentas/comunidad/health/metrics y notificaciones (incluida `109000` al disolver salas) |
 | Persistencia | `tools/p4au_store.py` | SQLite: cuentas, sesiones/tokens, baneos, DataStore, rankings, referee y auditoría; contraseñas PBKDF2, tokens guardados como SHA-256 |
 | Servidor dedicado | `tools/p4au_dedicated_server.py` | Arranca NEX + panel web (+ relay UDP heredado opcional en `relay_port`, 27016), configuración JSON, auth admin (hash PBKDF2 + HTTP Basic), límites, kick/ban, backups de SQLite y CLI `--check-config` / `--print-firewall` |
 | Panel y estado | `tools/dedicated_ui.html`, `tools/public_status.html` | Panel administrativo (jugadores, salas, cuentas, rankings, DataStore, auditoría, logs, configuración) y página pública `/status` sin CDN |

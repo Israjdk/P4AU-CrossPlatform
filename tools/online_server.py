@@ -223,6 +223,10 @@ NEXT_RMC_CALL = 1  # server-initiated RMC call ids (notifications)
 
 AUTH_SESSIONS = []   # [(session_key, client_pid, settings)] from ValidateAndRequestTicketWithParam
 CONNECTIONS = {}     # client_pid -> PrudpSession (secure server connection), for notifications
+# Ephemeral Friends V2 data (the persistent friend graph/requests live in SQLite): last NNAInfo/presence/comment/
+# preference sent by each client, plus the in-memory blacklist. Friends V2 has no private-data endpoint.
+FRIEND_PROFILES = {}    # pid -> {"nna_info", "presence", "birthday", "comment", "preference", "updated"}
+FRIEND_BLACKLIST = {}   # pid -> {other_pid: since_timestamp}
 
 
 # NEX notification types (Protocol 14 NotificationEvent.type).
@@ -2578,43 +2582,427 @@ def _referee(self, req):
     self.send_result(req, out.get())
 
 
+def _friend_dt(timestamp):
+    try:
+        ts = float(timestamp or 0)
+    except Exception:
+        ts = 0.0
+    if ts <= 0:
+        return nex_common.DateTime.never()
+    # NEX DateTime is a packed calendar value, not the Y2038 Unix epoch; clamp bogus values to now.
+    if ts > 253402300799:
+        ts = time.time()
+    return nex_common.DateTime.fromtimestamp(ts)
+
+
+def _friend_name(pid, profile=None):
+    acct = ensure_store().get_account(int(pid))
+    if acct:
+        name = acct.get("nickname") or acct.get("username")
+        if name:
+            return str(name)[:31]
+    if profile:
+        nna = profile.get("nna_info")
+        pi = getattr(nna, "principal_info", None) if nna is not None else None
+        if pi is not None:
+            name = getattr(pi, "nnid", None) or getattr(getattr(pi, "mii", None), "name", None)
+            if name:
+                return str(name)[:31]
+    return str(pid)[:31]
+
+
+def _friend_profile(pid):
+    with LOCK:
+        return dict(FRIEND_PROFILES.get(int(pid)) or {})
+
+
+def _friend_principal_info(pid, profile=None):
+    info = nex_friends.PrincipalBasicInfo()
+    info.pid = int(pid)
+    name = _friend_name(pid, profile)
+    info.nnid = name
+    mii = nex_friends.MiiV2()
+    mii.name = name
+    mii.unk1 = 0
+    mii.unk2 = 0
+    mii.data = b""
+    mii.datetime = nex_common.DateTime.now()
+    if profile:
+        nna = profile.get("nna_info")
+        pi = getattr(nna, "principal_info", None) if nna is not None else None
+        src_mii = getattr(pi, "mii", None) if pi is not None else profile.get("mii")
+        if src_mii is not None:
+            try:
+                mii.unk1 = int(getattr(src_mii, "unk1", 0) or 0) & 0xFF
+                mii.unk2 = int(getattr(src_mii, "unk2", 0) or 0) & 0xFF
+                raw = getattr(src_mii, "data", b"") or b""
+                if isinstance(raw, (bytes, bytearray)):
+                    mii.data = bytes(raw)
+                dt = getattr(src_mii, "datetime", None)
+                if isinstance(dt, nex_common.DateTime):
+                    mii.datetime = dt
+            except Exception:
+                pass
+    info.mii = mii
+    info.unk = 2
+    return info
+
+
+def _friend_comment(profile=None):
+    comment = nex_friends.Comment()
+    comment.unk = 0
+    comment.text = ""
+    comment.changed = nex_common.DateTime.now()
+    src = profile.get("comment") if profile else None
+    if src is not None:
+        try:
+            comment.unk = int(getattr(src, "unk", 0) or 0) & 0xFF
+            comment.text = str(getattr(src, "text", "") or "")
+            dt = getattr(src, "changed", None)
+            if isinstance(dt, nex_common.DateTime):
+                comment.changed = dt
+        except Exception:
+            pass
+    return comment
+
+
+def _friend_preference(profile=None):
+    pref = nex_friends.PrincipalPreference()
+    pref.show_online_status = True
+    pref.show_current_title = True
+    pref.block_friend_requests = False
+    src = profile.get("preference") if profile else None
+    if src is not None:
+        try:
+            pref.show_online_status = bool(getattr(src, "show_online_status", True))
+            pref.show_current_title = bool(getattr(src, "show_current_title", True))
+            pref.block_friend_requests = bool(getattr(src, "block_friend_requests", False))
+        except Exception:
+            pass
+    return pref
+
+
+def _friend_presence(pid, profile=None):
+    pres = nex_friends.NintendoPresenceV2()
+    online = int(pid) in CONNECTIONS
+    pres.is_online = online
+    pres.pid = int(pid) & 0xFFFFFFFF  # field is u32 in NintendoPresenceV2
+    src = profile.get("presence") if profile else None
+    if online and src is not None:
+        try:
+            for field in ("flags", "unk1", "message", "unk2", "unk3", "game_server_id", "unk4",
+                          "gathering_id", "application_data", "unk5", "unk6", "unk7"):
+                setattr(pres, field, getattr(src, field, getattr(pres, field)))
+            gk = getattr(src, "game_key", None)
+            if gk is not None:
+                pres.game_key.title_id = int(getattr(gk, "title_id", 0) or 0)
+                pres.game_key.title_version = int(getattr(gk, "title_version", 0) or 0)
+        except Exception:
+            pass
+    return pres
+
+
+def _friend_info(pid, befriended_ts, profile=None):
+    store = ensure_store()
+    acct = store.get_account(int(pid))
+    info = nex_friends.FriendInfo()
+    nna = nex_friends.NNAInfo()
+    nna.principal_info = _friend_principal_info(pid, profile)
+    nna.unk1 = 94
+    nna.unk2 = 11
+    info.nna_info = nna
+    info.presence = _friend_presence(pid, profile)
+    info.comment = _friend_comment(profile)
+    info.befriended = _friend_dt(befriended_ts)
+    if int(pid) in CONNECTIONS:
+        info.last_online = nex_common.DateTime.now()
+    else:
+        info.last_online = _friend_dt((acct or {}).get("last_seen") or befriended_ts)
+    info.unk = 0
+    return info
+
+
+def _friend_request_id(requester, recipient):
+    digest = hashlib.sha256(f"friend-request:{int(requester)}:{int(recipient)}".encode("utf-8")).digest()
+    value = int.from_bytes(digest[:8], "little")
+    return value or 1
+
+
+def _friend_request(requester, recipient, created_at, message_text="", display_pid=None):
+    req = nex_friends.FriendRequest()
+    shown = requester if display_pid is None else display_pid
+    req.principal_info = _friend_principal_info(shown, _friend_profile(shown))
+    msg = nex_friends.FriendRequestMessage()
+    msg.friend_request_id = _friend_request_id(requester, recipient)
+    msg.unk1 = 0
+    msg.unk2 = 0
+    msg.message = str(message_text or "")
+    msg.unk3 = 0
+    msg.string = ""
+    msg.game_key = nex_friends.GameKey()
+    msg.datetime = _friend_dt(created_at)
+    msg.expires = nex_common.DateTime.future()
+    req.message = msg
+    req.sent = _friend_dt(created_at)
+    return req
+
+
+def _find_friend_request(pid, request_id):
+    """Return (direction, other_pid, created_at) for a request id visible to pid."""
+    store = ensure_store()
+    incoming, outgoing = store.list_friend_requests(pid)
+    for item in incoming:
+        other = int(item["pid"])
+        if _friend_request_id(other, pid) == int(request_id):
+            return "incoming", other, item.get("created_at") or time.time()
+    for item in outgoing:
+        other = int(item["pid"])
+        if _friend_request_id(pid, other) == int(request_id):
+            return "outgoing", other, item.get("created_at") or time.time()
+    return None, None, None
+
+
+def _blacklisted_principal(pid, since):
+    item = nex_friends.BlacklistedPrincipal()
+    item.principal_info = _friend_principal_info(pid, _friend_profile(pid))
+    item.game_key = nex_friends.GameKey()
+    item.since = _friend_dt(since)
+    return item
+
+
+def _update_friend_profile(pid, nna_info=None, presence=None, birthday=None, comment=None, preference=None, mii=None):
+    with LOCK:
+        profile = FRIEND_PROFILES.setdefault(int(pid), {})
+        if nna_info is not None:
+            profile["nna_info"] = nna_info
+        if presence is not None:
+            profile["presence"] = presence
+        if birthday is not None:
+            profile["birthday"] = birthday
+        if comment is not None:
+            profile["comment"] = comment
+        if preference is not None:
+            profile["preference"] = preference
+        if mii is not None:
+            profile["mii"] = mii
+            nna = profile.get("nna_info")
+            pi = getattr(nna, "principal_info", None) if nna is not None else None
+            if pi is not None:
+                pi.mii = mii
+        profile["updated"] = time.time()
+        return dict(profile)
+
+
 def _friends(self, req):
-    """Minimal Friends handlers: the game calls these while entering RED; keep updates no-op."""
+    """Friends V2 wired to the persistent SQLite friend graph plus the small HTTP/launcher graph."""
     s, method, body = self.settings, req["method"], req["body"]
     st = nex_streams.StreamIn(body, s)
     out = nex_streams.StreamOut(s)
     proto = req["protocol"]
     emit(f"{now()} FRI   protocol={proto} method={method} body={len(body)}B")
-    if proto == 0x66 and method == 1:
-        # UpdateAndGetAllInformation: NNA info, presence, birthday -> PrincipalPreference, Comment,
-        # friends, sent/recv requests, blacklist, bool, persistent notifications, bool.
-        try:
-            pref = nex_friends.PrincipalPreference()
-            pref.show_online_status = False
-            pref.show_current_title = False
-            pref.block_friend_requests = False
-            comment = nex_friends.Comment()
-            comment.unk = 0
-            comment.text = ""
-            comment.changed = nex_common.DateTime.now()
+    if nex_friends is None:
+        record_unhandled(proto, method)
+        self.send_nex(rmc_error_response(proto, method, req["call_id"], 0x80010002))
+        return
+    pid = int(self.pid or (SESSIONS[TARGET_PID][1] if TARGET_PID in SESSIONS else TARGET_PID))
+    store = ensure_store()
+    try:
+        if proto == 0x65:
+            # Legacy Friends V1 is not used by P4AU's RED client; keep its updates no-op.
+            if method in (1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26):
+                pass
+            else:
+                record_unhandled(proto, method)
+                self.send_nex(rmc_error_response(proto, method, req["call_id"], 0x80010002))
+                return
+        elif method == 1:
+            # UpdateAndGetAllInformation(NNAInfo, NintendoPresenceV2, birthday) ->
+            # PrincipalPreference, Comment, friends[], sent[], received[], blacklist[], bool,
+            # persistent_notifications[], bool.
+            nna_info = presence = birthday = None
+            try:
+                nna_info = st.extract(nex_friends.NNAInfo)
+                presence = st.extract(nex_friends.NintendoPresenceV2)
+                birthday = st.datetime()
+            except Exception as e:
+                emit(f"{now()} FRI   update_and_get_all_information parse warning: {e}")
+            profile = _update_friend_profile(pid, nna_info=nna_info, presence=presence, birthday=birthday)
+            pref = _friend_preference(profile)
+            comment = _friend_comment(profile)
+            friends = [_friend_info(int(row["pid"]), row.get("created_at") or time.time(),
+                                    _friend_profile(int(row["pid"])))
+                       for row in store.list_friends(pid)]
+            incoming, outgoing = store.list_friend_requests(pid)
+            sent = [_friend_request(pid, int(row["pid"]), row.get("created_at") or time.time(),
+                                    display_pid=int(row["pid"]))
+                    for row in outgoing]
+            received = [_friend_request(int(row["pid"]), pid, row.get("created_at") or time.time())
+                        for row in incoming]
+            with LOCK:
+                blacklist = [_blacklisted_principal(other, since)
+                             for other, since in (FRIEND_BLACKLIST.get(pid) or {}).items()]
             out.add(pref)
             out.add(comment)
-            out.list([], out.add)   # friends
-            out.list([], out.add)   # sent requests
-            out.list([], out.add)   # received requests
-            out.list([], out.add)   # blacklist
+            out.list(friends, out.add)
+            out.list(sent, out.add)
+            out.list(received, out.add)
+            out.list(blacklist, out.add)
             out.bool(False)
             out.list([], out.add)   # persistent notifications
             out.bool(False)
-        except Exception as e:
-            emit(f"{now()} FRI   protocol 0x66 method 1 response fallback: {e}")
+            emit(f"{now()} FRI   all_info pid={pid} friends={len(friends)} sent={len(sent)} "
+                 f"received={len(received)} blacklist={len(blacklist)}")
+        elif method in (2, 3):
+            # AddFriend(pid) / AddFriendByName(name) -> FriendRequest, FriendInfo.
+            if method == 2:
+                target = int(st.pid())
+                label = str(target)
+            else:
+                name = st.string().strip()
+                acct = store.get_account_by_username(name) if name else None
+                if not acct and name.isdigit():
+                    acct = store.get_account(int(name))
+                if not acct and name:
+                    rows = store._all("SELECT * FROM accounts WHERE nickname=? COLLATE NOCASE", (name,))
+                    acct = dict(rows[0]) if rows else None
+                if not acct:
+                    raise LookupError(f"cuenta no encontrada: {name!r}")
+                target = int(acct["pid"])
+                label = name
+            if target == pid:
+                raise ValueError("no puedes añadirte a ti mismo")
+            if store.get_account(target) is None:
+                raise LookupError(f"cuenta no encontrada: {target}")
+            status = store.add_friend_request(pid, target)
+            now_ts = time.time()
+            req_obj = _friend_request(pid, target, now_ts, display_pid=target)
+            info_obj = _friend_info(target, now_ts, _friend_profile(target))
+            out.add(req_obj)
+            out.add(info_obj)
+            emit(f"{now()} FRI   add_friend pid={pid} target={label} status={status}")
+        elif method == 4:  # RemoveFriend(pid)
+            target = int(st.pid())
+            store.remove_friend(pid, target)
+            emit(f"{now()} FRI   remove_friend pid={pid} target={target}")
+        elif method == 5:
+            # AddFriendRequest(unk1, unk2, unk3, unk4, unk5, game_key, unk6): not used by P4AU (it calls
+            # AddFriend(pid)); accept and create a request when unk1 is a real PID, otherwise return empty objects.
+            unk1 = st.u32()
+            st.u8()
+            msg_text = st.string()
+            st.u8()
+            st.string()
+            st.extract(nex_friends.GameKey)
+            st.datetime()
+            target = int(unk1)
+            if target and target != pid and store.get_account(target) is not None:
+                store.add_friend_request(pid, target)
+                out.add(_friend_request(pid, target, time.time(), msg_text, display_pid=target))
+                out.add(_friend_info(target, time.time(), _friend_profile(target)))
+                emit(f"{now()} FRI   add_friend_request pid={pid} target={target}")
+            else:
+                out.add(_friend_request(pid, pid, time.time(), msg_text))
+                out.add(_friend_info(pid, time.time(), _friend_profile(pid)))
+                emit(f"{now()} FRI   add_friend_request ignored unk1={unk1}")
+        elif method == 6:  # CancelFriendRequest(id)
+            request_id = st.u64()
+            direction, other, _ = _find_friend_request(pid, request_id)
+            if other is not None and direction == "outgoing":
+                store.remove_friend(pid, other)
+            emit(f"{now()} FRI   cancel_friend_request pid={pid} id={request_id} other={other}")
+        elif method == 7:  # AcceptFriendRequest(id) -> FriendInfo
+            request_id = st.u64()
+            direction, other, created = _find_friend_request(pid, request_id)
+            if other is None or direction != "incoming":
+                raise LookupError(f"solicitud no encontrada: {request_id}")
+            store.accept_friend_request(pid, other)
+            out.add(_friend_info(other, created, _friend_profile(other)))
+            emit(f"{now()} FRI   accept_friend_request pid={pid} other={other}")
+        elif method == 8:  # DeleteFriendRequest(id) (receiver deletes without blocking)
+            request_id = st.u64()
+            direction, other, _ = _find_friend_request(pid, request_id)
+            if other is not None:
+                store.remove_friend(pid, other)
+            emit(f"{now()} FRI   delete_friend_request pid={pid} id={request_id} other={other}")
+        elif method == 9:  # DenyFriendRequest(id) -> BlacklistedPrincipal
+            request_id = st.u64()
+            direction, other, _ = _find_friend_request(pid, request_id)
+            if other is None or direction != "incoming":
+                raise LookupError(f"solicitud no encontrada: {request_id}")
+            store.remove_friend(pid, other)
+            now_ts = time.time()
+            with LOCK:
+                FRIEND_BLACKLIST.setdefault(pid, {})[int(other)] = now_ts
+            out.add(_blacklisted_principal(other, now_ts))
+            emit(f"{now()} FRI   deny_friend_request pid={pid} other={other}")
+        elif method == 10:  # MarkFriendRequestsAsReceived(list<u64>)
+            ids = st.list(st.u64)
+            emit(f"{now()} FRI   mark_received pid={pid} n={len(ids)}")
+        elif method == 11:  # AddBlackList(BlacklistedPrincipal) -> BlacklistedPrincipal
+            principal = st.extract(nex_friends.BlacklistedPrincipal)
+            other = int(principal.principal_info.pid)
+            now_ts = time.time()
+            with LOCK:
+                FRIEND_BLACKLIST.setdefault(pid, {})[other] = now_ts
+            out.add(_blacklisted_principal(other, now_ts))
+            emit(f"{now()} FRI   add_blacklist pid={pid} other={other}")
+        elif method == 12:  # RemoveBlackList(pid)
+            other = int(st.pid())
+            with LOCK:
+                (FRIEND_BLACKLIST.get(pid) or {}).pop(other, None)
+            emit(f"{now()} FRI   remove_blacklist pid={pid} other={other}")
+        elif method == 13:  # UpdatePresence(NintendoPresenceV2)
+            presence = st.extract(nex_friends.NintendoPresenceV2)
+            _update_friend_profile(pid, presence=presence)
+            emit(f"{now()} FRI   update_presence pid={pid}")
+        elif method == 14:  # UpdateMii(MiiV2) -> DateTime
+            mii = st.extract(nex_friends.MiiV2)
+            now_dt = nex_common.DateTime.now()
+            mii.datetime = now_dt
+            _update_friend_profile(pid, mii=mii)
+            out.datetime(now_dt)
+            emit(f"{now()} FRI   update_mii pid={pid}")
+        elif method == 15:  # UpdateComment(Comment) -> DateTime
+            comment = st.extract(nex_friends.Comment)
+            now_dt = nex_common.DateTime.now()
+            comment.changed = now_dt
+            _update_friend_profile(pid, comment=comment)
+            out.datetime(now_dt)
+            emit(f"{now()} FRI   update_comment pid={pid} text={comment.text!r}")
+        elif method == 16:  # UpdatePreference(PrincipalPreference)
+            pref = st.extract(nex_friends.PrincipalPreference)
+            _update_friend_profile(pid, preference=pref)
+            emit(f"{now()} FRI   update_preference pid={pid} online={pref.show_online_status} "
+                 f"title={pref.show_current_title} block={pref.block_friend_requests}")
+        elif method == 17:  # GetBasicInfo(list<pid>) -> list<PrincipalBasicInfo>
+            pids = [int(p) for p in st.list(st.pid)]
+            infos = [_friend_principal_info(p, _friend_profile(p)) for p in pids]
+            out.list(infos, out.add)
+            emit(f"{now()} FRI   get_basic_info pid={pid} pids={pids}")
+        elif method == 18:  # DeletePersistentNotification(list<PersistentNotification>)
+            notifications = st.list(lambda: st.extract(nex_friends.PersistentNotification))
+            emit(f"{now()} FRI   delete_notifications pid={pid} n={len(notifications)}")
+        elif method == 19:  # CheckSettingStatus() -> u8
+            out.u8(0)
+            emit(f"{now()} FRI   check_setting_status pid={pid}")
+        elif method == 20:  # GetRequestBlockSettings(list<u32>) -> list<PrincipalRequestBlockSetting>
+            pids = st.list(st.u32)
+            settings_list = []
+            for p in pids:
+                item = nex_friends.PrincipalRequestBlockSetting()
+                item.pid = int(p)
+                item.blocked = False
+                settings_list.append(item)
+            out.list(settings_list, out.add)
+            emit(f"{now()} FRI   get_request_block_settings pid={pid} n={len(settings_list)}")
+        else:
+            record_unhandled(proto, method)
             self.send_nex(rmc_error_response(proto, method, req["call_id"], 0x80010002))
             return
-    elif method in (1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26):
-        # Mutations and presence updates: accept without output.
-        pass
-    else:
-        record_unhandled(proto, method)
+    except Exception as e:
+        import traceback
+        emit(f"{now()} FRI   error method={method}: {e}")
+        emit(traceback.format_exc())
         self.send_nex(rmc_error_response(proto, method, req["call_id"], 0x80010002))
         return
     self.send_result(req, out.get())

@@ -1340,6 +1340,94 @@ class RmcTests(unittest.TestCase):
             srv.MATCH_PARTICIPANTS.clear()
             srv.MATCH_PARTICIPANTS.update(old_parts)
 
+    def test_friends_v2_lists_requests_and_accept(self):
+        from nintendo.nex import common as nex_common, friends, streams
+        old_profiles = dict(srv.FRIEND_PROFILES)
+        old_blacklist = {k: dict(v) for k, v in srv.FRIEND_BLACKLIST.items()}
+        try:
+            srv.FRIEND_PROFILES.clear()
+            srv.FRIEND_BLACKLIST.clear()
+            store = srv.STORE
+            accepted = store.create_account("friendok", "secret1", "Rival")
+            incoming = store.create_account("friendin", "secret1", "Incoming")
+            outgoing = store.create_account("friendout", "secret1", "Outgoing")
+            by_name = store.create_account("friendname", "secret1", "ByName")
+            # accepted friend (reverse pending accepted by us)
+            self.assertEqual(store.add_friend_request(accepted["pid"], self.pid), "pending")
+            store.accept_friend_request(self.pid, accepted["pid"])
+            # one incoming and one outgoing pending request
+            store.add_friend_request(incoming["pid"], self.pid)
+            store.add_friend_request(self.pid, outgoing["pid"])
+
+            s = self.session.settings
+            nna = friends.NNAInfo()
+            nna.principal_info.pid = self.pid
+            nna.principal_info.nnid = "Me"
+            nna.principal_info.mii.name = "Me"
+            nna.principal_info.mii.data = b""
+            nna.principal_info.unk = 2
+            pres = friends.NintendoPresenceV2()
+            pres.is_online = True
+            out = streams.StreamOut(s)
+            out.add(nna)
+            out.add(pres)
+            out.datetime(nex_common.DateTime.make(2000, 1, 1))
+            ok, _, method, body = self.dispatch(0x66, 1, out.get())
+            self.assertTrue(ok)
+            self.assertEqual(method, 1)
+            st = streams.StreamIn(body, s)
+            pref = st.extract(friends.PrincipalPreference)
+            comment = st.extract(friends.Comment)
+            friends_list = st.list(lambda: st.extract(friends.FriendInfo))
+            sent_list = st.list(lambda: st.extract(friends.FriendRequest))
+            recv_list = st.list(lambda: st.extract(friends.FriendRequest))
+            blacklist = st.list(lambda: st.extract(friends.BlacklistedPrincipal))
+            unk1 = st.bool()
+            notifications = st.list(lambda: st.extract(friends.PersistentNotification))
+            unk2 = st.bool()
+            self.assertTrue(st.eof())
+            self.assertIsNotNone(pref)
+            self.assertIsNotNone(comment)
+            self.assertEqual([int(f.nna_info.principal_info.pid) for f in friends_list], [accepted["pid"]])
+            self.assertEqual(friends_list[0].nna_info.principal_info.nnid, "Rival")
+            self.assertEqual([int(r.principal_info.pid) for r in sent_list], [outgoing["pid"]])
+            self.assertEqual([int(r.principal_info.pid) for r in recv_list], [incoming["pid"]])
+            self.assertEqual(blacklist, [])
+            self.assertFalse(unk1)
+            self.assertEqual(notifications, [])
+            self.assertFalse(unk2)
+            request_id = recv_list[0].message.friend_request_id
+            self.assertNotEqual(request_id, 0)
+
+            # accept the incoming request -> returns FriendInfo and updates the SQLite graph
+            out = streams.StreamOut(s)
+            out.u64(request_id)
+            ok, _, method, body = self.dispatch(0x66, 7, out.get())
+            self.assertTrue(ok)
+            st = streams.StreamIn(body, s)
+            info = st.extract(friends.FriendInfo)
+            self.assertEqual(int(info.nna_info.principal_info.pid), incoming["pid"])
+            self.assertTrue(st.eof())
+            self.assertIn(incoming["pid"], store.friend_pids(self.pid))
+
+            # add by account name -> FriendRequest + FriendInfo
+            out = streams.StreamOut(s)
+            out.string("friendname")
+            ok, _, method, body = self.dispatch(0x66, 3, out.get())
+            self.assertTrue(ok)
+            st = streams.StreamIn(body, s)
+            req_obj = st.extract(friends.FriendRequest)
+            info_obj = st.extract(friends.FriendInfo)
+            self.assertTrue(st.eof())
+            self.assertEqual(int(info_obj.nna_info.principal_info.pid), by_name["pid"])
+            self.assertEqual(req_obj.message.friend_request_id, srv._friend_request_id(self.pid, by_name["pid"]))
+            self.assertIn(by_name["pid"], [x["pid"] for x in store.list_friend_requests(self.pid)[1]])
+        finally:
+            srv.FRIEND_PROFILES.clear()
+            srv.FRIEND_PROFILES.update(old_profiles)
+            srv.FRIEND_BLACKLIST.clear()
+            srv.FRIEND_BLACKLIST.update(old_blacklist)
+
     def test_unregister_gathering_notifies_owner(self):
         from nintendo.nex import notification, streams
         old_sessions = dict(srv.MATCH_SESSIONS)

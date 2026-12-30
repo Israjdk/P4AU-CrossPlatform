@@ -233,8 +233,11 @@ Implementado y probado: WebSocket/PRUDPLite/RMC, autenticación Kerberos/ticket,
 único**, MatchmakeExtension (`0x6D`), MatchMaking (`0x15`), MatchMakingExt (`0x32`), Ranking2 (`0x7A`: PutScore,
 GetCommonData, PutCommonData, DeleteCommonData, GetRanking, GetRankingByPrincipalId, GetCategorySetting,
 GetRankingChart(s), GetEstimateScoreRank), MatchmakeReferee (`0x78`: rondas, participantes, resultados, stats),
-DataStore + HTTP con cuotas, NNCS/NAT check/NAT Traversal, notificaciones al cliente y respuestas básicas de
-Friends V2. Los métodos RMC no reconocidos se cuentan en el panel y en `/api/metrics` para saber qué añadir.
+DataStore + HTTP con cuotas, NNCS/NAT check/NAT Traversal, notificaciones al cliente y Friends V2 (`0x66`) sobre el
+grafo persistente de amigos: `UpdateAndGetAllInformation` devuelve amigos aceptados y solicitudes enviadas/recibidas
+reales, y se implementan `AddFriend` (PID o nombre de cuenta), `RemoveFriend`, aceptar/cancelar/rechazar solicitudes,
+presencia/comentario/preferencia y blacklist. Los métodos RMC no reconocidos se cuentan en el panel y en `/api/metrics`
+para saber qué añadir.
 
 ## ¿Página web + Cloudflare como base del online?
 
@@ -265,9 +268,10 @@ Separando dos cosas:
   registrar/iniciar/cerrar sesión; el teléfono guarda el token en SharedPreferences y lo exporta al juego.
 - **NAT simétrico/CGNAT**: el NAT traversal es el del juego (P2P directo). Si dos redes no consiguen abrir el P2P,
   el combate fallará. El panel muestra `natm`/`natf` y el launcher puede probar NNCS para diagnosticar.
-- **Cobertura RMC**: Ranking2/Referee/DataStore/Matchmake básicos están implementados; modos ranked, torneos,
-  amigos completos u otras llamadas que el juego haga según su versión pueden quedar como RMC sin manejar
-  (visibles en el panel/métricas).
+- **Cobertura RMC**: Ranking2/Referee/DataStore/Matchmake y Friends V2 (grafo de amigos/solicitudes) están
+  implementados; torneos u otras llamadas que el juego haga según su versión pueden quedar como RMC sin manejar
+  (visibles en el panel/métricas). Los comentarios, preferencia, presencia y blacklist de Friends V2 son efímeros
+  (en memoria del servidor); el grafo de amigos y las solicitudes sí persisten en SQLite.
 - Las IPs NNCS de ejemplo son loopback; para WAN hay que configurar la IP pública real (dos IPs o una repetida
   con `udp_bind_address: "0.0.0.0"`) y probar entre dos redes distintas.
 - `private/` (datos derivados del dump, saves de prueba, DataStore) no debe publicarse.
