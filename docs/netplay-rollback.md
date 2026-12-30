@@ -71,6 +71,7 @@ el relay como opción heredada, pero RED no lo necesita.
 | `NX_RED_VERBOSE=1` | log de diagnóstico RED: armado/desarmado, `rc`, contadores, predicciones, conflictos y rollbacks |
 | `NX_RB_LOG=1` | detalle del motor rewind (snapshots, overflow, replay) |
 | `NX_RED_TEST_LATENCY=N` | solo pruebas: retrasa N frames la publicación de inputs remotos al host para forzar rollbacks en loopback (por defecto 0) |
+| `NX_RED_HASH_EVERY=N` | solo diagnóstico: registra `red: state ...` cada N frames de input y `red: replay state ...` tras cada replay, para comparar el estado de ambos pares en los logs |
 
 El log del juego muestra líneas `red: rollback armed ...`, `red: present ... rc ... real_max ... pending ...
 rollbacks ...`, `red: rollback #N ...` y `red: rollback disarmed ...`. Con `NX_RB_LOG=1` aparecen las líneas

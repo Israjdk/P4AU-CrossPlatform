@@ -74,6 +74,11 @@ std::atomic<uint64_t> g_last_pkt_ns{0};
 int g_local_side = -1;                        // 0/1 as the game labels this peer in its input packets
 uint32_t g_max_real_frame = 0;
 bool g_have_real = false;
+uint32_t g_last_rc = 0;       // last game input cursor seen at a present boundary
+bool g_have_last_rc = false;
+uint32_t g_round_epoch = 0;   // increments at every arm (new battle / new round after a reset)
+bool g_need_restart = false;  // cursor reset detected: pause tracking and re-arm cleanly
+bool g_replay_seen = false;
 bool g_verbose = false;
 bool g_logged_once = false;
 std::atomic<bool> g_active{false};
@@ -92,6 +97,45 @@ void publish_real_locked(uint32_t k, uint16_t v) {
         g_max_real_frame = k;
         g_have_real = true;
     }
+}
+
+void clear_host_maps_locked() {
+    g_real_remote.clear();
+    g_used_remote.clear();
+    g_present_of.clear();
+    g_prefill.clear();
+    g_pending_real.clear();
+    g_max_real_frame = 0;
+    g_have_real = false;
+    g_underflows = 0;
+}
+
+struct StateDigest {
+    uint64_t all = 0, clock = 0, chars = 0, camera = 0;
+    uint32_t frames_gone = 0;
+};
+
+uint64_t hash_words(const uint32_t* w, int lo, int hi) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = lo; i < hi; i++) {
+        h ^= w[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+StateDigest gameplay_state_digest() {
+    uint32_t w[netplay::kMaxStateWords];
+    const int n = netplay::state_words(w, netplay::kMaxStateWords);
+    // battle_state(): 4 round-clock words + 6 per character * 2 + 65 camera/follow words = 81 gameplay words;
+    // the trailing 16 are the game's Mersenne Twister states, whose seeds can differ between the two boot clocks.
+    StateDigest d;
+    d.all = hash_words(w, 0, std::min(n, 81));
+    d.clock = hash_words(w, 0, std::min(n, 4));
+    d.chars = hash_words(w, 4, std::min(n, 16));
+    d.camera = hash_words(w, 16, std::min(n, 81));
+    d.frames_gone = n >= 4 ? w[2] : 0;
+    return d;
 }
 
 void promote_pending_locked(uint64_t now) {
@@ -151,6 +195,18 @@ void inject_remote(uint64_t present_frame, uint16_t* out_used, uint32_t* out_rc,
         if (slot < 0 || slot > 3 || rc >= kRingEntries) return;
         const uint64_t ring = mgr + kOffRing + uint64_t(slot) * kRingStride + uint64_t(remote) * kPlayerStride;
         if (!readable(ring, size_t(kPlayerStride))) return;
+        // A new round restarts the game's input frame counter/cursor near 0 (KO / round transition). Outside replay
+        // that means every host map entry belongs to the old round; drop them and stop tracking so the next round
+        // starts from a clean rollback window instead of reusing round-1 inputs.
+        if (!rollback::in_replay() && g_have_last_rc && g_last_rc > 64 && rc + 16 < g_last_rc) {
+            const uint32_t old_rc = g_last_rc;
+            clear_host_maps_locked();
+            g_need_restart = true;
+            g_have_last_rc = false;
+            log("red: round/input cursor reset (%u -> %u), restarting tracking", old_rc, rc);
+        }
+        g_last_rc = rc;
+        g_have_last_rc = true;
         // Look ahead up to 12 frames so the game's own pacing/prefetch always finds a prepared value.
         for (uint32_t k = rc; k < rc + 12 && k < kRingEntries; k++) {
             auto rit = g_real_remote.find(k);
@@ -190,6 +246,7 @@ void inject_remote(uint64_t present_frame, uint16_t* out_used, uint32_t* out_rc,
 
 void red_resume_hook(CPU& c, uint64_t frame) {
     if (!g_active.load(std::memory_order_relaxed)) return;
+    g_replay_seen = true;
     uint32_t rc = 0;
     bool real = false;
     inject_remote(frame, nullptr, &rc, &real);
@@ -206,6 +263,7 @@ void red_boundary_hook(CPU& c, uint64_t frame) {
     uint32_t rc = 0;
     bool real = false;
     inject_remote(frame, nullptr, &rc, &real);
+    if (g_need_restart) return;
 
     // Pending frames for the HUD: simulated frames ahead of the newest confirmed remote input.
     {
@@ -215,6 +273,30 @@ void red_boundary_hook(CPU& c, uint64_t frame) {
             pending = int(std::min<uint32_t>(rc - 1 - g_max_real_frame, 12));
         g_pending.store(pending, std::memory_order_relaxed);
     }
+
+    static const uint32_t hash_every = [] {
+        const char* e = std::getenv("NX_RED_HASH_EVERY");
+        const int v = e ? std::atoi(e) : 0;
+        return v > 0 ? uint32_t(v) : 0u;
+    }();
+    const bool replay_now = rollback::in_replay();
+    if (hash_every) {
+        const int pend = g_pending.load(std::memory_order_relaxed);
+        if (g_replay_seen && !replay_now) {
+            const StateDigest d = gameplay_state_digest();
+            log("red: replay state epoch=%u rc=%u hash=%016llx clk=%016llx chr=%016llx cam=%016llx fg=%u pend=%d",
+                g_round_epoch, rc, (unsigned long long)d.all, (unsigned long long)d.clock,
+                (unsigned long long)d.chars, (unsigned long long)d.camera, d.frames_gone, pend);
+        }
+        if (!replay_now && (rc % hash_every) == 0) {
+            const StateDigest d = gameplay_state_digest();
+            log("red: state epoch=%u rc=%u hash=%016llx clk=%016llx chr=%016llx cam=%016llx fg=%u pend=%d",
+                g_round_epoch, rc, (unsigned long long)d.all, (unsigned long long)d.clock,
+                (unsigned long long)d.chars, (unsigned long long)d.camera, d.frames_gone, pend);
+        }
+    }
+    if (replay_now) g_replay_seen = true;
+    else if (!replay_now && g_replay_seen) g_replay_seen = false;
 
     if (!rollback::in_replay()) {
         // Find the earliest already-simulated frame whose prediction was wrong now that the real input arrived.
@@ -342,13 +424,8 @@ void pre_present(CPU& c) {
         if (!on) {
             if (was_on) {
                 std::lock_guard lk(g_m);
-                g_real_remote.clear();
-                g_used_remote.clear();
-                g_present_of.clear();
-                g_prefill.clear();
-                g_pending_real.clear();
-                g_max_real_frame = 0;
-                g_have_real = false;
+                clear_host_maps_locked();
+                g_have_last_rc = false;
             }
             g_pending.store(0, std::memory_order_relaxed);
             g_fake_latency_frames = 0;
@@ -384,6 +461,19 @@ void pre_present(CPU& c) {
         std::lock_guard lk(g_m);
         promote_pending_locked(now);
     }
+    if (g_need_restart) {
+        g_need_restart = false;
+        g_active.store(false, std::memory_order_relaxed);
+        g_in_battle.store(false, std::memory_order_relaxed);
+        g_pending.store(0);
+        g_replay_seen = false;
+        rollback::set_boundary_hook(nullptr);
+        rollback::set_resume_hook(nullptr);
+        rollback::set_enabled(false);
+        rollback::shutdown();
+        log("red: rollback paused after round reset (epoch %u)", g_round_epoch);
+        return;
+    }
     const uint64_t last = g_last_pkt_ns.load(std::memory_order_relaxed);
     const bool peer_recent = last != 0 && now - last < 5'000'000'000ull;
     const bool in_fight = battle_state_valid();
@@ -391,27 +481,25 @@ void pre_present(CPU& c) {
         if (peer_recent && in_fight && battle_clock_started()) {
             {
                 std::lock_guard lk(g_m);
-                g_real_remote.clear();
-                g_used_remote.clear();
-                g_present_of.clear();
-                g_prefill.clear();
-                g_pending_real.clear();
-                g_max_real_frame = 0;
-                g_have_real = false;
-                g_underflows = 0;
+                clear_host_maps_locked();
+                g_have_last_rc = false;
             }
             g_battle_idle = 0;
             g_logged_once = false;
             g_last_log_frame = 0;
             g_pending.store(0);
             g_rollbacks.store(0);
+            g_replay_seen = false;
+            g_need_restart = false;
+            ++g_round_epoch;
             det::start_runtime_session(0);  // deterministic RNG + clock continuing from the host tick (no timer jump)
             rollback::set_resume_hook(red_resume_hook);
             rollback::set_boundary_hook(red_boundary_hook);
             rollback::set_enabled(true);
             g_active.store(true, std::memory_order_relaxed);
             g_in_battle.store(true, std::memory_order_relaxed);
-            log("red: rollback armed in RED battle (side %d, enabled deterministic re-simulation)", g_local_side);
+            log("red: rollback armed in RED battle (side %d, epoch %u, enabled deterministic re-simulation)",
+                g_local_side, g_round_epoch);
         }
         return;
     }

@@ -808,8 +808,9 @@ bool start_tracking(CPU& c) {
     g_excl_n = 2 * guest_other_thread_memory(g_excl, 400);
     g_live_n = 0;
     // Keep the game's own RED/PRUDP connection state live across rollback while still rewinding the input ring and
-    // its read cursor/counters. The protocol block below 0x6a44 is excluded entirely; the session/connection state
-    // above the input-control block shares the same pages as the ring tail and is preserved as live bytes.
+    // its read cursor/counters (P4AU 1.0.2 offsets; see netplay-rollback.md). The protocol block below 0x6a44 is
+    // excluded entirely; the session/connection state above the input-control block shares the same pages as the
+    // ring tail and is preserved as live bytes.
     if (const LoadedModule* m = module_at(find_symbol("nnMain"))) {
         const uint64_t mgr = m->base + 0x12a7710;
         add_excl_pair(mgr, mgr + 0x6a44);

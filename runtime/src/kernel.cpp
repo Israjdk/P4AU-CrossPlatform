@@ -433,8 +433,9 @@ void guest_quiesce_begin() {
         for (auto& w : g_all) {
             auto p = w.lock();
             if (!p || p->is_main || p->exited || p->host_tid == 0 || p->host_tid == self_tid) continue;
-            const char* hn = p->hle.load(std::memory_order_relaxed);
-            if (hn && std::strstr(hn, "WaitSystemEvent")) continue;  // audio/sdk event waiters (parked safely in HLE)
+            // Stop every other guest thread, including HLE WaitSystemEvent callers: their waits time out or return
+            // while a long replay runs, and they would otherwise mutate guest memory (event queues/network state)
+            // behind the restored snapshot's back. The SIGUSR2 handler parks them until guest_quiesce_end().
             if (n < 256) tids[n++] = p->host_tid;
         }
     }
@@ -447,7 +448,7 @@ void guest_quiesce_begin() {
     const struct timespec ts{0, 50'000};
     const auto t0 = std::chrono::steady_clock::now();
     while (g_stop_parked.load(std::memory_order_acquire) < sent &&
-           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(20))
+           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
         nanosleep(&ts, nullptr);
     if (g_stop_parked.load(std::memory_order_acquire) < sent)
         log("rb: thread stop parked %d of %d guest threads", g_stop_parked.load(), sent);
