@@ -1656,7 +1656,18 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
     if (!playback_wanted()) return false;
     // Mute the original stream as soon as this decoder's BGM signature maps to a slot that actually has a custom
     // track, even before the decoder becomes the selected music stream (no original snippet while it decodes).
-    if (my_slot >= 0 && custom_track_available(my_slot)) return true;
+    if (my_slot >= 0 && custom_track_available(my_slot)) {
+        // The game can recreate its BGM decoder on the same slot when its native loop restarts. While the new
+        // decoder accumulates the packets needed to be classified as the music stream (up to ~500 ms), the old
+        // one stops decoding; without this keep-alive the 350 ms watchdog in mix_into() marked the OST inactive,
+        // producing a ~0.4 s silence/fade every ~30 s. Refresh the watchdog as soon as the same active custom slot
+        // decodes again; on_music_decoder_changed() will then update the decoder id without resetting the track.
+        Player& p = player();
+        std::lock_guard lk(p.m);
+        if (p.active_slot == my_slot && p.current && p.current->slot == my_slot)
+            g_music_last_ns.store(now, std::memory_order_relaxed);
+        return true;
+    }
     if (!is_selected) return false;
     if (g_player_ready.load(std::memory_order_relaxed)) return true;
     int selected_slot = -1;
