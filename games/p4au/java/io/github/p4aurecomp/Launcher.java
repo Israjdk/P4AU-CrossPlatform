@@ -11,13 +11,7 @@ import android.content.pm.ShortcutManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.PixelFormat;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -96,30 +90,11 @@ public class Launcher extends Activity {
     static final int TEXT = Color.rgb(244, 241, 255);
     static final int MUTED = Color.rgb(154, 148, 184);
 
-    static final class ArcadeMidnightBg extends Drawable {
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int unit;
-        ArcadeMidnightBg(int unit) { this.unit = Math.max(1, unit); }
-        @Override public void draw(Canvas c) {
-            int w = getBounds().width(), h = getBounds().height();
-            p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(0, 0, w, h,
-                    new int[] {Color.rgb(28, 16, 71), BG, Color.rgb(30, 14, 52)}, null, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w, h, p);
-            p.setShader(null);
-            // Arcade diagonal stripes.
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(unit * 3);
-            p.setColor(Color.argb(18, 255, 255, 255));
-            for (int x = -h; x < w + h; x += unit * 150) c.drawLine(x, 0, x + h, h, p);
-            // Midnight Channel scanlines.
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(Color.argb(16, 0, 0, 0));
-            for (int y = 0; y < h; y += unit * 4) c.drawRect(0, y, w, y + unit, p);
-        }
-        @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
-        @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    Drawable midnightBg() {
+        // Standard GradientDrawable (not a custom Drawable): Android reliably redraws it for the root, window and
+        // ScrollView when switching tabs, so the purple background never disappears on Online/Ajustes.
+        return new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[] {Color.rgb(28, 16, 71), BG, Color.rgb(30, 14, 52)});
     }
 
     static final String[] RES_VALUES = {"480p", "540p", "600p", "720p", "1080p"};
@@ -1568,6 +1543,7 @@ public class Launcher extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
                 | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setBackgroundDrawable(midnightBg());
         load();
         ensureOnlineDefaults();
         buildUi();
@@ -2078,7 +2054,7 @@ public class Launcher extends Activity {
     void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(new ArcadeMidnightBg(dp(1)));
+        root.setBackground(midnightBg());
 
         // Fixed header: title/status on the left, Play on the right.
         LinearLayout header = new LinearLayout(this);
@@ -2164,7 +2140,7 @@ public class Launcher extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         // Keep the Midnight background on the scroll viewport too: Android drops/keeps stale the root background
         // behind a ScrollView after swapping GONE pages on some devices, which made it vanish when changing tabs.
-        scroll.setBackground(new ArcadeMidnightBg(dp(1)));
+        scroll.setBackground(midnightBg());
         scrollRef[0] = scroll;
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
