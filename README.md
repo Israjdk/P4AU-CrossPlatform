@@ -48,8 +48,8 @@ aplicación.
   actual.
 - **Rollback RED (opt-in):** pruebas locales con dos instancias y latencia simulada (3 y 6 frames), múltiples
   rollbacks y rondas, comparación de hashes de estado entre pares y reset por ronda; corregidos el quiesce de hilos y
-  el rendimiento del tracking. Sigue activándose solo con `NX_RED_ROLLBACK=1` y permanece desactivado en los
-  launchers.
+  el rendimiento del tracking. Aun así, **el rollback sigue siendo muy inestable y poco probado: no se recomienda
+  forzar su uso**. Sigue activándose solo con `NX_RED_ROLLBACK=1` y permanece desactivado en los launchers.
 - Mantiene todo lo de v1.3.2/v1.3.1/v1.3.0: teclado F1, volumen Android, chat overlay, nube, amigos, vídeo sin
   parpadeo verde, OST personalizado y HUD RED.
 - **Linux:** `P4AU-Linux-x64.zip` actualizado a 1.3.3. **Windows** sigue pausado por la investigación del mal

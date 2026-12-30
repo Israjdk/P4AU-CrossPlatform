@@ -6,10 +6,11 @@ haciendo login, salas, matchmaking, NAT, transición y resultados; en el combate
 inputs por UDP P2P con el rival y el runtime añade predicción + rebobinado sobre ese intercambio.
 
 > Estado: **pruebas de estabilidad (v1.3.3)**. Linux/PC y Android reciben el rollback integrado. En combate el
-> audio se aparca mientras el motor rebobina (en menús y fuera del combate suena normal). Windows queda pausado
-> principalmente por la investigación del bajo rendimiento; su código sigue en el repositorio pero no se publica
-> paquete en esta versión. No hay espectadores, reconexión ni sincronización de resultados más allá de la que ya
-> hace el servidor NEX.
+> audio se aparca mientras el motor rebobina (en menús y fuera del combate suena normal). **El rollback sigue siendo
+> muy inestable y poco probado; no se recomienda forzar su uso** (solo pruebas con `NX_RED_ROLLBACK=1`). Windows
+> queda pausado principalmente por la investigación del bajo rendimiento; su código sigue en el repositorio pero no
+> se publica paquete en esta versión. No hay espectadores, reconexión ni sincronización de resultados más allá de la
+> que ya hace el servidor NEX.
 
 ## Uso
 
