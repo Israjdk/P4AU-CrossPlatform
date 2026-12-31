@@ -41,9 +41,10 @@ aplicación.
   - Modos básicos: **Lluvia de puntos**, **Golden Arena**, **Modo historia**, **Entrenamiento** y **Arcade**.
   - Requiere Discord de escritorio abierto en la misma PC. Para sala/ranked/rival hay que actualizar y reiniciar
     `p4au-dedicated` con el `main` actual (nuevo endpoint `/api/account/presence`).
-- **Android — corregido crash en Modo historia y Entrenamiento:** se restauró el zero-fill del heap de Android por
-  defecto (`M_BIONIC_ZERO_INIT`), que estaba desactivado y provocaba punteros basura en las pantallas de esos modos.
-  El ajuste antiguo queda solo como opt-in con `NX_MALLOC_TUNE=1`. Mantiene el retraso de liberación de páginas.
+- **Android — bug reportado en Modo historia y Entrenamiento:** el crash reportado ya se supone que está solucionado.
+  Se restauró el zero-fill del heap de Android por defecto (`M_BIONIC_ZERO_INIT`), que estaba desactivado y provocaba
+  punteros basura en las pantallas de esos modos. El ajuste antiguo queda solo como opt-in con `NX_MALLOC_TUNE=1`.
+  Mantiene el retraso de liberación de páginas.
 - Mantiene todo lo de v1.3.3/v1.3.2/v1.3.1/v1.3.0: launchers rediseñados, macros de teclado en el menú F1, OST
   personalizado, online base con Friends V2 y rollback RED opt-in (sigue inestable y desactivado por defecto).
 - **Linux:** `P4AU-Linux-x64.zip` actualizado a 1.3.4. **Android:** `P4AU-Android-v1.3.4.apk` con el fix.
