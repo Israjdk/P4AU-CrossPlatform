@@ -3326,6 +3326,56 @@ def _auth_bearer(headers):
     return ""
 
 
+def _presence_name(store, pid):
+    try:
+        acct = store.get_account(int(pid))
+    except Exception:
+        acct = None
+    if acct:
+        name = str(acct.get("nickname") or acct.get("username") or "").strip()
+        if name:
+            return name[:31]
+    text = str(pid)
+    return f"Jugador {text[-4:]}" if text else "Jugador"
+
+
+def account_presence_payload(pid):
+    """Current room/ranked state for one authenticated PID (used by the Linux launcher's Discord presence)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return {"ok": True, "online": False, "in_session": False, "ranked": False, "gid": None,
+                "room_name": "", "participant_count": 0, "participants": [], "opponents": []}
+    with LOCK:
+        online = pid in CONNECTIONS
+        found = []
+        for gid, sess in MATCH_SESSIONS.items():
+            parts = list(MATCH_PARTICIPANTS.get(gid) or [])
+            if pid in parts:
+                found.append((gid, sess, parts))
+    if not found:
+        return {"ok": True, "pid": str(pid), "online": online, "in_session": False, "ranked": False,
+                "gid": None, "room_name": "", "participant_count": 0, "participants": [], "opponents": []}
+    found.sort(key=lambda item: (not bool(getattr(item[1], "ranked", False)), int(item[0])))
+    gid, sess, parts = found[0]
+    store = ensure_store()
+    participants = [{"pid": str(p), "name": _presence_name(store, p)} for p in parts]
+    opponents = [p["name"] for p in participants if str(p["pid"]) != str(pid)]
+    room_name = str(getattr(sess, "description", "") or "").strip() or f"Sala {gid}"
+    return {
+        "ok": True,
+        "pid": str(pid),
+        "online": online,
+        "in_session": True,
+        "ranked": bool(getattr(sess, "ranked", False)),
+        "gid": gid,
+        "room_name": room_name[:80],
+        "participant_count": len(participants),
+        "participants": participants,
+        "opponents": opponents,
+    }
+
+
 def community_payload():
     with LOCK:
         cfg = dict(SERVER_CONFIG)
@@ -3518,6 +3568,14 @@ def handle_http(conn, rfile, head, rest, headers, addr, peer):
                 "ok": True, "pid": str(acct["pid"]), "username": acct["username"],
                 "nickname": acct["nickname"],
             })
+        if clean_path == "/api/account/presence":
+            if method != "GET":
+                return _http_error(conn, 405, "method not allowed")
+            store = ensure_store()
+            acct = store.verify_session(_auth_bearer(headers))
+            if not acct:
+                return _http_error(conn, 401, "token inválido")
+            return _http_json(conn, 200, account_presence_payload(int(acct["pid"])))
         if clean_path == "/api/friends":
             store = ensure_store()
             acct = store.verify_session(_auth_bearer(headers))
