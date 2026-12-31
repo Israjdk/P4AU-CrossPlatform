@@ -44,7 +44,9 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "game_presence.h"
 #include "kernel.h"
+#include "netplay/red.h"
 #include "netplay/rewind.h"
 #include "platform.h"
 #include "controller_icons.h"
@@ -779,6 +781,37 @@ static void load_pc_config() {
     if (applied) nx::log("config: %d NX_* settings from %s", applied, path.c_str());
 }
 
+// State shared with the Linux launcher's Discord Rich Presence: the game writes whether an online RED battle is
+// active; the launcher combines it with the account's room/ranked session on the private server.
+static void update_presence_state() {
+    static uint64_t last_ms = 0;
+    static uint64_t last_write_ms = 0;
+    static int last_online = -1;
+    static char last_codes[2][4] = {};
+    static char last_mode[24] = {};
+    const uint64_t now = SDL_GetTicks();
+    if (last_ms && now - last_ms < 400) return;
+    last_ms = now;
+    const int online = nx::red::in_battle() ? 1 : 0;
+    char codes[2][4] = {};
+    if (online) nx::presence::character_codes(codes);
+    char mode[24] = {};
+    nx::presence::screen_mode(mode);
+    const bool same = online == last_online && std::memcmp(codes, last_codes, sizeof codes) == 0 &&
+                      std::memcmp(mode, last_mode, sizeof mode) == 0;
+    if (same && now - last_write_ms < 1000) return;
+    last_online = online;
+    last_write_ms = now;
+    std::memcpy(last_codes, codes, sizeof codes);
+    std::memcpy(last_mode, mode, sizeof mode);
+    const std::string path = nx::plat::data_root() + "/presence_state.txt";
+    FILE* f = nx::plat::fopen_utf8(path.c_str(), "wb");
+    if (!f) return;
+    std::fprintf(f, "online_battle=%d\noffline_battle=0\np1_code=%s\np2_code=%s\nmode=%s\n", online, codes[0],
+                 codes[1], mode);
+    std::fclose(f);
+}
+
 int main() {
     load_pc_config();
     nx::plat::g_main_thread = pthread_self();
@@ -874,6 +907,7 @@ int main() {
         for (auto& fn : work) fn();
         sample_input();
         nx::dbg::menu_poll();
+        update_presence_state();
         SDL_Delay(2);
     }
 }

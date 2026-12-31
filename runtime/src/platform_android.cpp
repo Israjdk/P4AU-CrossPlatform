@@ -1089,11 +1089,14 @@ extern "C" void android_main(android_app* app) {
             setenv("NX_HANDHELD", "1", 0);
     }
     // The heap (scudo) zero-fills every allocation and gives freed pages back at once by default: in the replay, a
-    // memset under each allocation and madvise churn (docs/nvn/android-perf/PLAN.md, phase 2). NX_MALLOC_TUNE=0: as
-    // the system set it.
+    // memset under each allocation and madvise churn (docs/nvn/android-perf/PLAN.md, phase 2). Keep zero-fill on by
+    // default: the game's Story/Training paths read zero-initialized heap fields (with stale heap bytes they crash in
+    // the text/container lookup). Delayed page release is kept. NX_MALLOC_TUNE=0: system defaults; =1: old tuning
+    // (zero-fill off) for experiments.
     if (const char* e = getenv("NX_MALLOC_TUNE"); !(e && e[0] == '0')) {
-        int zero = mallopt(M_BIONIC_ZERO_INIT, 0), decay = mallopt(M_DECAY_TIME, 1);
-        nx::log("heap: zero-fill off (%d), page release delayed (%d)", zero, decay);
+        const bool zero_off = e && e[0] == '1';
+        int zero = mallopt(M_BIONIC_ZERO_INIT, zero_off ? 0 : 1), decay = mallopt(M_DECAY_TIME, 1);
+        nx::log("heap: zero-fill %s (%d), page release delayed (%d)", zero_off ? "off" : "on", zero, decay);
     }
     start_memory_guard();
     gpu_turbo();

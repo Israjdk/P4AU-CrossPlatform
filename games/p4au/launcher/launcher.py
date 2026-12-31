@@ -44,7 +44,7 @@ DEFAULT_SERVER = "189.49.111.202:8080"
 DEFAULT_NNCS1 = "189.49.111.202:10025"
 DEFAULT_NNCS2 = "189.49.111.202:10025"
 
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.3.4"
 GITHUB_REPO = "Israjdk/P4AU-CrossPlatform"
 GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
@@ -206,6 +206,10 @@ DEFAULT_CONFIG = {
     "fullscreen": False,
     "opt_mode": False,
     "ost_enabled": False,
+    # Discord Rich Presence (local Discord desktop app over IPC). The public Application ID is not a secret.
+    "discord_presence": True,
+    "discord_app_id": "1588161717844709531",
+    "discord_large_image": "",
 }
 
 GENERIC_PID_PREFIX = 0x4000000000000000  # 2^62; PID stays positive (< 2^63) and far from account/legacy ranges
@@ -1271,12 +1275,33 @@ def play_game(ui, cfg):
              f"pid={env.get('NX_NEX_PID', '')} ===")
     cloud_save_sync_before(cfg)
     try:
+        (DATA_ROOT / "presence_state.txt").unlink()
+    except OSError:
+        pass
+    presence = None
+    try:
         proc = subprocess.Popen([str(GAME_EXE)], env=env)
+        try:
+            from discord_presence import DiscordPresence
+            if cfg.get("discord_presence", True):
+                presence = DiscordPresence(
+                    app_id=cfg.get("discord_app_id") or os.environ.get("NX_DISCORD_APP_ID") or "",
+                    server=server,
+                    token=env.get("NX_NEX_TOKEN", ""),
+                    data_root=str(DATA_ROOT),
+                    log=log_line,
+                    large_image=cfg.get("discord_large_image") or "",
+                )
+                presence.start()
+        except Exception as e:
+            log_line(f"discord: Rich Presence no disponible: {e}")
         proc.wait()
     except OSError as e:
         ui.error("Jugar", f"No se pudo lanzar el juego:\n{e}")
         return
     finally:
+        if presence is not None:
+            presence.stop()
         cloud_save_sync_after(cfg)
 
 

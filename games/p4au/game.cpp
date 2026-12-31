@@ -16,6 +16,7 @@
 #include <nx/runtime.h>
 
 #include "custom_ost.h"
+#include "game_presence.h"
 #include "netplay/determinism.h"
 #include "platform.h"
 
@@ -394,5 +395,61 @@ void game::after_init() {
 }
 void game::renderer_start() {}
 void game::first_frame() {}
+
+namespace presence {
+
+bool character_codes(char out[2][4]) {
+    if (!g_main || !out) return false;
+    constexpr uint64_t kCharsOff = 0x1842c60;  // P4AU 1.0.2: pointers to the two fight character objects
+    constexpr uint64_t kModelNameOff = 0x14e8;  // e.g. "bc000_05" (Yu), "ce032_00" (Chie)
+    char codes[2][4] = {};
+    for (int k = 0; k < 2; k++) {
+        const uint64_t ch = ld<uint64_t>(g_main + kCharsOff + 8 * k);
+        if (!readable(ch, kModelNameOff + 4)) return false;
+        for (int i = 0; i < 2; i++) {
+            const uint8_t b = ld<uint8_t>(ch + kModelNameOff + uint64_t(i));
+            if (b >= 'a' && b <= 'z') codes[k][i] = char(b - 'a' + 'A');
+            else if (b >= 'A' && b <= 'Z') codes[k][i] = char(b);
+            else return false;
+        }
+        codes[k][2] = '\0';
+        std::memcpy(out[k], codes[k], 4);
+    }
+    return true;
+}
+
+void screen_mode(char out[24]) {
+    if (!out) return;
+    out[0] = '\0';
+    if (!g_main) return;
+    constexpr uint64_t kFocusIdx = 0x1ade500, kFocusFlag = 0x1ade504;
+    constexpr uint64_t kFocusOverride = 0x1ade508, kFocusStack = 0x1ade3c0;
+    if (!readable(g_main + kFocusIdx, 8) || !readable(g_main + kFocusStack, 32)) return;
+    const int32_t idx = ld<int32_t>(g_main + kFocusIdx);
+    const int32_t flag = ld<int32_t>(g_main + kFocusFlag);
+    std::string names;
+    auto add_name = [&](uint64_t addr) {
+        if (!readable(addr, 32)) return;
+        char buf[33] = {};
+        for (int i = 0; i < 32; i++) {
+            const uint8_t b = ld<uint8_t>(addr + uint64_t(i));
+            if (!b) break;
+            buf[i] = char(b);
+        }
+        names += buf;
+        names += '|';
+    };
+    if (flag) add_name(g_main + kFocusOverride);
+    if (idx >= 0 && idx < 32)
+        for (int32_t k = 0; k <= idx; k++) add_name(g_main + kFocusStack + 32ull * uint64_t(k));
+    if (names.find("ScoreAttack") != std::string::npos) std::memcpy(out, "score_attack", 13);
+    else if (names.find("GoldenArena") != std::string::npos || names.find("GArena") != std::string::npos)
+        std::memcpy(out, "golden_arena", 13);
+    else if (names.find("Story") != std::string::npos) std::memcpy(out, "story", 6);
+    else if (names.find("Training") != std::string::npos) std::memcpy(out, "training", 9);
+    else if (names.find("Arcade") != std::string::npos) std::memcpy(out, "arcade", 7);
+}
+
+}  // namespace presence
 
 }  // namespace nx

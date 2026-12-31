@@ -23,15 +23,31 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.3.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.4.apk` |
 
-Los paquetes de esta versión están en **[Releases v1.3.3](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.3)**:
+Los paquetes de esta versión están en **[Releases v1.3.4](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.4)**:
 APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
 compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
 firmware ni datos del juego.** **Windows queda pausado** principalmente por la investigación del bajo rendimiento;
 su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los launchers detectan
 automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde la propia
 aplicación.
+
+## Novedades de v1.3.4
+
+- **Discord Rich Presence en Linux/PC:** el launcher muestra el estado en Discord mientras juegas:
+  - En el menú, en salas, en ranked o peleando online.
+  - Contra quién juegas y, en combate, los personajes que se enfrentan (por ejemplo, `Aigis vs Marie`).
+  - Modos básicos: **Lluvia de puntos**, **Golden Arena**, **Modo historia**, **Entrenamiento** y **Arcade**.
+  - Requiere Discord de escritorio abierto en la misma PC. Para sala/ranked/rival hay que actualizar y reiniciar
+    `p4au-dedicated` con el `main` actual (nuevo endpoint `/api/account/presence`).
+- **Android — corregido crash en Modo historia y Entrenamiento:** se restauró el zero-fill del heap de Android por
+  defecto (`M_BIONIC_ZERO_INIT`), que estaba desactivado y provocaba punteros basura en las pantallas de esos modos.
+  El ajuste antiguo queda solo como opt-in con `NX_MALLOC_TUNE=1`. Mantiene el retraso de liberación de páginas.
+- Mantiene todo lo de v1.3.3/v1.3.2/v1.3.1/v1.3.0: launchers rediseñados, macros de teclado en el menú F1, OST
+  personalizado, online base con Friends V2 y rollback RED opt-in (sigue inestable y desactivado por defecto).
+- **Linux:** `P4AU-Linux-x64.zip` actualizado a 1.3.4. **Android:** `P4AU-Android-v1.3.4.apk` con el fix.
+  **Windows** sigue pausado por la investigación del mal rendimiento.
 
 ## Novedades de v1.3.3
 
@@ -123,7 +139,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado.
 
 ### Android
 
-1. Instala `P4AU-Android-v1.3.3.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.3.4.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
