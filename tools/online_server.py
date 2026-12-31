@@ -434,11 +434,17 @@ def load_datastore():
             NEXT_DATA_ID = max(NEXT_DATA_ID, did + 1)
 
 
+def _ds_meta_for_db(meta):
+    """Strip internal pending markers before writing the public metadata to SQLite."""
+    return {k: v for k, v in meta.items() if k not in ("pending", "delete_last", "received")}
+
+
 def save_datastore():
     try:
         store = ensure_store()
         with LOCK:
-            items = [(did, dict(meta), DATASTORE.get(did, b"")) for did, meta in DATASTORE_META.items()]
+            items = [(did, _ds_meta_for_db(meta), DATASTORE.get(did, b""))
+                     for did, meta in DATASTORE_META.items() if not meta.get("pending")]
         for did, meta, blob in items:
             store.save_datastore_object(did, meta, blob)
     except Exception as e:
@@ -1350,7 +1356,8 @@ def _store_meta_binary(data, info):
 def _latest_persisted(owner_id, persistence_id):
     with LOCK:
         matches = [did for did, meta in DATASTORE_META.items()
-                   if int(meta.get("persistence_id", 0) or 0) == int(persistence_id)
+                   if not meta.get("pending")
+                   and int(meta.get("persistence_id", 0) or 0) == int(persistence_id)
                    and int(meta.get("owner", 0) or 0) == int(owner_id)]
     return max(matches) if matches else 0
 
@@ -1435,12 +1442,6 @@ def _datastore(self, req):
         pers_id = int(getattr(pers, "persistence_id", 0) or 0)
         delete_last = bool(getattr(pers, "delete_last_object", False))
         with LOCK:
-            if pers_id and delete_last:
-                old = [did for did, meta in DATASTORE_META.items()
-                       if int(meta.get("persistence_id", 0) or 0) == pers_id
-                       and int(meta.get("owner", 0) or 0) == owner_pid]
-                for did in old:
-                    remove_datastore_object(did)
             if max_objects > 0 and len(DATASTORE_META) >= max_objects:
                 emit(f"{now()} DS    prepare_post rejected: object quota {max_objects}")
                 self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690002))
@@ -1448,20 +1449,21 @@ def _datastore(self, req):
             data_id = NEXT_DATA_ID
             NEXT_DATA_ID += 1
             DATASTORE[data_id] = b""
+            # Do not delete the previous object yet and do not persist this empty placeholder: it only replaces the
+            # old slot when the upload finishes and CompletePostObject(success=True) arrives. A cancelled/failed
+            # upload must leave the player's existing dcode/rank history intact.
             DATASTORE_META[data_id] = {
                 "name": param.name, "size": param.size, "data_type": param.data_type,
                 "owner": owner_pid,
                 "persistence_id": pers_id,
                 "period": param.period, "flag": param.flag,
                 "meta_binary": "",
+                "pending": True,
+                "delete_last": bool(pers_id and delete_last),
             }
-            try:
-                ensure_store().save_datastore_object(data_id, DATASTORE_META[data_id], b"")
-            except Exception as e:
-                emit(f"{now()} DS    prepare_post persist error: {e}")
             emit(f"{now()} DS    prepare_post id={data_id} size={param.size} name={param.name!r} "
-                 f"type={param.data_type} period={param.period} persistence_id={param.persistence_init_param.persistence_id} "
-                 f"delete_last={param.persistence_init_param.delete_last_object}")
+                 f"type={param.data_type} period={param.period} persistence_id={pers_id} "
+                 f"delete_last={delete_last} (pending)")
         info = nex_datastore.DataStoreReqPostInfo()
         info.data_id = data_id
         info.url = f"https://{host}/datastore/{data_id}"
@@ -1498,18 +1500,55 @@ def _datastore(self, req):
         out.add(info)
     elif method == 26:  # CompletePostObject(DataStoreCompletePostParam)
         param = st.extract(nex_datastore.DataStoreCompletePostParam)
-        emit(f"{now()} DS    complete_post data_id={param.data_id} success={param.success} "
-             f"stored={len(DATASTORE.get(param.data_id, b''))}B")
+        did = int(param.data_id)
+        emit(f"{now()} DS    complete_post data_id={did} success={param.success} "
+             f"stored={len(DATASTORE.get(did, b''))}B")
         if not param.success:
-            remove_datastore_object(param.data_id)
+            remove_datastore_object(did)
         else:
-            save_datastore()
-            meta = DATASTORE_META.get(int(param.data_id)) or {}
-            if meta.get("name") == "dcode":
-                owner = int(meta.get("owner", 0) or 0) or int(self.pid or TARGET_PID)
-                imported = ensure_store().ranking_import_dcode(owner, DATASTORE.get(int(param.data_id), b""))
-                if imported:
-                    emit(f"{now()} RANK2 import dcode owner={owner} categories={imported}")
+            with LOCK:
+                meta = DATASTORE_META.get(did)
+                blob = DATASTORE.get(did, b"")
+                expected = int((meta or {}).get("size", 0) or 0)
+                uploaded = meta is not None and (not meta.get("pending") or meta.get("received") is not None
+                                                  or expected <= 0)
+                if meta is None:
+                    emit(f"{now()} DS    complete_post: id={did} unknown -> ignored")
+                elif not uploaded:
+                    # The HTTP body never arrived: discard the pending placeholder and keep the old card/history.
+                    DATASTORE_META.pop(did, None)
+                    DATASTORE.pop(did, None)
+                    emit(f"{now()} DS    complete_post: id={did} had no uploaded body -> kept previous object")
+                else:
+                    old_ids = []
+                    pers_id = int(meta.get("persistence_id", 0) or 0)
+                    owner = int(meta.get("owner", 0) or 0)
+                    if pers_id and meta.get("delete_last"):
+                        old_ids = [oid for oid, m in DATASTORE_META.items()
+                                   if oid != did and int(m.get("persistence_id", 0) or 0) == pers_id
+                                   and int(m.get("owner", 0) or 0) == owner]
+                    clean = _ds_meta_for_db(meta)
+                    try:
+                        # Atomic replace in SQLite: save the new object and remove the old slot in one transaction.
+                        ensure_store().save_datastore_object(did, clean, blob, delete_ids=old_ids)
+                    except Exception as e:
+                        emit(f"{now()} DS    complete_post persist error: {e}; keeping previous object")
+                        DATASTORE_META.pop(did, None)
+                        DATASTORE.pop(did, None)
+                    else:
+                        DATASTORE_META[did] = clean
+                        DATASTORE[did] = blob
+                        for oid in old_ids:
+                            DATASTORE_META.pop(oid, None)
+                            DATASTORE.pop(oid, None)
+                        emit(f"{now()} DS    complete_post replaced slot owner={owner} persistence_id={pers_id} "
+                             f"old={old_ids}")
+                        if clean.get("name") == "dcode":
+                            if not owner:
+                                owner = int(self.pid or TARGET_PID)
+                            imported = ensure_store().ranking_import_dcode(owner, blob)
+                            if imported:
+                                emit(f"{now()} RANK2 import dcode owner={owner} categories={imported}")
     elif method == 4:  # DeleteObject(DataStorePrepareDeleteParam)
         try:
             param = st.extract(nex_datastore.DataStorePrepareDeleteParam)
@@ -1547,13 +1586,12 @@ def _datastore(self, req):
         pers_id = int(getattr(pers, "persistence_id", 0) or 0)
         mb = getattr(param, "meta_binary", b"")
         mb = bytes(mb) if isinstance(mb, (bytes, bytearray)) else b""
+        old_ids = []
         with LOCK:
             if pers_id and bool(getattr(pers, "delete_last_object", False)):
-                old = [did for did, meta in DATASTORE_META.items()
-                       if int(meta.get("persistence_id", 0) or 0) == pers_id
-                       and int(meta.get("owner", 0) or 0) == owner_pid]
-                for did in old:
-                    remove_datastore_object(did)
+                old_ids = [oid for oid, m in DATASTORE_META.items()
+                           if int(m.get("persistence_id", 0) or 0) == pers_id
+                           and int(m.get("owner", 0) or 0) == owner_pid]
             data_id = NEXT_DATA_ID
             NEXT_DATA_ID += 1
             meta = {
@@ -1562,12 +1600,18 @@ def _datastore(self, req):
                 "period": param.period, "flag": param.flag,
             }
             _store_meta_binary(mb, meta)
-            DATASTORE[data_id] = b""
-            DATASTORE_META[data_id] = meta
+            persisted = False
             try:
-                ensure_store().save_datastore_object(data_id, meta, b"")
+                ensure_store().save_datastore_object(data_id, meta, b"", delete_ids=old_ids)
+                persisted = True
             except Exception as e:
                 emit(f"{now()} DS    post_meta_binary persist error: {e}")
+            DATASTORE[data_id] = b""
+            DATASTORE_META[data_id] = meta
+            if persisted:
+                for oid in old_ids:
+                    DATASTORE_META.pop(oid, None)
+                    DATASTORE.pop(oid, None)
         emit(f"{now()} DS    post_meta_binary id={data_id} name={param.name!r} owner={owner_pid} "
              f"persistence_id={pers_id} meta={len(mb)}B")
         out.u64(data_id)
@@ -3718,10 +3762,12 @@ def handle_http(conn, rfile, head, rest, headers, addr, peer):
                     meta = DATASTORE_META.setdefault(did, {})
                     meta.setdefault("size", len(raw))
                     meta["received"] = len(raw)
-                    try:
-                        ensure_store().save_datastore_object(did, meta, raw)
-                    except Exception as e:
-                        emit(f"{now()} DS    HTTP persist error: {e}")
+                    if not meta.get("pending"):
+                        try:
+                            ensure_store().save_datastore_object(did, _ds_meta_for_db(meta), raw)
+                        except Exception as e:
+                            emit(f"{now()} DS    HTTP persist error: {e}")
+                    # pending objects are persisted atomically by CompletePostObject(success=True)
                 record_stat("datastore_uploads")
                 emit(f"{now()} DS    HTTP stored id={did} {len(body)}B -> {len(raw)}B "
                      f"(sha1 {hashlib.sha1(raw).hexdigest()[:12]})")

@@ -116,6 +116,13 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.store.delete_datastore_object(1))
         self.assertEqual(self.store.load_datastore(), {})
 
+    def test_datastore_atomic_replace(self):
+        self.store.save_datastore_object(1, {"name": "dcode", "owner": 10}, b"old")
+        self.store.save_datastore_object(2, {"name": "dcode", "owner": 10}, b"new", delete_ids=[1])
+        rows = self.store.load_datastore()
+        self.assertNotIn(1, rows)
+        self.assertEqual(rows[2][1], b"new")
+
     def test_ranking(self):
         a = self.store.create_account("ranka", "secret1")
         b = self.store.create_account("rankb", "secret1")
@@ -527,34 +534,82 @@ class RmcTests(unittest.TestCase):
             p.persistence_init_param.persistence_id = 1
             p.persistence_init_param.delete_last_object = True
             p.extra_data = []
-            out = streams.StreamOut(self.session.settings)
-            out.add(p)
-            ok, _, method, body = self.dispatch(0x73, 24, out.get())
-            self.assertTrue(ok)
-            self.assertEqual(method, 24)
-            st = streams.StreamIn(body, self.session.settings)
-            info = st.extract(datastore.DataStoreReqPostInfo)
-            self.assertEqual(info.data_id, 900)
+
+            def prepare():
+                out = streams.StreamOut(self.session.settings)
+                out.add(p)
+                ok, _, method, body = self.dispatch(0x73, 24, out.get())
+                self.assertTrue(ok)
+                self.assertEqual(method, 24)
+                return streams.StreamIn(body, self.session.settings).extract(datastore.DataStoreReqPostInfo).data_id
+
+            def complete(did, success):
+                cp = datastore.DataStoreCompletePostParam()
+                cp.data_id = did
+                cp.success = success
+                out = streams.StreamOut(self.session.settings)
+                out.add(cp)
+                ok, _, method, body = self.dispatch(0x73, 26, out.get())
+                self.assertTrue(ok)
+                self.assertEqual(method, 26)
+                self.assertEqual(body, b"")
+
+            def prepare_get():
+                gp = datastore.DataStorePrepareGetParam()
+                gp.data_id = 0
+                gp.lock_id = 0
+                gp.persistence_target.owner_id = self.pid
+                gp.persistence_target.persistence_id = 1
+                gp.access_password = 0
+                gp.extra_data = []
+                out = streams.StreamOut(self.session.settings)
+                out.add(gp)
+                ok, _, method, body = self.dispatch(0x73, 25, out.get())
+                self.assertTrue(ok)
+                self.assertEqual(method, 25)
+                return streams.StreamIn(body, self.session.settings).extract(datastore.DataStoreReqGetInfo).data_id
+
+            did = prepare()
+            self.assertEqual(did, 900)
+            # Preparing a replacement must not delete the current card/history before the upload completes.
+            self.assertIn(777, srv.DATASTORE_META)
+            self.assertIn(777, srv.DATASTORE)
+            self.assertIn(did, srv.DATASTORE_META)
+            self.assertTrue(srv.DATASTORE_META[did].get("pending"))
+            self.assertIn(778, srv.DATASTORE_META)
+            self.assertEqual(prepare_get(), 777)
+
+            # Upload body arrives, then CompletePostObject commits the atomic slot replacement.
+            srv.DATASTORE[did] = b"new!"
+            srv.DATASTORE_META[did]["received"] = 4
+            complete(did, True)
             self.assertNotIn(777, srv.DATASTORE_META)
             self.assertNotIn(777, srv.DATASTORE)
-            self.assertIn(900, srv.DATASTORE_META)
+            self.assertIn(did, srv.DATASTORE_META)
+            self.assertFalse(srv.DATASTORE_META[did].get("pending"))
             self.assertIn(778, srv.DATASTORE_META)
+            self.assertEqual(prepare_get(), did)
+            persisted = srv.STORE.load_datastore()
+            self.assertIn(did, persisted)
+            self.assertNotIn(777, persisted)
+            self.assertEqual(persisted[did][1], b"new!")
 
-            gp = datastore.DataStorePrepareGetParam()
-            gp.data_id = 0
-            gp.lock_id = 0
-            gp.persistence_target.owner_id = self.pid
-            gp.persistence_target.persistence_id = 1
-            gp.access_password = 0
-            gp.extra_data = []
-            out = streams.StreamOut(self.session.settings)
-            out.add(gp)
-            ok, _, method, body = self.dispatch(0x73, 25, out.get())
-            self.assertTrue(ok)
-            self.assertEqual(method, 25)
-            st = streams.StreamIn(body, self.session.settings)
-            get_info = st.extract(datastore.DataStoreReqGetInfo)
-            self.assertEqual(get_info.data_id, 900)
+            # A failed or interrupted replacement must keep the previous object and discard only the placeholder.
+            did2 = prepare()
+            self.assertEqual(did2, 901)
+            self.assertEqual(prepare_get(), did)
+            complete(did2, False)
+            self.assertNotIn(did2, srv.DATASTORE_META)
+            self.assertNotIn(did2, srv.DATASTORE)
+            self.assertIn(did, srv.DATASTORE_META)
+            self.assertEqual(prepare_get(), did)
+
+            # A success without the HTTP body also keeps the old card instead of committing an empty object.
+            did3 = prepare()
+            complete(did3, True)
+            self.assertNotIn(did3, srv.DATASTORE_META)
+            self.assertIn(did, srv.DATASTORE_META)
+            self.assertEqual(prepare_get(), did)
 
             gm = datastore.DataStoreGetMetaParam()
             gm.data_id = 0
@@ -563,7 +618,7 @@ class RmcTests(unittest.TestCase):
             gm.result_option = 0
             gm.access_password = 0
             out = streams.StreamOut(self.session.settings)
-            out.list([900, 999], out.u64)
+            out.list([did, 999], out.u64)
             out.add(gm)
             ok, _, method, body = self.dispatch(0x73, 9, out.get())
             self.assertTrue(ok)
@@ -572,7 +627,7 @@ class RmcTests(unittest.TestCase):
             metas = st.list(lambda: st.extract(datastore.DataStoreMetaInfo))
             results = st.list(st.result)
             self.assertEqual(len(metas), 2)
-            self.assertEqual(metas[0].data_id, 900)
+            self.assertEqual(metas[0].data_id, did)
             self.assertEqual(metas[1].data_id, 0)
             self.assertTrue(results[0].is_success())
             self.assertTrue(results[1].is_error())

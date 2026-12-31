@@ -255,7 +255,7 @@ class Store:
             out[int(r["id"])] = (meta, bytes(r["blob"] or b""))
         return out
 
-    def save_datastore_object(self, data_id: int, meta: dict, blob: bytes):
+    def save_datastore_object(self, data_id: int, meta: dict, blob: bytes, delete_ids=()):
         payload = json.dumps(meta, ensure_ascii=False)
         with self.lock:
             self.db.execute(
@@ -263,6 +263,10 @@ class Store:
                 "ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, blob=excluded.blob",
                 (int(data_id), payload, sqlite3.Binary(blob or b"")),
             )
+            for old in delete_ids or ():
+                old = int(old)
+                if old != int(data_id):
+                    self.db.execute("DELETE FROM datastore WHERE id=?", (old,))
             self.db.commit()
 
     def delete_datastore_object(self, data_id: int):
