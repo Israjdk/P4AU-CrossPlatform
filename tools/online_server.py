@@ -436,7 +436,18 @@ def load_datastore():
 
 def _ds_meta_for_db(meta):
     """Strip internal pending markers before writing the public metadata to SQLite."""
-    return {k: v for k, v in meta.items() if k not in ("pending", "delete_last", "received")}
+    return {k: v for k, v in meta.items() if k not in ("pending", "delete_last", "received", "_pending_at")}
+
+
+def _prune_pending_datastore_locked(max_age=300.0):
+    """Drop uploads that never reached CompletePostObject (client closed/crashed) without touching saved data."""
+    now = time.monotonic()
+    stale = [did for did, meta in DATASTORE_META.items()
+             if meta.get("pending") and now - float(meta.get("_pending_at", 0) or 0) > max_age]
+    for did in stale:
+        DATASTORE_META.pop(did, None)
+        DATASTORE.pop(did, None)
+    return stale
 
 
 def save_datastore():
@@ -1442,6 +1453,7 @@ def _datastore(self, req):
         pers_id = int(getattr(pers, "persistence_id", 0) or 0)
         delete_last = bool(getattr(pers, "delete_last_object", False))
         with LOCK:
+            _prune_pending_datastore_locked()
             if max_objects > 0 and len(DATASTORE_META) >= max_objects:
                 emit(f"{now()} DS    prepare_post rejected: object quota {max_objects}")
                 self.send_nex(rmc_error_response(req["protocol"], method, req["call_id"], 0x80690002))
@@ -1459,6 +1471,7 @@ def _datastore(self, req):
                 "period": param.period, "flag": param.flag,
                 "meta_binary": "",
                 "pending": True,
+                "_pending_at": time.monotonic(),
                 "delete_last": bool(pers_id and delete_last),
             }
             emit(f"{now()} DS    prepare_post id={data_id} size={param.size} name={param.name!r} "

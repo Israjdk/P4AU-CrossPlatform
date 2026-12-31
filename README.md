@@ -41,6 +41,9 @@ aplicación.
   - Modos básicos: **Lluvia de puntos**, **Golden Arena**, **Modo historia**, **Entrenamiento** y **Arcade**.
   - Requiere Discord de escritorio abierto en la misma PC. Para sala/ranked/rival hay que actualizar y reiniciar
     `p4au-dedicated` con el `main` actual (nuevo endpoint `/api/account/presence`).
+- **Online — conservación de tarjeta e historial:** el servidor ahora guarda el DataStore de forma transaccional: al
+  preparar una subida ya no borra la tarjeta/historial anterior; solo lo reemplaza cuando la subida termina bien, y si
+  falla o se corta la conexión conserva la versión anterior. También limpia subidas pendientes abandonadas.
 - **Android — bug reportado en Modo historia y Entrenamiento:** el crash reportado ya se supone que está solucionado.
   Se restauró el zero-fill del heap de Android por defecto (`M_BIONIC_ZERO_INIT`), que estaba desactivado y provocaba
   punteros basura en las pantallas de esos modos. El ajuste antiguo queda solo como opt-in con `NX_MALLOC_TUNE=1`.
