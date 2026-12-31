@@ -427,27 +427,27 @@ void screen_mode(char out[24]) {
     if (!readable(g_main + kFocusIdx, 8) || !readable(g_main + kFocusStack, 32)) return;
     const int32_t idx = ld<int32_t>(g_main + kFocusIdx);
     const int32_t flag = ld<int32_t>(g_main + kFocusFlag);
-    std::string names;
+    // Fixed stack buffer, no heap allocation: this runs in the main loop while the game is busy loading/playing.
+    char names[33 * 33] = {};
+    size_t len = 0;
     auto add_name = [&](uint64_t addr) {
-        if (!readable(addr, 32)) return;
-        char buf[33] = {};
+        if (!readable(addr, 32) || len + 33 >= sizeof names) return;
         for (int i = 0; i < 32; i++) {
             const uint8_t b = ld<uint8_t>(addr + uint64_t(i));
             if (!b) break;
-            buf[i] = char(b);
+            names[len++] = char(b);
         }
-        names += buf;
-        names += '|';
+        names[len++] = '|';
     };
     if (flag) add_name(g_main + kFocusOverride);
     if (idx >= 0 && idx < 32)
         for (int32_t k = 0; k <= idx; k++) add_name(g_main + kFocusStack + 32ull * uint64_t(k));
-    if (names.find("ScoreAttack") != std::string::npos) std::memcpy(out, "score_attack", 13);
-    else if (names.find("GoldenArena") != std::string::npos || names.find("GArena") != std::string::npos)
+    if (std::strstr(names, "ScoreAttack")) std::memcpy(out, "score_attack", 13);
+    else if (std::strstr(names, "GoldenArena") || std::strstr(names, "GArena"))
         std::memcpy(out, "golden_arena", 13);
-    else if (names.find("Story") != std::string::npos) std::memcpy(out, "story", 6);
-    else if (names.find("Training") != std::string::npos) std::memcpy(out, "training", 9);
-    else if (names.find("Arcade") != std::string::npos) std::memcpy(out, "arcade", 7);
+    else if (std::strstr(names, "Story")) std::memcpy(out, "story", 6);
+    else if (std::strstr(names, "Training")) std::memcpy(out, "training", 9);
+    else if (std::strstr(names, "Arcade")) std::memcpy(out, "arcade", 7);
 }
 
 }  // namespace presence

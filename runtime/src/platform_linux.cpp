@@ -785,12 +785,11 @@ static void load_pc_config() {
 // active; the launcher combines it with the account's room/ranked session on the private server.
 static void update_presence_state() {
     static uint64_t last_ms = 0;
-    static uint64_t last_write_ms = 0;
     static int last_online = -1;
     static char last_codes[2][4] = {};
     static char last_mode[24] = {};
     const uint64_t now = SDL_GetTicks();
-    if (last_ms && now - last_ms < 400) return;
+    if (last_ms && now - last_ms < 1000) return;
     last_ms = now;
     const int online = nx::red::in_battle() ? 1 : 0;
     char codes[2][4] = {};
@@ -799,9 +798,8 @@ static void update_presence_state() {
     nx::presence::screen_mode(mode);
     const bool same = online == last_online && std::memcmp(codes, last_codes, sizeof codes) == 0 &&
                       std::memcmp(mode, last_mode, sizeof mode) == 0;
-    if (same && now - last_write_ms < 1000) return;
+    if (same) return;
     last_online = online;
-    last_write_ms = now;
     std::memcpy(last_codes, codes, sizeof codes);
     std::memcpy(last_mode, mode, sizeof mode);
     const std::string path = nx::plat::data_root() + "/presence_state.txt";

@@ -241,7 +241,7 @@ def compose_activity(server_presence, online_battle=False, offline_battle=False,
 
 
 class DiscordPresence:
-    def __init__(self, app_id=DEFAULT_APP_ID, server="", token="", data_root="", log=None, interval=2.0,
+    def __init__(self, app_id=DEFAULT_APP_ID, server="", token="", data_root="", log=None, interval=3.0,
                  large_image=""):
         self.app_id = str(app_id or os.environ.get("NX_DISCORD_APP_ID") or "").strip()
         self.server = str(server or "").strip()
@@ -257,6 +257,8 @@ class DiscordPresence:
         self._last_key = None
         self._connected_logged = False
         self._missing_logged = False
+        self._server_presence = None
+        self._server_next_try = 0.0
 
     def start(self):
         if not self.app_id:
@@ -281,8 +283,6 @@ class DiscordPresence:
             return False, False, "", "", ""
         path = self.data_root / "presence_state.txt"
         try:
-            if time.time() - path.stat().st_mtime > 10.0:
-                return False, False, "", "", ""
             values = {}
             for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
                 if "=" in line:
@@ -314,7 +314,7 @@ class DiscordPresence:
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=1.5) as resp:
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
                 obj = json.loads(resp.read().decode("utf-8", "replace") or "{}")
                 return obj if isinstance(obj, dict) and obj.get("ok") else None
         except Exception:
@@ -332,9 +332,28 @@ class DiscordPresence:
         return activity
 
     def _run(self):
+        try:
+            os.nice(10)  # keep presence polling below the game/launcher UI
+        except Exception:
+            pass
         while not self._stop.is_set():
             online_battle, offline_battle, p1_code, p2_code, mode = self._read_battle()
-            server_presence = self._fetch_server_presence()
+            now = time.monotonic()
+            # During an online fight reuse the cached session: no extra server HTTP traffic while playing.
+            if online_battle and self._server_presence is not None:
+                server_presence = self._server_presence
+            elif now >= self._server_next_try:
+                fetched = self._fetch_server_presence()
+                if fetched is not None:
+                    self._server_presence = fetched
+                    self._server_next_try = now + 5.0
+                else:
+                    self._server_next_try = now + 15.0
+                    if not online_battle:
+                        self._server_presence = None
+                server_presence = self._server_presence
+            else:
+                server_presence = self._server_presence
             details, state = compose_activity(server_presence, online_battle, offline_battle, p1_code, p2_code,
                                               mode)
             key = (details, state, self.large_image)
