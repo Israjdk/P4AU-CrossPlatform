@@ -26,15 +26,13 @@ void install_game_hooks(uint64_t main_base);
 // LayeredFS mod with the localized titles so they appear in the Main Menu BGM and battle BGM selectors.
 void prepare_fs_mods();
 
-// Adds the current custom track to a 5 ms stereo s32 mix frame (PCM16 range) while the game's music decoder is
-// active and the custom track is ready. Returns true when custom samples were mixed (original music is muted).
-bool mix_into(int32_t* stereo, int frames);
-
 // hwopus tracking: P4AU decodes BGM and voices with nn::codec::HardwareOpusDecoder. The decoder that keeps decoding
-// continuously is the music stream; while the custom track replaces it, its PCM is silenced (returns true).
+// continuously is the music stream; when it maps to a slot with a custom track, its decoded PCM is replaced by the
+// custom track (keeping the game's own BGM volume/mute/stop applied by its mixer). Returns true when the PCM buffer
+// was replaced (custom samples or silence), false to leave the decoded original untouched.
 void on_opus_decoder_open(uint64_t id);
 void on_opus_decoder_closed(uint64_t id);
-bool on_opus_decoded(uint64_t id, int channels, int samples);
+bool on_opus_decoded(uint64_t id, int channels, int samples, int16_t* pcm);
 // First Opus packet of a decoder (and after a reset): matched against the BGM .pac signatures opened by the game.
 void note_opus_packet(uint64_t id, const uint8_t* data, size_t size);
 // Called when the game opens a data/sound/bgm/*.pac file (records its signature and, for a mapped slot, the track

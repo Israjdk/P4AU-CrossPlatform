@@ -83,10 +83,10 @@ bool decode(OpusState& s, IpcCtx& c, bool reset, bool perf) {
     samples = std::min(max_samples, s.rate / 50);  // 20 ms of silence
     if (pcm && samples > 0) std::memset(pcm, 0, size_t(samples) * 2 * s.channels);
 #endif
-    // Custom OST: the continuously decoding music stream is muted while the user's track (or the peer's online)
-    // plays over it; voices/effects on other decoders are untouched.
-    if (pcm && samples > 0 && nx::ost::on_opus_decoded(s.id, s.channels, samples))
-        std::memset(pcm, 0, size_t(samples) * 2 * s.channels);
+    // Custom OST: the continuously decoding music stream is replaced in place with the user's track (or the peer's
+    // online track); voices/effects on other decoders are untouched, and the game's own BGM volume/mute/stop still
+    // applies to the replaced samples.
+    if (pcm && samples > 0) nx::ost::on_opus_decoded(s.id, s.channels, samples, pcm);
     // Every 2000 packets: how many and the loudest sample since (0 = silence: not decoding).
     static std::atomic<uint64_t> packets{0};
     static std::atomic<int> peak{0};

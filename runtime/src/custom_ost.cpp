@@ -1188,8 +1188,6 @@ constexpr uint64_t kOffGameSettings = 0x12ef630ull;    // main_000C21E0(): volum
 constexpr uint64_t kRowStride = 0x128ull;
 constexpr int kVanillaRowCount = 12;
 constexpr int kOstRowIndex = 5;  // visually right after the five native volume sliders; native rows shift by one below
-constexpr float kOstGainCalibration = 0.55f;  // raw OST gain matching the game's default BGM bus loudness
-
 std::atomic<int> g_ost_volume{-1};
 std::mutex g_ost_volume_m;
 uint64_t g_main_base = 0;
@@ -1250,10 +1248,6 @@ float game_volume_factor() {
     return (float(master) / 100.0f) * (float(bgm) / 100.0f);
 }
 
-float current_gain() {
-    return (float(current_volume()) / 100.0f) * game_volume_factor() * kOstGainCalibration;
-}
-
 void save_volume(int value) {
     std::lock_guard lk(g_ost_volume_m);
     const std::string path = volume_file_path();
@@ -1270,7 +1264,7 @@ void set_user_volume(int value, bool persist) {
     g_ost_volume.store(value, std::memory_order_relaxed);
     if (persist) save_volume(value);
     ::nx::log("ost: volume %d%% (master*BGM %.2f, gain %.3f)", value, game_volume_factor(),
-              (float(value) / 100.0f) * game_volume_factor() * kOstGainCalibration);
+              float(value) / 100.0f);
 }
 
 const char* ost_volume_label() {
@@ -1486,74 +1480,6 @@ void install_game_hooks(uint64_t main_base) {
     });
 }
 
-bool mix_into(int32_t* stereo, int frames) {
-    if (!playback_wanted() || !stereo || frames <= 0) return false;
-    const uint64_t now = now_ns();
-    const uint64_t last = g_music_last_ns.load(std::memory_order_relaxed);
-    const uint64_t jingle_last = g_jingle_last_ns.load(std::memory_order_relaxed);
-    const bool jingle = jingle_last && now - jingle_last < 350'000'000ull;
-    const bool active = !jingle && last && now - last < 350'000'000ull &&
-                        g_player_ready.load(std::memory_order_relaxed);
-    Player& p = player();
-    bool mixed = false;
-    {
-        std::lock_guard lk(p.m);
-        ensure_started(p);
-        if (!active || !p.ready() || !g_player_ready.load(std::memory_order_relaxed)) {
-            if (p.was_active) {
-                // Music stopped, decoder paused or the instant-kill jingle took over: pause the track and fade in
-                // again from where it stopped if the custom music comes back.
-                p.fade = 0.0f;
-                p.was_active = false;
-            }
-            return false;
-        }
-        if (!p.was_active) {
-            p.was_active = true;
-            p.fade = 0.0f;
-            ::nx::log("ost: music decoder %lld -> custom OST '%s' (vol %d%%, gain %.3f)",
-                      (long long)g_music_decoder.load(), p.current ? p.current->name.c_str() : "?", current_volume(),
-                      current_gain());
-        }
-        const float volume = current_gain();
-        static bool dbg_once = std::getenv("NX_OST_LOG") != nullptr;
-        if (dbg_once) {
-            dbg_once = false;
-            ::nx::log("ost: mix begin pos=%zu frames=%zu pcm=%zu fade=%.2f vol=%.2f first=%d,%d", p.pos,
-                      p.current ? p.current->frames() : 0, p.current ? p.current->pcm.size() : 0, p.fade, volume,
-                      p.current && p.current->pcm.size() > 1 ? p.current->pcm[0] : 0,
-                      p.current && p.current->pcm.size() > 1 ? p.current->pcm[1] : 0);
-        }
-        int s = 0;
-        while (s < frames) {
-            if (!p.current || p.current->pcm.empty()) break;
-            const size_t end = p.current->play_end();
-            if (p.pos >= end) {
-                // A selected custom slot (or the peer's online track) loops its own loop region / full track.
-                const size_t back = p.current->loop_start < end ? p.current->loop_start : 0;
-                static const bool log_loops = std::getenv("NX_OST_LOG") != nullptr;
-                if (log_loops)
-                    ::nx::log("ost: loop [%zu..%zu) -> %zu (%s)", p.current->loop_start, end, back,
-                              p.current->name.c_str());
-                p.pos = back;
-                continue;
-            }
-            const size_t take = std::min<size_t>(size_t(frames - s), end - p.pos);
-            const int16_t* src = p.current->pcm.data() + p.pos * 2;
-            for (size_t k = 0; k < take; k++) {
-                p.fade = std::min(1.0f, p.fade + 0.012f);  // ~200 ms at 5 ms frames
-                const float g = p.fade * volume;
-                stereo[2 * (size_t(s) + k)] += int32_t(std::lround(float(src[2 * k]) * g));
-                stereo[2 * (size_t(s) + k) + 1] += int32_t(std::lround(float(src[2 * k + 1]) * g));
-            }
-            p.pos += take;
-            s += int(take);
-            mixed = true;
-        }
-    }
-    return mixed;
-}
-
 void on_opus_decoder_open(uint64_t id) {
     init();
     std::lock_guard lk(g_dec_m);
@@ -1590,9 +1516,7 @@ bool custom_track_available(int slot) {
     return enabled() && size_t(slot) < p.playlist.size() && !p.failed.count(p.playlist[size_t(slot)]);
 }
 
-bool on_opus_decoded(uint64_t id, int channels, int samples) {
-    (void)channels;
-    (void)samples;
+bool on_opus_decoded(uint64_t id, int channels, int samples, int16_t* pcm) {
     init();
     if (g_locale_dirty.load(std::memory_order_relaxed)) apply_locale_pending();
     const uint64_t now = now_ns();
@@ -1653,31 +1577,104 @@ bool on_opus_decoded(uint64_t id, int channels, int samples) {
         is_selected = selected >= 0 && selected == int64_t(id);
     }
     if (changed_to >= 0) on_music_decoder_changed(changed_to);
-    if (!playback_wanted()) return false;
-    // Mute the original stream as soon as this decoder's BGM signature maps to a slot that actually has a custom
-    // track, even before the decoder becomes the selected music stream (no original snippet while it decodes).
+    if (!playback_wanted() || !pcm || samples <= 0 || channels <= 0) return false;
+    // Replace this decoder's PCM with the custom track instead of muting it and mixing the OST at the final output.
+    // That way the game's own BGM channel volume/mute/duck/stop (e.g. Rise's instant kill silencing the BGM) also
+    // applies to the custom track; the original BGM never leaks through.
+    int replay_slot = -1;
     if (my_slot >= 0 && custom_track_available(my_slot)) {
-        // The game can recreate its BGM decoder on the same slot when its native loop restarts. While the new
-        // decoder accumulates the packets needed to be classified as the music stream (up to ~500 ms), the old
-        // one stops decoding; without this keep-alive the 350 ms watchdog in mix_into() marked the OST inactive,
-        // producing a ~0.4 s silence/fade every ~30 s. Refresh the watchdog as soon as the same active custom slot
-        // decodes again; on_music_decoder_changed() will then update the decoder id without resetting the track.
+        // Keep the old watchdog alive for the same reason as before: the game can recreate its BGM decoder on the
+        // same slot when its native loop restarts, and the old decoder stops before the new one is classified.
         Player& p = player();
         std::lock_guard lk(p.m);
         if (p.active_slot == my_slot && p.current && p.current->slot == my_slot)
             g_music_last_ns.store(now, std::memory_order_relaxed);
-        return true;
+        replay_slot = my_slot;
+    } else if (is_selected) {
+        int selected_slot = -1;
+        {
+            std::lock_guard lk(g_bgm_m);
+            auto dit = g_decoder_bgm.find(uint64_t(selected));
+            if (dit != g_decoder_bgm.end() && dit->second.matched && !dit->second.jingle && dit->second.slot >= 0)
+                selected_slot = dit->second.slot;
+        }
+        if (selected_slot >= 0 && custom_track_available(selected_slot)) replay_slot = selected_slot;
     }
-    if (!is_selected) return false;
-    if (g_player_ready.load(std::memory_order_relaxed)) return true;
-    int selected_slot = -1;
+    if (replay_slot < 0) return false;
+
+    const uint64_t jingle_last = g_jingle_last_ns.load(std::memory_order_relaxed);
+    const bool jingle = jingle_last && now - jingle_last < 350'000'000ull;
+    Player& p = player();
     {
-        std::lock_guard lk(g_bgm_m);
-        auto dit = g_decoder_bgm.find(uint64_t(selected));
-        if (dit != g_decoder_bgm.end() && dit->second.matched && !dit->second.jingle && dit->second.slot >= 0)
-            selected_slot = dit->second.slot;
+        std::lock_guard lk(p.m);
+        ensure_started(p);
+        const bool ready = !jingle && g_player_ready.load(std::memory_order_relaxed) && p.current &&
+                           p.current->slot == replay_slot && !p.current->pcm.empty();
+        if (!ready) {
+            // Music stopped, decoder paused, jingle took over or track still decoding: silence the original BGM
+            // and wait without advancing the custom track (it resumes where it stopped).
+            std::memset(pcm, 0, size_t(samples) * size_t(channels) * sizeof(int16_t));
+            if (p.was_active) {
+                p.fade = 0.0f;
+                p.was_active = false;
+            }
+            return true;
+        }
+        // The game's BGM bus already applies master * BGM volume and its normal attenuation to this stream, so the
+        // injected samples only need the OST slider (using the old calibration here made it ~half as loud).
+        const float volume = float(current_volume()) / 100.0f;
+        if (!p.was_active) {
+            p.was_active = true;
+            p.fade = 0.0f;
+            ::nx::log("ost: music decoder %llu -> custom OST '%s' (vol %d%%, gain %.3f)",
+                      (unsigned long long)id, p.current ? p.current->name.c_str() : "?", current_volume(), volume);
+        }
+        static bool dbg_once = std::getenv("NX_OST_LOG") != nullptr;
+        if (dbg_once) {
+            dbg_once = false;
+            ::nx::log("ost: inject begin pos=%zu frames=%zu pcm=%zu fade=%.2f vol=%.2f", p.pos,
+                      p.current ? p.current->frames() : 0, p.current ? p.current->pcm.size() : 0, p.fade, volume);
+        }
+        int s = 0;
+        const size_t total = size_t(samples);
+        while (s < samples) {
+            const size_t end = p.current->play_end();
+            if (!end) break;
+            if (p.pos >= end) {
+                const size_t back = p.current->loop_start < end ? p.current->loop_start : 0;
+                static const bool log_loops = std::getenv("NX_OST_LOG") != nullptr;
+                if (log_loops)
+                    ::nx::log("ost: loop [%zu..%zu) -> %zu (%s)", p.current->loop_start, end, back,
+                              p.current->name.c_str());
+                p.pos = back;
+                continue;
+            }
+            const size_t take = std::min<size_t>(total - size_t(s), end - p.pos);
+            const int16_t* src = p.current->pcm.data() + p.pos * 2;
+            for (size_t k = 0; k < take; k++) {
+                p.fade = std::min(1.0f, p.fade + 0.012f);
+                const float g = p.fade * volume;
+                const int16_t l = int16_t(std::clamp<long>(std::lround(float(src[2 * k]) * g), -32768, 32767));
+                const int16_t r = int16_t(std::clamp<long>(std::lround(float(src[2 * k + 1]) * g), -32768, 32767));
+                int16_t* dst = pcm + (size_t(s) + k) * size_t(channels);
+                if (channels == 1) {
+                    dst[0] = int16_t((int(l) + int(r)) / 2);
+                } else {
+                    dst[0] = l;
+                    dst[1] = r;
+                    for (int c = 2; c < channels; c++) dst[c] = 0;
+                }
+            }
+            p.pos += take;
+            s += int(take);
+        }
+        while (s < samples) {
+            int16_t* dst = pcm + size_t(s) * size_t(channels);
+            for (int c = 0; c < channels; c++) dst[c] = 0;
+            s++;
+        }
     }
-    return selected_slot >= 0 && custom_track_available(selected_slot);
+    return true;
 }
 
 void note_bgm_file(const char* path) {

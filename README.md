@@ -23,15 +23,30 @@ Android. Se mantienen los créditos y la licencia MIT del proyecto original.
 | --- | --- | --- | --- |
 | **Linux x86-64** | Dashboard web local en Python (Yad/WebKit o navegador) | Código recompilado a C++ (`private/p4au/build/p4au`) | `P4AU-Linux-x64.zip` |
 | **Windows x86-64** | WinForms .NET 10 autocontenido (`P4AU-Launcher.exe`) | Código recompilado a C++ (`private\p4au\build\p4au.exe`) | `P4AU-Windows-x64.zip` |
-| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.4.apk` |
+| **Android arm64-v8a** (Android 10+) | Launcher nativo (`Launcher.java`) | NCE: ejecuta el `exefs` original del dump sin recompilar | `P4AU-Android-v1.3.5.apk` |
 
-Los paquetes de esta versión están en **[Releases v1.3.4](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.4)**:
+Los paquetes de esta versión están en **[Releases v1.3.5](https://github.com/Israjdk/P4AU-CrossPlatform/releases/tag/v1.3.5)**:
 APK para Android y ZIP para Linux. El ZIP incluye launcher, código fuente, scripts y dependencias privadas de
 compilación; la APK incluye runtime, importer y traductor de shaders. **Ningún paquete incluye ROM, claves,
 firmware ni datos del juego.** **Windows queda pausado** principalmente por la investigación del bajo rendimiento;
 su código sigue en el repositorio y el último paquete disponible es el de la release v1.2.2. Los launchers detectan
 automáticamente nuevas releases en GitHub y ofrecen descargar e instalar la actualización desde la propia
 aplicación.
+
+## Novedades de v1.3.5
+
+- **OST personalizado — sincronizado con el juego:** el OST se inyecta ahora en el propio decodificador de música
+  del juego en lugar de mezclarse aparte, así que respeta el volumen, silenciados, fundidos y paradas del BGM
+  original (por ejemplo, el tema de pelea se corta correctamente durante el ataque musical de Rise). También se
+  corrigió el volumen para que suene al mismo nivel que antes.
+- **Pruebas de texturas de la versión PC (experimental):** se añade `tools/p4au_pc_textures.py`, una herramienta
+  para descifrar archivos de texturas FPAC/HIP de la versión PC, convertir sus imágenes al formato de Switch y
+  reconstruir el PAC correspondiente para probarlo como mod LayeredFS. Es una base para pruebas; la implementación
+  completa de texturas (paquetes, paletas y compatibilidad general) queda para más adelante.
+- Mantiene todo lo de v1.3.4/v1.3.3/v1.3.2/v1.3.1/v1.3.0: launchers, Rich Presence Linux, fix de DataStore,
+  fix Android de Historia/Entrenamiento, macros de teclado, OST personalizado, online privado y rollback RED opt-in.
+- **Linux:** `P4AU-Linux-x64.zip` actualizado a 1.3.5. **Android:** `P4AU-Android-v1.3.5.apk` (`versionCode=30`).
+  **Windows** sigue pausado por la investigación del mal rendimiento.
 
 ## Novedades de v1.3.4
 
@@ -143,7 +158,7 @@ Build Tools ni clang-cl. Solo necesitas un **driver Vulkan** actualizado.
 
 ### Android
 
-1. Instala `P4AU-Android-v1.3.4.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
+1. Instala `P4AU-Android-v1.3.5.apk` (Android 10 o superior, arm64-v8a) y concede acceso a archivos.
 2. En el launcher, importa tu `.nsp`/`.xci` base, la actualización **1.0.2** y `prod.keys`, o coloca tu dump en
    `Almacenamiento interno/Persona 4 Arena Ultimax`.
 3. Configura tu usuario local y pulsa **Jugar**. Si usas mando Bluetooth/USB, los controles táctiles se ocultan
@@ -290,6 +305,22 @@ P2P del juego y se guarda en `custom_ost/cache`. El volumen se ajusta dentro del
 **Opciones → Sonido e idioma → Volumen del OST** (se guarda en `custom_ost/volume.txt`; `NX_OST_VOLUME=0..100` es
 el valor inicial si no existe) y la música de instakill nunca queda tapada por el OST. `NX_OST_LOG=1` activa el
 registro de depuración.
+
+#### Texturas de la versión PC (experimental)
+
+`tools/p4au_pc_textures.py` permite probar texturas de la versión PC en el port (de momento para archivos de
+imágenes planos `char_XX_img.pac` con entradas HIP):
+
+```bash
+python3 tools/p4au_pc_textures.py list archivo_pc
+python3 tools/p4au_pc_textures.py convert archivo_pc private/p4au/research/char_XX_img.pac salida.pac
+```
+
+`list` muestra las entradas de un archivo PC (cifrado o ya descifrado) o de un PAC de Switch. `convert` descifra el
+archivo PC, quita la paleta embebida de las HIP y ajusta la cabecera al formato de Switch; las entradas sin cambios
+se copian del PAC base de Switch. El PAC resultante se coloca como mod LayeredFS en
+`private/p4au/mods/<Nombre>/romfs/data/char/char_XX_img.pac`. Las paletas `.hpl` y los contenedores anidados
+todavía no se convierten: es una herramienta de pruebas, no el soporte completo de texturas.
 
 #### Launcher nativo de Windows
 
